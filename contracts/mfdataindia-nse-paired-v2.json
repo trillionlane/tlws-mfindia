@@ -1,0 +1,1226 @@
+{
+  "components": {
+    "schemas": {
+      "PairedAlignment": {
+        "additionalProperties": false,
+        "properties": {
+          "attachment": {
+            "enum": [
+              "CURRENT_CANONICAL",
+              "PINNED_ONLY"
+            ],
+            "title": "Attachment",
+            "type": "string"
+          },
+          "current_family_id": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Family Id"
+          },
+          "current_plan_annotation": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Plan Annotation"
+          },
+          "state": {
+            "enum": [
+              "MATCH",
+              "MISMATCH",
+              "MISSING",
+              "AMBIGUOUS"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "attachment",
+          "current_family_id",
+          "current_plan_annotation"
+        ],
+        "title": "PairedAlignment",
+        "type": "object"
+      },
+      "PairedError": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "enum": [
+              "INVALID_NSE_PAIRED_QUERY",
+              "INVALID_NSE_PAIRED_CURSOR",
+              "NSE_PAIRED_HEAD_CHANGED",
+              "NSE_PAIRED_READ_UNAVAILABLE",
+              "NSE_PAIRED_EVIDENCE_DIFFERS",
+              "NSE_PAIRED_SCOPE_DIFFERS",
+              "NSE_PAIRED_ROW_TOO_LARGE",
+              "ALIGNMENT_UNAVAILABLE"
+            ],
+            "title": "Detail",
+            "type": "string"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "PairedError",
+        "type": "object"
+      },
+      "PairedFieldHold": {
+        "additionalProperties": false,
+        "properties": {
+          "position": {
+            "maximum": 44.0,
+            "minimum": 1.0,
+            "title": "Position",
+            "type": "integer"
+          },
+          "reason": {
+            "enum": [
+              "SCH44_ADDITIONAL_MAX_UNVERIFIED",
+              "SCH44_CUTOFF_UNVERIFIED",
+              "SCH44_REDEMPTION_MULTIPLIER_UNVERIFIED",
+              "SCH44_SETTLEMENT_UNVERIFIED",
+              "SCH44_AMC_IND_UNVERIFIED",
+              "SCH44_EXIT_LOAD_UNVERIFIED",
+              "SCH44_LOCK_IN_UNVERIFIED",
+              "SCH44_CHANNEL_CODE_UNVERIFIED",
+              "SCH44_REOPENING_DATE_UNVERIFIED",
+              "SCH44_OPEN_CLOSE_UNVERIFIED",
+              "SCH44_BLANK",
+              "SCH44_TOKEN_UNREVIEWED",
+              "SCH44_SENTINEL",
+              "SCH44_ISIN_INVALID",
+              "SCH44_PLAN_NEEDS_CROSSWALK",
+              "SCH44_REINVESTMENT_TOKEN_UNRESOLVED"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "position",
+          "reason"
+        ],
+        "title": "PairedFieldHold",
+        "type": "object"
+      },
+      "PairedHeader": {
+        "additionalProperties": false,
+        "properties": {
+          "canonical_input_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Canonical Input Sha256",
+            "type": "string"
+          },
+          "canonical_source_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Canonical Source Sha256",
+            "type": "string"
+          },
+          "date_basis": {
+            "const": "FILENAME",
+            "title": "Date Basis",
+            "type": "string"
+          },
+          "effective_business_date": {
+            "title": "Effective Business Date",
+            "type": "null"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename"
+          },
+          "filename_generation_date": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename Generation Date"
+          },
+          "full_member_scope": {
+            "const": "NOT_ESTABLISHED",
+            "default": "NOT_ESTABLISHED",
+            "title": "Full Member Scope",
+            "type": "string"
+          },
+          "issuer_input_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Issuer Input Sha256",
+            "type": "string"
+          },
+          "issuer_policy_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Issuer Policy Sha256",
+            "type": "string"
+          },
+          "match_generation": {
+            "exclusiveMinimum": 0.0,
+            "title": "Match Generation",
+            "type": "integer"
+          },
+          "match_run_id": {
+            "maxLength": 4096,
+            "title": "Match Run Id",
+            "type": "string"
+          },
+          "matcher_profile": {
+            "maxLength": 4096,
+            "title": "Matcher Profile",
+            "type": "string"
+          },
+          "retrieved_at_utc": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retrieved At Utc"
+          },
+          "run_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Run Hash",
+            "type": "string"
+          },
+          "schema_version": {
+            "maxLength": 4096,
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "snapshot_id": {
+            "maxLength": 4096,
+            "title": "Snapshot Id",
+            "type": "string"
+          },
+          "snapshot_input_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Snapshot Input Sha256",
+            "type": "string"
+          },
+          "source_generation": {
+            "exclusiveMinimum": 0.0,
+            "title": "Source Generation",
+            "type": "integer"
+          },
+          "source_product_review_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Source Product Review Sha256",
+            "type": "string"
+          },
+          "source_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Source Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "snapshot_id",
+          "source_generation",
+          "match_run_id",
+          "match_generation",
+          "run_hash",
+          "source_sha256",
+          "matcher_profile",
+          "canonical_source_sha256",
+          "issuer_policy_sha256",
+          "snapshot_input_sha256",
+          "canonical_input_sha256",
+          "issuer_input_sha256",
+          "source_product_review_sha256",
+          "filename",
+          "filename_generation_date",
+          "date_basis",
+          "retrieved_at_utc",
+          "schema_version"
+        ],
+        "title": "PairedHeader",
+        "type": "object"
+      },
+      "PairedOccurrence": {
+        "additionalProperties": false,
+        "properties": {
+          "assessment_reason": {
+            "enum": [
+              "APPROVED_ISSUER_EXACT_VARIANT_SLOT",
+              "ISSUER_REFERENCE_MISSING",
+              "ISSUER_HELD",
+              "ISSUER_EXCLUDED",
+              "SOURCE_ISIN_MISSING",
+              "AMBIGUOUS_EXACT_VARIANT_OR_SLOT_WITNESSES",
+              "EXACT_ISIN_ONLY_CROSS_ISSUER",
+              "NO_EXACT_VARIANT_WITNESS",
+              "EXACT_WITNESS_NOT_CONFIRMED",
+              "NO_EXACT_SOURCE_ISIN_WITNESS",
+              "CONFIRMED_OCCURRENCE_PRESENT"
+            ],
+            "title": "Assessment Reason",
+            "type": "string"
+          },
+          "assessment_state": {
+            "enum": [
+              "CONFIRMED",
+              "HELD",
+              "UNMATCHED"
+            ],
+            "title": "Assessment State",
+            "type": "string"
+          },
+          "confirmed_isin_slot": {
+            "anyOf": [
+              {
+                "enum": [
+                  "GROWTH_OR_DIV_PAYOUT",
+                  "DIV_REINVEST"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmed Isin Slot"
+          },
+          "confirmed_variant_key": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmed Variant Key"
+          },
+          "current_identity_alignment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairedAlignment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "field_holds": {
+            "items": {
+              "$ref": "#/components/schemas/PairedFieldHold"
+            },
+            "maxItems": 44,
+            "title": "Field Holds",
+            "type": "array"
+          },
+          "issuer_amc_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Issuer Amc Id"
+          },
+          "issuer_evidence_reference_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Issuer Evidence Reference Sha256"
+          },
+          "issuer_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "APPROVED",
+                  "HELD",
+                  "EXCLUDED",
+                  "MISSING"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Issuer State"
+          },
+          "literal_nse_reinvestment_flag": {
+            "maxLength": 4096,
+            "title": "Literal Nse Reinvestment Flag",
+            "type": "string"
+          },
+          "original_cells": {
+            "items": {
+              "maxLength": 4096,
+              "type": "string"
+            },
+            "maxItems": 44,
+            "minItems": 44,
+            "title": "Original Cells",
+            "type": "array"
+          },
+          "provider_amc_code": {
+            "maxLength": 4096,
+            "title": "Provider Amc Code",
+            "type": "string"
+          },
+          "row_ordinal": {
+            "exclusiveMinimum": 0.0,
+            "title": "Row Ordinal",
+            "type": "integer"
+          },
+          "runtime_activation": {
+            "const": "NOT_EVALUATED",
+            "title": "Runtime Activation",
+            "type": "string"
+          },
+          "snapshot_id": {
+            "maxLength": 4096,
+            "title": "Snapshot Id",
+            "type": "string"
+          },
+          "source_line": {
+            "exclusiveMinimum": 1.0,
+            "title": "Source Line",
+            "type": "integer"
+          },
+          "source_product_review_disposition": {
+            "anyOf": [
+              {
+                "enum": [
+                  "MF_EXACT",
+                  "MF_HELD",
+                  "MF_UNMATCHED",
+                  "SIF",
+                  "OTHER_VERIFIED_OUT_OF_SCOPE",
+                  "UNCLASSIFIED"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Product Review Disposition"
+          },
+          "source_product_review_reason_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Product Review Reason Sha256"
+          },
+          "transaction_eligibility": {
+            "const": "NOT_ESTABLISHED",
+            "title": "Transaction Eligibility",
+            "type": "string"
+          },
+          "witnesses": {
+            "items": {
+              "$ref": "#/components/schemas/PairedWitness"
+            },
+            "title": "Witnesses",
+            "type": "array"
+          }
+        },
+        "required": [
+          "snapshot_id",
+          "row_ordinal",
+          "source_line",
+          "original_cells",
+          "field_holds",
+          "provider_amc_code",
+          "literal_nse_reinvestment_flag",
+          "assessment_state",
+          "assessment_reason",
+          "confirmed_variant_key",
+          "confirmed_isin_slot",
+          "issuer_state",
+          "issuer_amc_id",
+          "issuer_evidence_reference_sha256",
+          "source_product_review_disposition",
+          "source_product_review_reason_sha256",
+          "witnesses",
+          "current_identity_alignment",
+          "transaction_eligibility",
+          "runtime_activation"
+        ],
+        "title": "PairedOccurrence",
+        "type": "object"
+      },
+      "PairedPage": {
+        "additionalProperties": false,
+        "properties": {
+          "candidate_assessments": {
+            "items": {
+              "$ref": "#/components/schemas/PairedOccurrence"
+            },
+            "maxItems": 100,
+            "title": "Candidate Assessments",
+            "type": "array"
+          },
+          "confirmed_scope_occurrence_count": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmed Scope Occurrence Count"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "null"
+          },
+          "field_headers": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 44,
+            "minItems": 44,
+            "title": "Field Headers",
+            "type": "array"
+          },
+          "header": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairedHeader"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "identity_scope": {
+            "const": "MATCH_RUN_PINNED_CANONICAL",
+            "title": "Identity Scope",
+            "type": "string"
+          },
+          "limit": {
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "lookup_identifier": {
+            "maxLength": 4096,
+            "title": "Lookup Identifier",
+            "type": "string"
+          },
+          "lookup_scope": {
+            "enum": [
+              "AMFI_VARIANT",
+              "PINNED_FAMILY"
+            ],
+            "title": "Lookup Scope",
+            "type": "string"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "pinned_variants": {
+            "items": {
+              "$ref": "#/components/schemas/PairedPinnedVariant"
+            },
+            "title": "Pinned Variants",
+            "type": "array"
+          },
+          "population": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairedPopulation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "routes": {
+            "items": {
+              "$ref": "#/components/schemas/PairedOccurrence"
+            },
+            "maxItems": 100,
+            "title": "Routes",
+            "type": "array"
+          },
+          "runtime_activation": {
+            "const": "NOT_EVALUATED",
+            "title": "Runtime Activation",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "AVAILABLE",
+              "NOT_PUBLISHED",
+              "VARIANT_NOT_IN_MATCH_UNIVERSE"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "transaction_eligibility": {
+            "const": "NOT_ESTABLISHED",
+            "title": "Transaction Eligibility",
+            "type": "string"
+          },
+          "variant_groups": {
+            "items": {
+              "$ref": "#/components/schemas/PairedVariantGroup"
+            },
+            "title": "Variant Groups",
+            "type": "array"
+          },
+          "version": {
+            "const": "nse-sch44-paired-v2",
+            "title": "Version",
+            "type": "string"
+          },
+          "view": {
+            "enum": [
+              "confirmed",
+              "candidates"
+            ],
+            "title": "View",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "lookup_scope",
+          "lookup_identifier",
+          "state",
+          "identity_scope",
+          "header",
+          "population",
+          "pinned_variants",
+          "variant_groups",
+          "routes",
+          "candidate_assessments",
+          "field_headers",
+          "view",
+          "limit",
+          "next_cursor",
+          "confirmed_scope_occurrence_count",
+          "expires_at",
+          "transaction_eligibility",
+          "runtime_activation"
+        ],
+        "title": "PairedPage",
+        "type": "object"
+      },
+      "PairedPinnedVariant": {
+        "additionalProperties": false,
+        "properties": {
+          "amc_id": {
+            "exclusiveMinimum": 0.0,
+            "title": "Amc Id",
+            "type": "integer"
+          },
+          "amfi_scheme_code": {
+            "exclusiveMaximum": 2147483648.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Amfi Scheme Code",
+            "type": "integer"
+          },
+          "confirmed_occurrence_count": {
+            "minimum": 0.0,
+            "title": "Confirmed Occurrence Count",
+            "type": "integer"
+          },
+          "current_identity_alignment": {
+            "$ref": "#/components/schemas/PairedAlignment"
+          },
+          "durable_family_id": {
+            "maxLength": 4096,
+            "title": "Durable Family Id",
+            "type": "string"
+          },
+          "isin_div_reinvest": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Isin Div Reinvest"
+          },
+          "isin_growth_or_div_payout": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Isin Growth Or Div Payout"
+          },
+          "match_scope": {
+            "const": "IN_SCOPE",
+            "title": "Match Scope",
+            "type": "string"
+          },
+          "option_type": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Option Type"
+          },
+          "periodicity": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Periodicity"
+          },
+          "variant_key": {
+            "maxLength": 4096,
+            "title": "Variant Key",
+            "type": "string"
+          },
+          "variant_reason": {
+            "enum": [
+              "APPROVED_ISSUER_EXACT_VARIANT_SLOT",
+              "ISSUER_REFERENCE_MISSING",
+              "ISSUER_HELD",
+              "ISSUER_EXCLUDED",
+              "SOURCE_ISIN_MISSING",
+              "AMBIGUOUS_EXACT_VARIANT_OR_SLOT_WITNESSES",
+              "EXACT_ISIN_ONLY_CROSS_ISSUER",
+              "NO_EXACT_VARIANT_WITNESS",
+              "EXACT_WITNESS_NOT_CONFIRMED",
+              "NO_EXACT_SOURCE_ISIN_WITNESS",
+              "CONFIRMED_OCCURRENCE_PRESENT"
+            ],
+            "title": "Variant Reason",
+            "type": "string"
+          },
+          "variant_state": {
+            "enum": [
+              "LINKED",
+              "UNLINKED"
+            ],
+            "title": "Variant State",
+            "type": "string"
+          },
+          "witness_occurrence_count": {
+            "minimum": 0.0,
+            "title": "Witness Occurrence Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "variant_key",
+          "amc_id",
+          "amfi_scheme_code",
+          "durable_family_id",
+          "option_type",
+          "periodicity",
+          "isin_growth_or_div_payout",
+          "isin_div_reinvest",
+          "match_scope",
+          "variant_state",
+          "variant_reason",
+          "confirmed_occurrence_count",
+          "witness_occurrence_count",
+          "current_identity_alignment"
+        ],
+        "title": "PairedPinnedVariant",
+        "type": "object"
+      },
+      "PairedPopulation": {
+        "additionalProperties": false,
+        "properties": {
+          "assessments": {
+            "minimum": 0.0,
+            "title": "Assessments",
+            "type": "integer"
+          },
+          "canonical_variants": {
+            "minimum": 0.0,
+            "title": "Canonical Variants",
+            "type": "integer"
+          },
+          "confirmed_occurrences": {
+            "minimum": 0.0,
+            "title": "Confirmed Occurrences",
+            "type": "integer"
+          },
+          "confirmed_variants": {
+            "minimum": 0.0,
+            "title": "Confirmed Variants",
+            "type": "integer"
+          },
+          "held_occurrences": {
+            "minimum": 0.0,
+            "title": "Held Occurrences",
+            "type": "integer"
+          },
+          "source_occurrences": {
+            "minimum": 0.0,
+            "title": "Source Occurrences",
+            "type": "integer"
+          },
+          "unlinked_variants": {
+            "minimum": 0.0,
+            "title": "Unlinked Variants",
+            "type": "integer"
+          },
+          "unmatched_occurrences": {
+            "minimum": 0.0,
+            "title": "Unmatched Occurrences",
+            "type": "integer"
+          },
+          "witnesses": {
+            "minimum": 0.0,
+            "title": "Witnesses",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source_occurrences",
+          "assessments",
+          "confirmed_occurrences",
+          "held_occurrences",
+          "unmatched_occurrences",
+          "witnesses",
+          "canonical_variants",
+          "confirmed_variants",
+          "unlinked_variants"
+        ],
+        "title": "PairedPopulation",
+        "type": "object"
+      },
+      "PairedVariantGroup": {
+        "additionalProperties": false,
+        "properties": {
+          "occurrence_ordinals": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Occurrence Ordinals",
+            "type": "array"
+          },
+          "variant_key": {
+            "maxLength": 4096,
+            "title": "Variant Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "variant_key",
+          "occurrence_ordinals"
+        ],
+        "title": "PairedVariantGroup",
+        "type": "object"
+      },
+      "PairedWitness": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed": {
+            "title": "Confirmed",
+            "type": "boolean"
+          },
+          "current_identity_alignment": {
+            "$ref": "#/components/schemas/PairedAlignment"
+          },
+          "issuer_gate": {
+            "enum": [
+              "PASS",
+              "CROSS_ISSUER",
+              "ISSUER_NOT_APPROVED"
+            ],
+            "title": "Issuer Gate",
+            "type": "string"
+          },
+          "matched_isin": {
+            "maxLength": 4096,
+            "title": "Matched Isin",
+            "type": "string"
+          },
+          "matched_isin_slot": {
+            "enum": [
+              "GROWTH_OR_DIV_PAYOUT",
+              "DIV_REINVEST"
+            ],
+            "title": "Matched Isin Slot",
+            "type": "string"
+          },
+          "pinned_amc_id": {
+            "exclusiveMinimum": 0.0,
+            "title": "Pinned Amc Id",
+            "type": "integer"
+          },
+          "pinned_amfi_scheme_code": {
+            "exclusiveMaximum": 2147483648.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Pinned Amfi Scheme Code",
+            "type": "integer"
+          },
+          "pinned_durable_family_id": {
+            "maxLength": 4096,
+            "title": "Pinned Durable Family Id",
+            "type": "string"
+          },
+          "pinned_isin_div_reinvest": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pinned Isin Div Reinvest"
+          },
+          "pinned_isin_growth_or_div_payout": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pinned Isin Growth Or Div Payout"
+          },
+          "pinned_match_scope": {
+            "const": "IN_SCOPE",
+            "title": "Pinned Match Scope",
+            "type": "string"
+          },
+          "pinned_option_type": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pinned Option Type"
+          },
+          "pinned_periodicity": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pinned Periodicity"
+          },
+          "variant_key": {
+            "maxLength": 4096,
+            "title": "Variant Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "variant_key",
+          "matched_isin_slot",
+          "matched_isin",
+          "issuer_gate",
+          "confirmed",
+          "pinned_amc_id",
+          "pinned_amfi_scheme_code",
+          "pinned_durable_family_id",
+          "pinned_option_type",
+          "pinned_periodicity",
+          "pinned_isin_growth_or_div_payout",
+          "pinned_isin_div_reinvest",
+          "pinned_match_scope",
+          "current_identity_alignment"
+        ],
+        "title": "PairedWitness",
+        "type": "object"
+      }
+    }
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/nse/v2/families/{tlws_mf_id}": {
+      "get": {
+        "operationId": "family_api_nse_v2_families__tlws_mf_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tlws_mf_id",
+            "required": true,
+            "schema": {
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+              "title": "Tlws Mf Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "default": "confirmed",
+              "enum": [
+                "confirmed",
+                "candidates"
+              ],
+              "title": "View",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 8192,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairedPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairedError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairedError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairedError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Family"
+      }
+    },
+    "/api/nse/v2/funds/{code}": {
+      "get": {
+        "operationId": "fund_api_nse_v2_funds__code__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "exclusiveMaximum": 2147483648,
+              "exclusiveMinimum": 0,
+              "title": "Code",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "default": "confirmed",
+              "enum": [
+                "confirmed",
+                "candidates"
+              ],
+              "title": "View",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 8192,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairedPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairedError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairedError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairedError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Fund"
+      }
+    }
+  }
+}

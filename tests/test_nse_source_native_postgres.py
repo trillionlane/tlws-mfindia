@@ -190,6 +190,14 @@ def baseline(dsn):
         }
 
 
+def assert_source_only(dsn):
+    from mfdataindia.nse import route_match_persistence
+
+    with connect(dsn, source_roles.WRITER) as conn:
+        assert not route_match_persistence._installed(conn)
+        route_match_persistence._require_source_only(conn)
+
+
 @pytest.mark.parametrize("ro01_db", ["core"], indirect=True)
 def test_native_stored_dataset_reasons_follow_final_disposition(nse_source_db):
     dsn = nse_source_db
@@ -204,7 +212,9 @@ def test_native_stored_dataset_reasons_follow_final_disposition(nse_source_db):
         native.install(owner)
     before = baseline(dsn)
     raw, plan = prepare(dsn, reason_cases=True)
+    assert_source_only(dsn)
     assert publish(dsn, raw, plan)["effect"] == "COMMITTED_VERIFIED"
+    assert_source_only(dsn)
     with dataset_api(dsn) as client:
         response = client.get(
             "/api/datasets/v1/" + dataset_id("mf_nse", "source_routes") + "/rows",
@@ -223,6 +233,72 @@ def test_native_stored_dataset_reasons_follow_final_disposition(nse_source_db):
         assert (rows[line]["disposition"], rows[line]["reason"]) == (
             disposition, "FIXTURE_PRODUCT_EVIDENCE"
         )
+    assert baseline(dsn) == before
+
+
+@pytest.mark.parametrize("tamper", ["source_partial", "051_missing", "051_drift", "v2_drift"])
+@pytest.mark.parametrize("ro01_db", ["core"], indirect=True)
+def test_native_postcommit_installation_change_retains_committed_outcome(
+    nse_source_db, monkeypatch, tamper,
+):
+    from mfdataindia.nse import paired_read_install, route_match_persistence as persistence
+
+    dsn = nse_source_db
+    selected = persistence.PAIRED_READ_V2 if tamper == "v2_drift" else persistence.LEGACY_051
+    with connect(dsn, source_roles.OWNER, autocommit=False) as owner:
+        owner.execute("SELECT 1")
+        # Frozen 051 requires its original latent reader namespace. The two
+        # legacy API tests above/below separately retain enrolled source_routes.
+        if tamper == "v2_drift":
+            native.install(owner)
+            paired_read_install.install(owner)
+        else:
+            source_storage.install(owner)
+            if tamper.startswith("051_"):
+                persistence.install(owner)
+    raw, plan = prepare(dsn)
+    before = baseline(dsn)
+    operation = str(uuid4())
+    original_readback = persistence.readback
+    calls = []
+
+    def changed_after_commit(conn, op, staged, **kwargs):
+        calls.append(kwargs["expected_installed"])
+        with connect(dsn, source_roles.OWNER, autocommit=False) as owner:
+            # Independent read proves publication committed before this DDL.
+            observed = owner.execute(
+                "SELECT snapshot_id FROM mf_nse.observations WHERE operation_id=%s", (op,)
+            ).fetchone()
+            assert str(observed["snapshot_id"]) == staged["snapshot_id"]
+            owner.execute({
+                "source_partial": "CREATE TABLE mf_nse.route_match_partial(value integer)",
+                "051_missing": "DROP TABLE mf_nse.route_match_publication_control CASCADE",
+                "051_drift": "ALTER TABLE mf_nse.route_match_runs ADD COLUMN unexpected integer",
+                "v2_drift": "DROP VIEW mf_nse.paired_v2_header",
+            }[tamper])
+        return original_readback(conn, op, staged, **kwargs)
+
+    monkeypatch.setattr(persistence, "readback", changed_after_commit)
+    with connect(dsn, source_roles.WRITER, autocommit=False) as writer:
+        with pytest.raises(store.OutcomeError) as error:
+            native.publish(writer, raw, plan, c.digest(plan), operation,
+                           expected_head=None, writer_profile=selected)
+    assert calls == [tamper != "source_partial"]
+    assert error.value.report["effect"] == "COMMITTED_UNVERIFIED"
+    assert error.value.report["stage"] == "readback"
+    assert error.value.report["disposition"] == "INSPECT_ONLY"
+    assert error.value.report["reason"] == {
+        "source_partial": "ROUTE_MATCH_SOURCE_ONLY_DIFFERS",
+        "051_missing": "ROUTE_MATCH_INSTALLATION_DIFFERS",
+        "051_drift": "ROUTE_MATCH_CATALOGUE_DIFFERS",
+        "v2_drift": "PAIRED_READ_INSTALLATION_DIFFERS",
+    }[tamper]
+    with connect(dsn, source_roles.OWNER) as owner:
+        state = owner.execute("SELECT snapshot_id,generation FROM mf_nse.source_head").fetchone()
+        assert state["generation"] == 1
+        assert str(state["snapshot_id"]) == error.value.report["snapshot_id"]
+        assert owner.execute("SELECT count(*) AS n FROM mf_nse.observations").fetchone()["n"] == 1
+        assert owner.execute("SELECT count(*) AS n FROM mf_nse.sch_rows").fetchone()["n"] == 4
     assert baseline(dsn) == before
 
 
@@ -254,8 +330,10 @@ def test_native_source_all_fields_routes_api_replay_revision_and_preservation(
     raw, plan = prepare(dsn)
     assert plan["metadata"]["counts"] == {"MF_EXACT": 2, "SIF": 1, "MF_HELD": 1}
     start = perf_counter()
+    assert_source_only(dsn)
     result = publish(dsn, raw, plan)
     assert result["effect"] == "COMMITTED_VERIFIED"
+    assert_source_only(dsn)
     assert (
         result["format"] == "nse-source-native-result-v1" and not result["full_sch_head_advanced"]
     )
