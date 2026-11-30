@@ -92,6 +92,27 @@ def _installed(conn):
     )
 
 
+def _require_source_only(conn):
+    """Positive absence proof; a missing sentinel is not a legacy profile."""
+    absent = conn.execute(
+        """SELECT NOT EXISTS (SELECT 1 FROM (
+        SELECT c.relname AS name FROM pg_class c
+          JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='mf_nse'
+        UNION ALL SELECT t.typname FROM pg_type t
+          JOIN pg_namespace n ON n.oid=t.typnamespace WHERE n.nspname='mf_nse'
+        UNION ALL SELECT p.proname FROM pg_proc p
+          JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='mf_nse'
+        UNION ALL SELECT t.tgname FROM pg_trigger t
+          JOIN pg_class c ON c.oid=t.tgrelid
+          JOIN pg_namespace n ON n.oid=c.relnamespace
+          WHERE n.nspname='mf_nse' AND NOT t.tgisinternal
+        ) objects WHERE name LIKE 'route_match_%%' OR name LIKE 'paired_v2_%%'
+          OR name=ANY(%s)) AS absent""",
+        (list(FUNCTIONS),),
+    ).fetchone()
+    c.require(absent and absent["absent"] is True, "ROUTE_MATCH_SOURCE_ONLY_DIFFERS")
+
+
 def _canonical_constraints(rows):
     # PostgreSQL 18 repeats column NOT NULL flags in pg_constraint as type "n".
     # Column attnotnull is already sealed above; retain every semantic constraint
@@ -575,6 +596,7 @@ def preflight(
     if not _installed(conn):
         c.require(selected == LEGACY_051, "ROUTE_MATCH_PERSISTENCE_NOT_INSTALLED")
         c.require(publication is None, "ROUTE_MATCH_PERSISTENCE_NOT_INSTALLED")
+        _require_source_only(conn)
         return {"active": False, "installed": False, "writer_profile": selected}
     verify(conn, writer_profile=selected)
     match_head = conn.execute(
@@ -1255,10 +1277,21 @@ def publish_route_match(
         raise
 
 
-def readback(conn, operation_id, staged, *, writer_profile=LEGACY_051):
+def readback(conn, operation_id, staged, *, writer_profile=LEGACY_051,
+             expected_installed=True):
     """Post-commit readback for both legacy and route-aware source publication."""
     selected = globals()["writer_profile"](writer_profile)
-    verify(conn, writer_profile=selected)
+    c.require(type(expected_installed) is bool, "ROUTE_MATCH_INSTALLATION_DIFFERS")
+    installed = _installed(conn)
+    c.require(installed == expected_installed, "ROUTE_MATCH_INSTALLATION_DIFFERS")
+    if installed:
+        verify(conn, writer_profile=selected)
+    else:
+        c.require(selected == LEGACY_051 and not staged.get("route_match_operation_id"),
+                  "ROUTE_MATCH_PERSISTENCE_NOT_INSTALLED")
+        source_roles.identity(conn)
+        source_storage.verify(conn)
+        _require_source_only(conn)
     if not staged.get("route_match_operation_id"):
         observed = conn.execute(
             "SELECT snapshot_id,disposition FROM mf_nse.observations WHERE operation_id=%s",

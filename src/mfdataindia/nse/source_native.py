@@ -243,6 +243,7 @@ def _stage(
     *,
     route_publication=None,
     writer_profile=route_match_persistence.LEGACY_051,
+    readback_context=None,
     **unused,
 ):
     selected = route_match_persistence.writer_profile(writer_profile)
@@ -258,6 +259,8 @@ def _stage(
         conn, head, expected_head, operation_id, route_publication,
         writer_profile=selected,
     )
+    if readback_context is not None:
+        readback_context["installed"] = route_context["installed"]
     funds = conn.execute(store.FUNDS).fetchall()
     version = conn.execute(
         "SELECT dataset_version FROM mf.dataset_summary WHERE singleton"
@@ -442,6 +445,8 @@ def publish(
         "SOURCE_BYTES_DIFFER",
     )
     try:
+        readback_context = {}
+
         def stage(conn, parsed, walk, operation_id, expected_head, **options):
             return _stage(
                 conn,
@@ -451,12 +456,14 @@ def publish(
                 expected_head,
                 route_publication=route_publication,
                 writer_profile=selected,
+                readback_context=readback_context,
                 **options,
             )
 
         def selected_readback(conn, operation_id, staged):
             return route_match_persistence.readback(
-                conn, operation_id, staged, writer_profile=selected
+                conn, operation_id, staged, writer_profile=selected,
+                expected_installed=readback_context["installed"],
             )
 
         return store._publish_transaction(
@@ -466,11 +473,7 @@ def publish(
             operation_id,
             expected_head=expected_head,
             stage=stage,
-            readback=(
-                route_match_persistence.readback
-                if selected == route_match_persistence.LEGACY_051
-                else selected_readback
-            ),
+            readback=selected_readback,
         )
     except store.OutcomeError as error:
         # Source context changes no effect/ambiguity semantics of the shared seam.

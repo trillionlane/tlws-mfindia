@@ -455,6 +455,104 @@ def test_shared_transaction_successful_receipt_readback_is_committed_verified():
     assert conn.commits == 1 and conn.rollbacks == 1
 
 
+class ReadbackConnection(TransactionConnection):
+    def __init__(self, *, installed=False, absent=True, observation=None, commit_error=False):
+        super().__init__(commit_error=commit_error)
+        self.installed = installed
+        self.absent = absent
+        self.observation = observation
+        self.queries = []
+
+    def execute(self, statement, params=None):
+        self.queries.append(statement)
+        if "to_regclass" in statement:
+            return Row({"value": "installed" if self.installed else None})
+        if "AS absent" in statement:
+            return Row({"absent": self.absent})
+        if "FROM mf_nse.observations" in statement:
+            return Row(self.observation)
+        return Row(None)
+
+
+def test_source_only_preflight_requires_positive_absence():
+    for absent in (True, False):
+        conn = ReadbackConnection(absent=absent)
+        if absent:
+            result = persistence.preflight(conn, {}, None, str(uuid4()), None)
+            assert not result["installed"] and not result["active"]
+        else:
+            with pytest.raises(c.ImportError, match="ROUTE_MATCH_SOURCE_ONLY_DIFFERS"):
+                persistence.preflight(conn, {}, None, str(uuid4()), None)
+
+
+@pytest.mark.parametrize("selected,installed", [
+    (persistence.LEGACY_051, False), (persistence.LEGACY_051, True),
+    (persistence.PAIRED_READ_V2, True),
+])
+def test_readback_preserves_selected_installation_and_original_receipt(monkeypatch, selected, installed):
+    snapshot, operation = str(uuid4()), str(uuid4())
+    conn = ReadbackConnection(installed=installed, observation={
+        "snapshot_id": snapshot, "disposition": "PUBLISHED",
+    })
+    checks = []
+    monkeypatch.setattr(persistence.source_roles, "identity", lambda conn: checks.append("identity"))
+    monkeypatch.setattr(persistence.source_storage, "verify", lambda conn: checks.append("storage"))
+    monkeypatch.setattr(persistence, "verify", lambda conn, **kw: checks.append(kw["writer_profile"]))
+    persistence.readback(conn, operation, {"snapshot_id": snapshot, "state": "PUBLISHED"},
+                         writer_profile=selected, expected_installed=installed)
+    assert checks == ([selected] if installed else ["identity", "storage"])
+    assert any("FROM mf_nse.observations" in q for q in conn.queries)
+    conn.observation["disposition"] = "UNCHANGED"
+    with pytest.raises(c.ImportError, match="^READBACK_DIFFERS$"):
+        persistence.readback(conn, operation, {"snapshot_id": snapshot, "state": "PUBLISHED"},
+                             writer_profile=selected, expected_installed=installed)
+    assert conn.commits == conn.rollbacks == 0
+    assert all(q.lstrip().startswith("SELECT") for q in conn.queries)
+
+
+@pytest.mark.parametrize("selected,expected,installed,absent,paired,reason", [
+    (persistence.LEGACY_051, True, False, True, False, "ROUTE_MATCH_INSTALLATION_DIFFERS"),
+    (persistence.PAIRED_READ_V2, True, False, True, False, "ROUTE_MATCH_INSTALLATION_DIFFERS"),
+    (persistence.LEGACY_051, False, True, False, False, "ROUTE_MATCH_INSTALLATION_DIFFERS"),
+    (persistence.LEGACY_051, False, False, False, False, "ROUTE_MATCH_SOURCE_ONLY_DIFFERS"),
+    (persistence.PAIRED_READ_V2, False, False, True, False, "ROUTE_MATCH_PERSISTENCE_NOT_INSTALLED"),
+    (persistence.LEGACY_051, False, False, True, True, "ROUTE_MATCH_PERSISTENCE_NOT_INSTALLED"),
+])
+def test_postcommit_installation_drift_never_falls_back(
+    monkeypatch, selected, expected, installed, absent, paired, reason,
+):
+    conn = ReadbackConnection(installed=installed, absent=absent)
+    monkeypatch.setattr(persistence.source_roles, "identity", lambda conn: None)
+    monkeypatch.setattr(persistence.source_storage, "verify", lambda conn: None)
+    staged_result = {"snapshot_id": str(uuid4()), "state": "PUBLISHED"}
+    if paired:
+        staged_result["route_match_operation_id"] = str(uuid4())
+    with pytest.raises(store.OutcomeError) as caught:
+        store._publish_transaction(conn, b"raw", {}, str(uuid4()), expected_head=None,
+            stage=lambda *args, **kwargs: staged_result,
+            readback=lambda conn, op, result: persistence.readback(
+                conn, op, result, writer_profile=selected, expected_installed=expected))
+    assert caught.value.report["reason"] == reason
+    assert caught.value.report["effect"] == "COMMITTED_UNVERIFIED"
+    assert caught.value.report["disposition"] == "INSPECT_ONLY"
+    assert conn.commits == 1 and conn.rollbacks == 0
+    assert not any("FROM mf_nse.observations" in q for q in conn.queries)
+
+
+@pytest.mark.parametrize("selected", [persistence.LEGACY_051, persistence.PAIRED_READ_V2])
+def test_installed_profile_failure_is_not_caught_as_source_only(monkeypatch, selected):
+    conn = ReadbackConnection(installed=True)
+
+    def drifted(conn, **kwargs):
+        assert kwargs["writer_profile"] == selected
+        raise c.ImportError("ROUTE_MATCH_CATALOGUE_DIFFERS")
+
+    monkeypatch.setattr(persistence, "verify", drifted)
+    with pytest.raises(c.ImportError, match="ROUTE_MATCH_CATALOGUE_DIFFERS"):
+        persistence.readback(conn, str(uuid4()), {}, writer_profile=selected)
+    assert not any("AS absent" in q or "FROM mf_nse.observations" in q for q in conn.queries)
+
+
 def test_standalone_publisher_reuses_shared_transaction_and_expected_source(monkeypatch):
     plan, _ = publication_inputs()
     operation = str(uuid4())

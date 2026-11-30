@@ -1,4 +1,5 @@
 from uuid import uuid4
+from hashlib import sha256
 
 import pytest
 
@@ -7,6 +8,8 @@ from mfdataindia.nse import paired_read_profile
 from mfdataindia.nse import route_match_persistence as persistence
 from mfdataindia.nse import source_native, store
 from test_nse_route_match_persistence_unit import publication_inputs
+from test_nse_route_match_persistence_unit import ReadbackConnection
+from test_nse_sch44_reconcile import source
 
 
 def test_standalone_v2_closures_keep_one_selection(monkeypatch):
@@ -93,3 +96,49 @@ def test_stage_context_cannot_change_profile():
             object(), {"writer_profile": persistence.LEGACY_051}, {},
             source_advanced=False, writer_profile=persistence.PAIRED_READ_V2,
         )
+
+
+@pytest.mark.parametrize("installed,after_commit", [(False, False), (True, True), (True, False)])
+def test_source_publication_binds_installation_before_commit(monkeypatch, installed, after_commit):
+    raw = source()
+    digest = sha256(raw).hexdigest()
+    plan = {"metadata": {
+        "identity_rule": source_native.identity.PROFILE,
+        "identity_evidence": {"source": digest, "catalogue": "b" * 64,
+                              "earlier_source": "c" * 64, "amfi_first": "d" * 64,
+                              "amfi_second": "e" * 64},
+        "sha256": digest, "catalogue_sha256": "b" * 64,
+    }, "rows": [{"cells": list(cells)} for cells, _ in source_native.sch44.parse(raw)]}
+    snapshot = str(uuid4())
+    conn = ReadbackConnection(installed=installed, observation={
+        "snapshot_id": snapshot, "disposition": "PUBLISHED",
+    })
+    checks = []
+
+    def stage(conn, *args, **kwargs):
+        assert kwargs["writer_profile"] == persistence.LEGACY_051
+        kwargs["readback_context"]["installed"] = installed
+        return {"snapshot_id": snapshot, "state": "PUBLISHED"}
+
+    original_commit = conn.commit
+
+    def commit():
+        original_commit()
+        conn.installed = after_commit
+
+    monkeypatch.setattr(conn, "commit", commit)
+    monkeypatch.setattr(source_native, "_stage", stage)
+    monkeypatch.setattr(persistence.source_roles, "identity", lambda conn: None)
+    monkeypatch.setattr(persistence.source_storage, "verify", lambda conn: None)
+    monkeypatch.setattr(persistence, "verify", lambda conn, **kw: checks.append(kw["writer_profile"]))
+    if installed != after_commit:
+        with pytest.raises(store.OutcomeError) as caught:
+            source_native.publish(conn, raw, plan, c.digest(plan), str(uuid4()), expected_head=None)
+        assert caught.value.report["reason"] == "ROUTE_MATCH_INSTALLATION_DIFFERS"
+        assert caught.value.report["effect"] == "COMMITTED_UNVERIFIED"
+        assert conn.commits == 1 and conn.rollbacks == 0
+    else:
+        result = source_native.publish(conn, raw, plan, c.digest(plan), str(uuid4()), expected_head=None)
+        assert result["effect"] == "COMMITTED_VERIFIED"
+        assert checks == ([persistence.LEGACY_051] if installed else [])
+        assert conn.commits == conn.rollbacks == 1
