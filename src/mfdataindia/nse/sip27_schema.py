@@ -1,0 +1,43 @@
+"""Exact observed 29-Nov-2026 production SIP27 source layout.
+
+This profile is separate from SCH44 and from any future SIP or Step-Up layout.
+Header spelling and order are source evidence; they are never normalized.
+"""
+
+PROFILE = "NSE-SIP27-PRODUCTION-20261129-v1"
+ENCODING = "UTF-8"
+LINE_ENDING = "CRLF"
+TERMINAL_RECORD_DELIMITER = False
+
+HEADERS27 = (
+    "AMC CODE",
+    "AMC NAME",
+    "SCHEME CODE",
+    "SCHEME_NAME",
+    "SIP TRANSACTION MODE",
+    "SIP FREQUENCY",
+    "SIP DATES",
+    "SIP MINIMUM GAP",
+    "SIP MAXIMUM GAP",
+    "SIP INSTALLMENT GAP",
+    "SIP STATUS",
+    "SIP MINIMUM INSTALLMENT AMOUNT",
+    "SIP MAXIMUM INSTALLMENT AMOUNT",
+    "SIP MULTIPLIER AMOUNT",
+    "SIP MINIMUM INSTALLMENT NUMBERS",
+    "SIP MAXIMUM INSTALLMENT NUMBERS",
+    "SCHEME ISIN",
+    "SCHEME TYPE",
+    "PAUSE FLAG",
+    "PAUSE MINIMUM INSTALLMENTS",
+    "PAUSE MAXIMUM INSTALLMENTS",
+    "PAUSE MODIFICATION COUNT",
+    "FILLER 1",
+    "FILLER 2",
+    "FILLER 3",
+    "FILLER 4",
+    "FILLER 5",
+)
+
+FIELD_COUNT = len(HEADERS27)
+

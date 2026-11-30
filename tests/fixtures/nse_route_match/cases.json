@@ -1,0 +1,27 @@
+{
+  "snapshot_id": "synthetic-sch44-2026-11-29",
+  "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+  "canonical_source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+  "issuer_policy_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+  "variants": [
+    {"amc_id": 1, "amfi_scheme_code": 1001, "durable_family_id": "family-a", "option_type": "GROWTH", "periodicity": null, "isin_growth_or_div_payout": "IN0000000001", "isin_div_reinvest": null},
+    {"amc_id": 2, "amfi_scheme_code": 2001, "durable_family_id": "family-b", "option_type": "GROWTH", "periodicity": null, "isin_growth_or_div_payout": "IN0000000002", "isin_div_reinvest": null},
+    {"amc_id": 3, "amfi_scheme_code": 3001, "durable_family_id": "family-held", "option_type": "GROWTH", "periodicity": null, "isin_growth_or_div_payout": "IN0000000003", "isin_div_reinvest": null},
+    {"amc_id": 1, "amfi_scheme_code": 1002, "durable_family_id": "family-slot", "option_type": "IDCW", "periodicity": null, "isin_growth_or_div_payout": "IN0000000004", "isin_div_reinvest": "IN0000000004"}
+  ],
+  "issuers": [
+    {"provider_amc_code": "AMC_A", "state": "APPROVED", "amc_id": 1, "reason": "SYNTHETIC_APPROVED", "evidence_ref": "fixture:issuer-a"},
+    {"provider_amc_code": "AMC_B", "state": "APPROVED", "amc_id": 2, "reason": "SYNTHETIC_APPROVED", "evidence_ref": "fixture:issuer-b"},
+    {"provider_amc_code": "AMC_HELD", "state": "HELD", "amc_id": 3, "reason": "SYNTHETIC_HELD", "evidence_ref": "fixture:issuer-held"},
+    {"provider_amc_code": "SIF_CODE", "state": "EXCLUDED", "amc_id": null, "reason": "SIF_OUTSIDE_MF_UNIVERSE", "evidence_ref": "fixture:sif"}
+  ],
+  "occurrences": [
+    {"row_ordinal": 1, "source_line": 2, "fields": {"UNIQUE SR NO": "7", "SCHEME CODE": "A-DP", "ISIN": "IN0000000001", "AMC CODE": "AMC_A", "SCHEME NAME": "WRONG FAMILY DIRECT IDCW"}},
+    {"row_ordinal": 2, "source_line": 3, "fields": {"UNIQUE SR NO": "7", "SCHEME CODE": "A-DP", "ISIN": "IN0000000001", "AMC CODE": "AMC_A", "SCHEME NAME": "WRONG FAMILY DIRECT IDCW"}},
+    {"row_ordinal": 3, "source_line": 4, "fields": {"UNIQUE SR NO": "8", "SCHEME CODE": "H-GR", "ISIN": "IN0000000003", "AMC CODE": "AMC_HELD", "SCHEME NAME": "HELD REGULAR GROWTH"}},
+    {"row_ordinal": 4, "source_line": 5, "fields": {"UNIQUE SR NO": "9", "SCHEME CODE": "B-GR", "ISIN": "IN0000000002", "AMC CODE": "AMC_A", "SCHEME NAME": "AMC B REGULAR GROWTH"}},
+    {"row_ordinal": 5, "source_line": 6, "fields": {"UNIQUE SR NO": "10", "SCHEME CODE": "A-DR", "ISIN": "IN0000000004", "AMC CODE": "AMC_A", "SCHEME NAME": "SLOT REGULAR REINVEST"}},
+    {"row_ordinal": 6, "source_line": 7, "fields": {"UNIQUE SR NO": "11", "SCHEME CODE": "U-GR", "ISIN": "IN0000000001", "AMC CODE": "UNKNOWN", "SCHEME NAME": "UNKNOWN REGULAR GROWTH"}},
+    {"row_ordinal": 7, "source_line": 8, "fields": {"UNIQUE SR NO": "12", "SCHEME CODE": "SIF-GR", "ISIN": "", "AMC CODE": "SIF_CODE", "SCHEME NAME": "SIF REGULAR GROWTH"}}
+  ]
+}

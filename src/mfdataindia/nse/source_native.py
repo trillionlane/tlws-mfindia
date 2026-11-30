@@ -14,7 +14,15 @@ from uuid import uuid5
 from psycopg.types.json import Jsonb
 
 from mfdataindia.datasets import enrollment, policy as datasets
-from . import contract as c, sch44, sch44_reconcile as identity, store, source_storage, source_roles
+from . import (
+    contract as c,
+    route_match_persistence,
+    sch44,
+    sch44_reconcile as identity,
+    source_roles,
+    source_storage,
+    store,
+)
 from .schema import HEADERS44
 
 PROFILE = "nse-sch44-source-native-v1"
@@ -198,7 +206,46 @@ def snapshot_key(plan):
     return c.digest({"metadata": metadata, "rows": plan["rows"]})
 
 
-def _stage(conn, parsed, walk, operation_id, expected_head, **unused):
+def _readback_snapshot(conn, snapshot_id, parsed, plan):
+    observed = conn.execute(
+        """SELECT r.row_ordinal+1 AS source_line,r.original_cells,r.field_holds,
+        m.disposition,m.reason,m.candidates FROM mf_nse.sch_rows r
+        JOIN mf_nse.variant_mappings m USING(snapshot_id,row_ordinal)
+        WHERE r.snapshot_id=%s ORDER BY r.row_ordinal""",
+        (snapshot_id,),
+    ).fetchall()
+    expected = [
+        {
+            "source_line": r["source_line"],
+            "original_cells": list(r["cells"]),
+            "field_holds": {str(k): v for k, v in r["field_holds"].items()},
+            "disposition": r["disposition"],
+            "reason": r["reason"],
+            "candidates": [r["link"]] if r["link"] else [],
+        }
+        for r in plan["rows"]
+    ]
+    c.require(observed == expected, "SOURCE_FULL_READBACK_DIFFERS")
+    retained = conn.execute(
+        "SELECT original_bytes FROM mf_nse.source_artifacts WHERE artifact_id="
+        "(SELECT artifact_id FROM mf_nse.snapshots WHERE snapshot_id=%s)",
+        (snapshot_id,),
+    ).fetchone()
+    c.require(retained and bytes(retained["original_bytes"]) == parsed, "SOURCE_ORIGINAL_DIFFERS")
+
+
+def _stage(
+    conn,
+    parsed,
+    walk,
+    operation_id,
+    expected_head,
+    *,
+    route_publication=None,
+    writer_profile=route_match_persistence.LEGACY_051,
+    **unused,
+):
+    selected = route_match_persistence.writer_profile(writer_profile)
     source_roles.identity(conn)
     source_storage.verify(conn)
     plan = walk
@@ -207,6 +254,10 @@ def _stage(conn, parsed, walk, operation_id, expected_head, **unused):
     head = conn.execute(
         "SELECT snapshot_id,generation FROM mf_nse.source_head WHERE singleton FOR UPDATE"
     ).fetchone()
+    route_context = route_match_persistence.preflight(
+        conn, head, expected_head, operation_id, route_publication,
+        writer_profile=selected,
+    )
     funds = conn.execute(store.FUNDS).fetchall()
     version = conn.execute(
         "SELECT dataset_version FROM mf.dataset_summary WHERE singleton"
@@ -227,18 +278,28 @@ def _stage(conn, parsed, walk, operation_id, expected_head, **unused):
         "OPERATION_SPENT",
     )
     if prior:
-        conn.execute(
-            "INSERT INTO mf_nse.observations(operation_id,snapshot_id,manifest,disposition) VALUES(%s,%s,%s,%s)",
-            (operation_id, prior["snapshot_id"], Jsonb(meta), "UNCHANGED"),
-        )
-        source_roles.identity(conn)
-        source_storage.verify(conn)
-        return {
+        source_result = {
             **prior["report"],
             "operation_id": operation_id,
             "state": "UNCHANGED",
             "head_advanced": False,
         }
+        result = (
+            route_match_persistence.stage_pair(
+                conn, route_context, source_result, source_advanced=False,
+                writer_profile=selected,
+            )
+            if route_context["active"]
+            else source_result
+        )
+        conn.execute(
+            "INSERT INTO mf_nse.observations(operation_id,snapshot_id,manifest,disposition) "
+            "VALUES(%s,%s,%s,%s)",
+            (operation_id, prior["snapshot_id"], Jsonb(meta), source_result["state"]),
+        )
+        source_roles.identity(conn)
+        source_storage.verify(conn)
+        return result
     c.require(
         (str(head["snapshot_id"]) if head["snapshot_id"] else None) == expected_head, "HEAD_CHANGED"
     )
@@ -312,48 +373,52 @@ def _stage(conn, parsed, walk, operation_id, expected_head, **unused):
                 for r in plan["rows"]
             ],
         )
-    conn.execute(
-        "UPDATE mf_nse.source_head SET snapshot_id=%s,generation=generation+1 WHERE singleton",
-        (snapshot_id,),
-    )
-    observed = conn.execute(
-        "SELECT source_line,original_cells,field_holds,disposition,reason,candidates FROM mf_nse.source_routes ORDER BY source_line"
-    ).fetchall()
-    expected = [
-        {
-            "source_line": r["source_line"],
-            "original_cells": list(r["cells"]),
-            "field_holds": {str(k): v for k, v in r["field_holds"].items()},
-            "disposition": r["disposition"],
-            "reason": r["reason"],
-            "candidates": [r["link"]] if r["link"] else [],
-        }
-        for r in plan["rows"]
-    ]
-    c.require(observed == expected, "SOURCE_FULL_READBACK_DIFFERS")
-    retained = conn.execute(
-        "SELECT original_bytes FROM mf_nse.source_artifacts WHERE artifact_id=%s", (artifact_id,)
-    ).fetchone()
-    c.require(bytes(retained["original_bytes"]) == parsed, "SOURCE_ORIGINAL_DIFFERS")
+    _readback_snapshot(conn, snapshot_id, parsed, plan)
+    source_result = result
+    if route_context["active"]:
+        result = route_match_persistence.stage_pair(
+            conn, route_context, source_result, source_advanced=True,
+            writer_profile=selected,
+        )
+    else:
+        changed = conn.execute(
+            """UPDATE mf_nse.source_head SET snapshot_id=%s,generation=generation+1
+            WHERE singleton AND snapshot_id IS NOT DISTINCT FROM %s AND generation=%s""",
+            (snapshot_id, head["snapshot_id"], head["generation"]),
+        )
+        c.require(changed.rowcount == 1, "HEAD_CHANGED")
     # Both source identities are incapable of canonical writes. Recheck the
     # complete capability boundary inside this transaction after full readback.
     # The legacy full importer retains its original value-preservation scans.
     source_roles.identity(conn)
     source_storage.verify(conn)
+    if route_context["installed"]:
+        route_match_persistence.verify(conn, writer_profile=selected)
     conn.execute(
         "INSERT INTO mf_nse.observations(operation_id,snapshot_id,manifest,disposition) VALUES(%s,%s,%s,%s)",
-        (operation_id, snapshot_id, Jsonb(meta), result["state"]),
+        (operation_id, snapshot_id, Jsonb(meta), source_result["state"]),
     )
     return result
 
 
-def publish(conn, raw, plan, reviewed_sha256, operation_id, *, expected_head):
+def publish(
+    conn,
+    raw,
+    plan,
+    reviewed_sha256,
+    operation_id,
+    *,
+    expected_head,
+    route_publication=None,
+    writer_profile=route_match_persistence.LEGACY_051,
+):
     """One atomic transaction, existing ambiguity handling, no retry or grants.
 
     `reviewed_sha256` is supplied by trusted operator composition from the
     independently reviewed candidate, never selected from an HTTP caller.
     """
     c.operation(operation_id)
+    selected = route_match_persistence.writer_profile(writer_profile)
     c.require(
         type(reviewed_sha256) is str
         and c.HASH.fullmatch(reviewed_sha256)
@@ -377,8 +442,35 @@ def publish(conn, raw, plan, reviewed_sha256, operation_id, *, expected_head):
         "SOURCE_BYTES_DIFFER",
     )
     try:
+        def stage(conn, parsed, walk, operation_id, expected_head, **options):
+            return _stage(
+                conn,
+                parsed,
+                walk,
+                operation_id,
+                expected_head,
+                route_publication=route_publication,
+                writer_profile=selected,
+                **options,
+            )
+
+        def selected_readback(conn, operation_id, staged):
+            return route_match_persistence.readback(
+                conn, operation_id, staged, writer_profile=selected
+            )
+
         return store._publish_transaction(
-            conn, raw, plan, operation_id, expected_head=expected_head, stage=_stage
+            conn,
+            raw,
+            plan,
+            operation_id,
+            expected_head=expected_head,
+            stage=stage,
+            readback=(
+                route_match_persistence.readback
+                if selected == route_match_persistence.LEGACY_051
+                else selected_readback
+            ),
         )
     except store.OutcomeError as error:
         # Source context changes no effect/ambiguity semantics of the shared seam.
@@ -387,6 +479,8 @@ def publish(conn, raw, plan, reviewed_sha256, operation_id, *, expected_head):
             head_kind="SOURCE_REFERENCE",
             full_sch_head_advanced=False,
         )
+        if route_publication is not None:
+            route_match_persistence.contextualize_outcome(error.report)
         raise
 
 
@@ -460,11 +554,14 @@ def fund_section(conn, code):
     return {**empty, "status": "VERIFIED_LINKS" if routes else "NO_VERIFIED_LINK", "routes": routes}
 
 
-def inspect(conn, operation_id):
+def inspect(
+    conn, operation_id, *, writer_profile=route_match_persistence.LEGACY_051,
+):
     """Read the original operation only; absence is UNKNOWN, never replay authority."""
     from psycopg.pq import TransactionStatus
 
     c.operation(operation_id)
+    selected = route_match_persistence.writer_profile(writer_profile)
     c.require(
         conn.info.transaction_status == TransactionStatus.IDLE, "IMPORT_IDLE_CONNECTION_REQUIRED"
     )
@@ -473,6 +570,17 @@ def inspect(conn, operation_id):
     try:
         source_roles.identity(conn)
         source_storage.verify(conn)
+        route_installed = bool(conn.execute(
+            "SELECT to_regclass('mf_nse.route_match_publication_control') AS value"
+        ).fetchone()["value"])
+        c.require(
+            route_installed or selected == route_match_persistence.LEGACY_051,
+            "ROUTE_MATCH_PERSISTENCE_NOT_INSTALLED",
+        )
+        verified = (
+            route_match_persistence.verify(conn, writer_profile=selected)
+            if route_installed else None
+        )
         observed = conn.execute(
             "SELECT snapshot_id,disposition FROM mf_nse.observations WHERE operation_id=%s",
             (operation_id,),
@@ -491,6 +599,10 @@ def inspect(conn, operation_id):
             "generation": head["generation"],
             "disposition": "INSPECT_ONLY",
             "consumer_acceptance": "NOT_OBSERVED",
+            "writer_profile": selected,
+            "installed_catalogue_sha256": (
+                verified["installed_sha256"] if verified else None
+            ),
         }
     finally:
         conn.rollback()
