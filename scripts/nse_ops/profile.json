@@ -1,0 +1,93 @@
+{
+  "project_id": "trillionlane-dev",
+  "project_number": "135678656281",
+  "region": "asia-south1",
+  "database": "mfdataindia",
+  "database_roles": {
+    "administrator": "mfdata_admin",
+    "owner": "mfdata_nse_owner",
+    "writer": "mfdata_nse_ingest",
+    "reader": "mfdata_verified_reader",
+    "set_role_allowed": false
+  },
+  "cloud_sql": {
+    "socket_directory": "/cloudsql/trillionlane-dev:asia-south1:tlws-mf-data-dev",
+    "connect_timeout_seconds": 5,
+    "proxy_process_inside_job": false,
+    "network_host_fallback_allowed": false
+  },
+  "database_timeouts_seconds": {
+    "connect": 5,
+    "statement": 10,
+    "lock": 5,
+    "transaction_watchdog": 60
+  },
+  "control_plane_timeout_seconds": 60,
+  "source": {
+    "commit": "74dc5110a1e017a4154e5b246e48ac1e7cac0706",
+    "tree": "466da828dc9d2d8f57a7e603c39a5f86bca2bf90",
+    "files": {
+      "src/mfdataindia/nse/read_schemas.py": "0b97231fccc637ae627beae90e984e3de9c3c8e8a225d2c55eaa3110aea02299",
+      "src/mfdataindia/nse/fixture.py": "6f32e605ca1e3bd63c7f10ebbdb8f3f4e087a3176f618a9088a3af3825d1f6ab",
+      "src/mfdataindia/nse/store.py": "1937a6d30e2f785ed149413fc627db0f7021d55a986f465ebf805efa203f3746",
+      "src/mfdataindia/nse/read_app.py": "545bc9273140f05243c0fafcc4223bbb6fdc91fb532fad98aea5158416e36b36",
+      "src/mfdataindia/nse/route_match.py": "ca25e9ea4d2ad5f2546885e1ec694d38754af6fb7aa4dca4092d4046eb362eb9",
+      "src/mfdataindia/nse/sip27.py": "e33522a50adedc215fdd7ac0290a875d8a067105572645f0e44c21b13f73e15a",
+      "src/mfdataindia/nse/sip27_storage.py": "3ec12d1f552832743cfa2c36ee9bae3d8b9eed98a30b3fc69652530c041e214d",
+      "src/mfdataindia/nse/sch44_pilot.py": "f5d88d70b7f1f8c831b81fb023922d81a0caa6451c8cda20edc9cc8f4fa7ba8a",
+      "src/mfdataindia/nse/__init__.py": "36dddcc3c52dec7ec57693a7719d9540f0f5e339290e6609a6242c6a420e378e",
+      "src/mfdataindia/nse/paired_read_install.py": "2c0e565e7434030d22f48ba99c9a98e8a9a6dfb0060222d0de97076fb2d0b33c",
+      "src/mfdataindia/nse/sch44_reconcile.py": "42930d68ff1009f602ac824d04ee66654792e82a343df2f91ec34e9ad19fc61d",
+      "src/mfdataindia/nse/sch44.py": "2ca41259fe6f29ab46f533a6330f1ccc6e5b0867a54495f8ff888f113c98e55b",
+      "src/mfdataindia/nse/sip27_schema.py": "865dcc0c31e6d792a5adc8baaaaa504c4017139dc4ad4ade56db224ad408bb40",
+      "src/mfdataindia/nse/route_match_persistence.py": "8e3a1e6a61947deab3a7d16e77205d1120d83f05811f62db86983a669c58be8e",
+      "src/mfdataindia/nse/sip27_store.py": "ced4e47400f23409b23960a5c94179d1e2d5d2ebd061474008ca2b214662d619",
+      "src/mfdataindia/nse/sch44_publication.py": "2e56b6a55ed3f9be79a215c38e005e8897c3e43fd585f651d5698b1768a54f55",
+      "src/mfdataindia/nse/parser.py": "b72551cc18301b29c6d545ed8c29b6781be3229459e0533dcfda06b6762be74e",
+      "src/mfdataindia/nse/source_native.py": "484bbc4832344c6805d5ae3076235077bc2116d2e22fb73a65786b4569187e78",
+      "src/mfdataindia/nse/cli.py": "49fc33952f6ce21455e19e97dfef65e55a1e89e898260aa2b5a7b57105f5ba08",
+      "src/mfdataindia/nse/source_roles.py": "4be17bf5c6f39dfba3bf1a458dc732a0ea1c2e5cea234f8db3afd6f78c8ff7f2",
+      "src/mfdataindia/nse/source_storage.py": "aced2dd57e5de43e7d7a910bd7e8680b73c3f142b38e7a09a5ba595e8844d3f1",
+      "src/mfdataindia/nse/paired_reads.py": "efef559212735a8827278fa53e63e32c42210369c813f0259c6b41dccb25e348",
+      "src/mfdataindia/nse/contract.py": "a106e37395e8c298f07e12cef6b7e42f58aaf5ef00a25568c16775d3da7f6a8e",
+      "src/mfdataindia/nse/mapping.py": "5e9af4b39d2324ee18d50c9e3b861383b69cc9bb6cc426fe534ec1c418971dc2",
+      "src/mfdataindia/nse/schema.py": "8e78545228e3e3183c2fa461c11175c697413b9f389eb67c44c63fc87e43b64b",
+      "src/mfdataindia/nse/paired_read_profile.py": "b5965af475a2c636079a5b252f42404fa26e13983ca034266ee8d5dde86eefb0",
+      "src/mfdataindia/nse/smoke.py": "be15948f1c148de6ccb5e0652f67be8cb386fd94c2d79c5f52cf0a422cca15c5",
+      "sql/optional/045_nse_sch_offline.sql": "bd2edd3201a37721f0493e242a4a2a192146b0a3518ff5965e017c34204a5207",
+      "sql/optional/048_nse_sch44_uat_publication.sql": "9803ac14cd50f98063f0754f77bec1dc5f0ccb1c47c7891b43b269c6978d729b",
+      "sql/optional/049_nse_sch44_source_native.sql": "a7a78b533765bda3057b04f6c14307253a765fae34f44640d281caa723d39a52",
+      "sql/optional/051_nse_route_match_persistence.sql": "91d92bbacdca138210e3b0e85a4663948856f28f5e57e426e05efb06fce8bcc0",
+      "sql/optional/052_nse_paired_read_v2.sql": "3aee136d1ffd576aa1667e9cd4f7bf0801dbbf3926dad15d0167513fe5584471"
+    },
+    "paired_reference_sha256": "3f6da988bf4656f7bb4d9a13b6ebd00e43ef9e89893ef1a6627bfb7b7d5c6307"
+  },
+  "application": {
+    "image": "asia-south1-docker.pkg.dev/trillionlane-dev/tlws-mf-data-dev/mfdataindia@sha256:db9b705e58b674d7735bcbd0677fb55dc6714f979c10ddf063c158c5fcfbef1a",
+    "platform_digest": "sha256:ccfae26e55dbb09493eda000275a890de9b2e2982ab77fe0ef6c329d1cc29843",
+    "config_digest": "sha256:a6c474b1d3351fcd32b834b4f40b73dc8ead2455c0fa9d1592d9e3c819a7cdc5",
+    "source_commit": "74dc5110a1e017a4154e5b246e48ac1e7cac0706",
+    "source_tree": "466da828dc9d2d8f57a7e603c39a5f86bca2bf90",
+    "user": "10001:10001",
+    "rebuild_allowed": false
+  },
+  "iam_evidence_scope": "TARGET_PROJECT_AND_EXACT_SECRET_RESOURCES",
+  "organization_inheritance": "NOT_ASSESSED_OUT_OF_SCOPE",
+  "controller": "tlws-mf-data-deploy-dev@trillionlane-dev.iam.gserviceaccount.com",
+  "runtime_accounts": {
+    "bootstrap": "tlws-mf-data-migrate-dev@trillionlane-dev.iam.gserviceaccount.com",
+    "publish": "tlws-mf-data-nse-publisher-dev@trillionlane-dev.iam.gserviceaccount.com"
+  },
+  "bucket": "trillionlane-dev-mfdata-nse-sch44-production-web",
+  "secret_mounts": {
+    "administrator": "/var/run/secrets/mfdata/admin/dsn",
+    "reader": "/var/run/secrets/mfdata/reader/dsn",
+    "writer": "/var/run/secrets/mfdata/writer/dsn"
+  },
+  "secret_ids": {
+    "administrator": "tlws-mf-data-admin-dsn-dev",
+    "reader": "tlws-mf-review-read-dsn-dev",
+    "writer": "mfdata-nse-ingest-dsn-dev"
+  },
+  "publication_operation_namespace": "82bc73ef-317f-4eeb-bbde-071bac26ad7d"
+}

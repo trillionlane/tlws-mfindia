@@ -1,0 +1,165 @@
+"""Container identity/transport and publication boundary faults, no live database."""
+
+import importlib.util
+import json
+from pathlib import Path
+import sys
+from unittest import mock
+from uuid import UUID, uuid5
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True
+OPS = ROOT / "scripts/nse_ops"
+sys.path.insert(0, str(OPS))
+spec = importlib.util.spec_from_file_location("nse_runtime_under_test", OPS / "worker.py")
+worker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(worker)
+PROFILE = json.loads((OPS / "profile.json").read_text())
+
+
+def operation():
+    return {
+        "operation_id": "op-nse261202a",
+        "manifest_sha256": "a" * 64,
+        "action": "bootstrap",
+        "database_operation_id": str(
+            uuid5(UUID(PROFILE["publication_operation_namespace"]), "release:op-nse261202a")
+        ),
+    }
+
+
+def test_runtime_identity_requires_its_own_expected_workload_and_target_project():
+    with mock.patch.object(
+        worker,
+        "metadata_get_once",
+        side_effect=[
+            PROFILE["runtime_accounts"]["bootstrap"].encode(),
+            b"trillionlane-dev",
+            b"135678656281",
+        ],
+    ):
+        worker.identity(PROFILE, "bootstrap")
+    for returned in [
+        [b"personal@example.invalid", b"trillionlane-dev", b"135678656281"],
+        [PROFILE["runtime_accounts"]["bootstrap"].encode(), b"wrong-project", b"135678656281"],
+    ]:
+        with (
+            mock.patch.object(worker, "metadata_get_once", side_effect=returned),
+            pytest.raises(worker.BoundaryError),
+        ):
+            worker.identity(PROFILE, "bootstrap")
+
+
+@pytest.mark.parametrize(
+    "extra", ["&hostaddr=198.51.100.1", "&options=-c%20role%3Dmfdata_admin", "&host=other"]
+)
+def test_mounted_secret_cannot_redirect_socket_or_set_session_options(extra):
+    raw = (
+        "postgresql://mfdata_admin:fixture-only@/mfdataindia?host=/cloudsql/"
+        + "trillionlane-dev:asia-south1:tlws-mf-data-dev"
+        + extra
+    ).encode()
+    with (
+        mock.patch.object(Path, "read_bytes", return_value=raw),
+        pytest.raises(worker.BoundaryError),
+    ):
+        worker.mounted_dsn(PROFILE, "administrator")
+
+
+def run_with_bootstrap(temp, callback):
+    real_path = Path
+
+    def paths(value):
+        if str(value) == "/tmp/mfdata-nse-results":
+            return temp / "result"
+        if str(value) == PROFILE["cloud_sql"]["socket_directory"]:
+            return mock.Mock(is_dir=lambda: True)
+        return real_path(value)
+
+    with (
+        mock.patch.object(worker, "Path", paths),
+        mock.patch.object(worker, "identity"),
+        mock.patch.object(worker, "validate_source"),
+        mock.patch.object(worker, "prepare_paired_read_profile"),
+        mock.patch.object(worker, "bootstrap", callback),
+    ):
+        return worker.run(operation())
+
+
+def test_known_committed_effect_survives_worker_result_persistence_failure(tmp_path):
+    def bootstrap(_profile, state):
+        state.committed_phases.extend(["ADMIN_COMMIT_RETURNED", "OWNER_COMMIT_RETURNED"])
+        return {"effect": "COMMITTED_VERIFIED", "state": "BOOTSTRAP_AND_INSTALL_VERIFIED"}
+
+    with mock.patch.object(
+        worker.core, "atomic_json", side_effect=OSError("SYNTHETIC_SECRET_MARKER")
+    ):
+        result = run_with_bootstrap(tmp_path, bootstrap)
+    assert result["effect"] == "COMMITTED_VERIFIED" and result["state"] == "STOPPED_INSPECT_ONLY"
+    assert "SYNTHETIC_SECRET_MARKER" not in json.dumps(result)
+
+
+def test_partial_committed_install_is_not_reported_as_no_grant(tmp_path):
+    def bootstrap(_profile, state):
+        state.committed_phases.append("ADMIN_COMMIT_RETURNED")
+        raise OSError("SYNTHETIC_SECRET_MARKER")
+
+    result = run_with_bootstrap(tmp_path, bootstrap)
+    assert result["effect"] == "COMMITTED_UNVERIFIED" and result["committed_phases"] == [
+        "ADMIN_COMMIT_RETURNED"
+    ]
+    assert "SYNTHETIC_SECRET_MARKER" not in json.dumps(result)
+
+
+def test_publisher_receives_canonical_uuid_and_selected_writer_profile_before_cleanup(tmp_path):
+    from mfdataindia.nse import source_native, route_match_persistence
+
+    value = {
+        **operation(),
+        "action": "publish",
+        "candidate_sha256": "b" * 64,
+        "expected_head": {"snapshot_id": None, "generation": 0},
+        "inputs": {
+            "source": {"kind": "source"},
+            "candidate": {"kind": "candidate"},
+            "routes": {"kind": "routes"},
+        },
+    }
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            raise OSError("SYNTHETIC_SECRET_MARKER")
+
+    def download(_profile, ref):
+        return b"synthetic-source" if ref["kind"] == "source" else b"{}"
+
+    state = worker.core.State(tmp_path / "result.json", "a" * 64)
+    with (
+        mock.patch.object(worker, "download", download),
+        mock.patch.object(worker, "mounted_dsn", return_value="synthetic-nonsecret-test-input"),
+        mock.patch("psycopg.connect", return_value=Connection()),
+        mock.patch.object(
+            source_native, "publish", return_value={"effect": "COMMITTED_VERIFIED"}
+        ) as publish,
+    ):
+        with pytest.raises(OSError):
+            worker.publish(PROFILE, state, value)
+    assert publish.call_args.args[4] == value["database_operation_id"]
+    assert publish.call_args.kwargs["writer_profile"] == route_match_persistence.PAIRED_READ_V2
+    assert state.result["strongest_effect"] == "COMMITTED_VERIFIED"
+
+
+def test_actual_worker_main_never_prints_untrusted_exception_text(capsys):
+    with (
+        mock.patch.dict(worker.os.environ, {"NSE_OPERATION": "{}"}),
+        mock.patch.object(worker, "run", side_effect=RuntimeError("SYNTHETIC_SECRET_MARKER")),
+    ):
+        assert worker.main() == 1
+    output = capsys.readouterr().out
+    assert "SYNTHETIC_SECRET_MARKER" not in output
+    assert json.loads(output)["effect"] == "UNKNOWN"

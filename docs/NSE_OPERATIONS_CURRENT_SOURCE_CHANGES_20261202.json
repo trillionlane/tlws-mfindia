@@ -1,0 +1,12 @@
+{
+  "format": "mfdata-nse-operations-current-source-change-v1",
+  "base": "74dc5110a1e017a4154e5b246e48ac1e7cac0706",
+  "status": "PROPOSED_SOURCE_FOR_INDEPENDENT_REVIEW_NOT_RELEASED",
+  "modified": {
+    "scripts/rollout_verified_review_dev.py": {
+      "previous_sha256": "b93dfb00c601d5e7564f83ecc6513d4fc993966f9a2d648cfd2e0a2ec2cee08a",
+      "current_sha256": "acfd47595d38a8649677c9f841e3d86c21374cb7f9a6fe000e0d710715ae0f35"
+    }
+  },
+  "reason": "Explicit NSE routing only; preserve complete legacy source bytes for historical tests. New NSE behavior has independent current tests. This is not runtime admission or historical application certification reuse."
+}

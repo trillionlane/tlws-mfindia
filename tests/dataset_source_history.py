@@ -21,6 +21,15 @@ def source_native_previous(path, data):
     # Intentional current API/schema/contract change. Validate complete bytes
     # before restoring the reviewed predecessor for old release assertions.
     name = Path(path).resolve().relative_to(ROOT).as_posix() if Path(path).resolve().is_relative_to(ROOT) else None
+    # One explicit whole-file operational router change, not a CI scope exception.
+    if name == 'scripts/rollout_verified_review_dev.py':
+        raw = (ROOT / 'docs/NSE_OPERATIONS_CURRENT_SOURCE_CHANGES_20261202.json').read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == 'b24400df102b118d701728f04f4cae8cf9c891831ff77106363ae2aa40184286'
+        operation = json.loads(raw)
+        row = operation['modified'][name]
+        if hashlib.sha256(data).hexdigest() == row['current_sha256']:
+            data = subprocess.check_output(['git', 'show', operation['base'] + ':' + name], cwd=ROOT)
+            assert hashlib.sha256(data).hexdigest() == row['previous_sha256'], name
     dependency = PRODUCER_DEPENDENCIES.get(name)
     if dependency and hashlib.sha256(data).hexdigest() == dependency[1]:
         data = subprocess.check_output(['git', 'show', PRODUCER_DEPENDENCY_BASE+':'+name], cwd=ROOT)
