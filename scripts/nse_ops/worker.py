@@ -216,17 +216,39 @@ def mounted_dsn(profile, role):
     path = Path(profile["secret_mounts"][role])
     raw = path.read_bytes()
     require(0 < len(raw) <= 16384, "MOUNTED_DSN_SIZE_INVALID")
-    query = parse_qs(urlsplit(raw.decode("utf-8")).query, keep_blank_values=True)
+    value = raw.decode("utf-8").strip()
+    parsed = urlsplit(value)
+    user = profile["database_roles"][role]
+    if role == "reader" and not parsed.scheme:
+        # The verified-review provisioner stores this pinned secret as libpq keywords.
+        from psycopg import ProgrammingError
+        from psycopg.conninfo import conninfo_to_dict
+
+        try:
+            fields = conninfo_to_dict(value)
+        except ProgrammingError:
+            raise BoundaryError("READER_DSN_INVALID") from None
+        require(
+            set(fields) == {"user", "password", "dbname", "host"}
+            and fields["user"] == user
+            and bool(fields["password"])
+            and fields["dbname"] == profile["database"]
+            and fields["host"] == profile["cloud_sql"]["socket_directory"],
+            "READER_DSN_OUTSIDE_SOCKET_PROFILE",
+        )
+        return core.new_dsns(user, fields["password"], profile)[1]
+    query = parse_qs(parsed.query, keep_blank_values=True)
     require(
         set(query) <= {"host", "sslmode"} and all(len(values) == 1 for values in query.values()),
         "MOUNTED_DSN_OPTIONS_OUTSIDE_SOCKET_PROFILE",
     )
-    user = profile["database_roles"][role]
     return core.validate_socket_dsn(raw, user, profile)
 
 
 def bootstrap(profile, state):
+    state.enter("ADMINISTRATOR_DSN_VALIDATION")
     admin = mounted_dsn(profile, "administrator")
+    state.enter("READER_DSN_VALIDATION")
     reader = mounted_dsn(profile, "reader")
     admission = core.database_admission(state, profile, Path("/app"), admin)
     passwords = [secrets.token_urlsafe(36), secrets.token_urlsafe(36)]

@@ -68,6 +68,50 @@ def test_mounted_secret_cannot_redirect_socket_or_set_session_options(extra):
         worker.mounted_dsn(PROFILE, "administrator")
 
 
+def test_mounted_reader_accepts_provisioned_keyword_dsn():
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    fields = {
+        "dbname": PROFILE["database"],
+        "user": PROFILE["database_roles"]["reader"],
+        "password": "synthetic a+b'#@/",
+        "host": PROFILE["cloud_sql"]["socket_directory"],
+    }
+    raw = make_conninfo(**fields).encode()
+    with mock.patch.object(Path, "read_bytes", return_value=raw):
+        dsn = worker.mounted_dsn(PROFILE, "reader")
+    assert conninfo_to_dict(dsn) == {**fields, "sslmode": "disable"}
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"user": "mfdata_admin"},
+        {"dbname": "other"},
+        {"host": "/cloudsql/other"},
+        {"hostaddr": "192.0.2.1"},
+        {"port": "5432"},
+        {"options": "-c role=mfdata_admin"},
+        {"password": ""},
+    ],
+)
+def test_keyword_reader_must_bind_exact_socket_and_principal(overrides):
+    from psycopg.conninfo import make_conninfo
+
+    fields = {
+        "dbname": PROFILE["database"],
+        "user": PROFILE["database_roles"]["reader"],
+        "password": "fixture-only",
+        "host": PROFILE["cloud_sql"]["socket_directory"],
+    }
+    raw = make_conninfo(**(fields | overrides)).encode()
+    with (
+        mock.patch.object(Path, "read_bytes", return_value=raw),
+        pytest.raises(worker.BoundaryError, match="READER_DSN_OUTSIDE_SOCKET_PROFILE"),
+    ):
+        worker.mounted_dsn(PROFILE, "reader")
+
+
 def run_with_bootstrap(temp, callback):
     real_path = Path
 
