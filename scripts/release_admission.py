@@ -389,13 +389,18 @@ _DEV_ONCE_PACKET = "d1962669023721e9e7f9a00f6abe74407a06a7fe9d3ebf20f036b1d96bb0
 _DEV_ONCE_ARCHIVE = "82677a182965e079d85d1a52ea4b73bcb77a0608952feb2c11b32873cae16fb9"
 _DEV_ONCE_WORKFLOW = ".github/workflows/rollout-verified-review-dev.yml"
 _DEV_ONCE_WORKFLOW_ID = 383807757
-_DEV_ONCE_OPERATIONS = {87: ("publish", "op-nse261203d1")}
-_DEV_ONCE_PARENT = "5614cbc3d976aea0cd66478d983f5dc3f9b3c579"
+_DEV_ONCE_OPERATIONS = {
+    88: ("publish", "op-nse261203p3"),
+    89: ("private-activation", "op-nse261203a1"),
+}
+_DEV_ONCE_PARENT = "d6242a3835acf3e0fdb806fec8106c1a890ae078"
+_DEV_ONCE_P2_HEAD = "5614cbc3d976aea0cd66478d983f5dc3f9b3c579"
 _DEV_ONCE_B4_HEAD = "ab113f741e0aadda9031c61ff3b0e7f69e4b3ad6"
 _DEV_ONCE_PRIOR_RUNS = (
     (84, 47154697595, "success", _DEV_ONCE_B4_HEAD),
     (85, 47155735553, "failure", _DEV_ONCE_B4_HEAD),
-    (86, 47186203949, "failure", _DEV_ONCE_PARENT),
+    (86, 47186203949, "failure", _DEV_ONCE_P2_HEAD),
+    (87, 47195752133, "success", _DEV_ONCE_PARENT),
 )
 _DEV_ONCE_SOURCE = ("0ca455f1dc6f8d0e99413ae38a320669acbc316a4c9d8426098900a93d084dc4", 3617480)
 _DEV_ONCE_CANDIDATE = ("b0e56a7797a4f27cb77487820d650e6cba40ba5332671dd97f138ff892a3d71a", 20546380)
@@ -412,14 +417,14 @@ _DEV_ONCE_APPROVED_FILES = {
     "docs/DEPLOYMENT.md": "764001e44f80a29f351a55df1c0bb1fcafd1d2d7",
     "scripts/nse_ops/controller.py": "85df930a910694775af642088285560d95ce8ab3",
     "scripts/nse_ops/database_core.py": "374e05af6c1eeb5ced68299f126322e22c2c46f6",
-    "scripts/nse_ops/private_activation.py": "7ecb988ecd7174f2707b451ba1b7df9129c49892",
+    "scripts/nse_ops/private_activation.py": "ded244e7cd65674d6ee911eb4d88c1f620011f9f",
     "scripts/nse_ops/profile.json": "9ad4d39d5a4a72bd04ff642b75e632989ab069ba",
     "scripts/nse_ops/target_policy.py": "8e0c56b42f3e4c6be0ffbdbcd7ceec3ce26718e7",
-    "scripts/nse_ops/worker.py": "f8fafac1d043f1fd04e18c012bede21d4afe73cd",
+    "scripts/nse_ops/worker.py": "6135ce865e62af4e376fed53529fcc210fa51fd7",
     "tests/test_nse_operation_entrypoint.py": "c873d379c729428fd44eca885f3f6707c71304ce",
     "tests/test_nse_operation_preserved_guards.py": "40f6fb186ed1ce87a03992969e8b12956ba1d9b8",
-    "tests/test_nse_operation_private_activation.py": "112071e4a94607fe837004c6d4f3ec12ed9fa5bc",
-    "tests/test_nse_operation_worker.py": "8beafbc2634e91f2bbec0caead14621deca93fd1",
+    "tests/test_nse_operation_private_activation.py": "6a2dee32dadc903469af25fbd7aa17811a1755ed",
+    "tests/test_nse_operation_worker.py": "501e9fb8f0ebcde51f55e32fe58774b5e62aed22",
 }
 
 
@@ -535,8 +540,8 @@ def _dev_once_inputs(event_path, candidate_sha, action, operation_id, now):
         if action == "private-activation":
             probe = manifest["probe"]
             _dev_once_require(isinstance(probe, dict)
-                              and probe.get("source_snapshot_id") == "d367426b-459c-5030-82f8-50675baad92c"
-                              and probe.get("match_run_id") == "eb1273a0-addf-543f-8009-ab7f30b284d7"
+                              and probe.get("source_snapshot_id") == "adef0eb9-89da-5b42-b165-b7f8ace185be"
+                              and probe.get("match_run_id") == "3b39a46e-f060-5950-85c2-2bd43fad4625"
                               and probe.get("source_sha256") == _DEV_ONCE_SOURCE[0]
                               and probe.get("source_generation") == probe.get("match_generation") == 1,
                               "activation must spot-test the reviewed publication")
@@ -545,8 +550,8 @@ def _dev_once_inputs(event_path, candidate_sha, action, operation_id, now):
 
 
 def _dev_once_previous_rollouts(api, repo, candidate_sha, number):
-    # The reviewed rollback probe requires the installed schema and both spent
-    # publication dispatches, all checked under their original merged heads.
+    # Require the verified install, both spent publications, and the successful
+    # rollback diagnostic, all checked under their original merged heads.
     for run_number, run_id, conclusion, head_sha in _DEV_ONCE_PRIOR_RUNS:
         path = f"repos/{repo}/actions/runs/{run_id}"
         expected = {
@@ -559,7 +564,7 @@ def _dev_once_previous_rollouts(api, repo, candidate_sha, number):
             _dev_once_require(all(document.get(key) == value for key, value in expected.items())
                               and (document.get("actor") or {}).get("id") == _DEV_ONCE_ACTOR_ID
                               and (document.get("triggering_actor") or {}).get("id") == _DEV_ONCE_ACTOR_ID,
-                              "designated install or spent publication provenance differs")
+                              "designated install, publication, or diagnostic provenance differs")
     prior = {n for n in _DEV_ONCE_OPERATIONS if n < number}
     if not prior:
         return

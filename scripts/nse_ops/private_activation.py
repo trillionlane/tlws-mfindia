@@ -24,6 +24,17 @@ READER = "tlws-mf-data-runtime-dev@trillionlane-dev.iam.gserviceaccount.com"
 REVISION = "TRAFFIC_TARGET_ALLOCATION_TYPE_REVISION"
 LATEST = "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
 CANDIDATE_TAG = "nse-v2-review"
+PAIRED_APP_LAUNCHER = """\
+from pathlib import Path
+import uvicorn
+from mfdataindia.nse import paired_read_profile
+
+# The certified image installs a wheel and copies the reviewed contracts to /app.
+paired_read_profile.REFERENCE = Path("/app/contracts/mfdataindia-nse-paired-installed-v2.json")
+paired_read_profile.require_accepted_reference()
+uvicorn.run("mfdataindia.nse.read_app:create_enabled_app", factory=True,
+            host="0.0.0.0", port=8080, access_log=False)
+"""
 
 
 def allocations(rows, *, observed=False):
@@ -340,15 +351,8 @@ def activate(manifest, cloud, directory, *, known=None):
         "NSE_CORE_COMMAND_DIFFERS",
     )
     container["image"] = PROFILE["application"]["image"]
-    container["args"] = [
-        "mfdataindia.nse.read_app:create_enabled_app",
-        "--factory",
-        "--host",
-        "0.0.0.0",
-        "--port",
-        "8080",
-        "--no-access-log",
-    ]
+    container["command"] = ["/app/.venv/bin/python"]
+    container["args"] = ["-B", "-c", PAIRED_APP_LAUNCHER]
     for entry in container["env"]:
         if entry["name"] == "MFDATAINDIA_DSN":
             entry["valueSource"]["secretKeyRef"]["version"] = "1"

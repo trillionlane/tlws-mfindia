@@ -145,10 +145,29 @@ def test_stage_ready_private_precheck_promotion_postcheck_in_order(tmp_path):
         "name": "UNCHANGED_SETTING",
         "value": "retained",
     }
-    assert (
-        "mfdataindia.nse.read_app:create_enabled_app"
-        in cloud.service["template"]["containers"][0]["args"]
-    )
+    candidate_container = cloud.service["template"]["containers"][0]
+    assert candidate_container["command"] == ["/app/.venv/bin/python"]
+    assert candidate_container["args"] == ["-B", "-c", a.PAIRED_APP_LAUNCHER]
+
+
+def test_wheel_launcher_checks_packaged_reference_before_startup(tmp_path):
+    from mfdataindia.nse import contract, paired_read_profile
+
+    installed_reference = "/app/contracts/mfdataindia-nse-paired-installed-v2.json"
+    assert installed_reference in a.PAIRED_APP_LAUNCHER
+    reference_file = tmp_path / "mfdataindia-nse-paired-installed-v2.json"
+    reference_file.write_bytes((ROOT / "contracts" / reference_file.name).read_bytes())
+    launcher = a.PAIRED_APP_LAUNCHER.replace(installed_reference, str(reference_file))
+    with mock.patch.object(paired_read_profile, "REFERENCE"), mock.patch("uvicorn.run") as run:
+        exec(compile(launcher, "paired-app-launcher", "exec"), {})
+        assert paired_read_profile.REFERENCE == reference_file
+        run.assert_called_once_with("mfdataindia.nse.read_app:create_enabled_app", factory=True,
+                                    host="0.0.0.0", port=8080, access_log=False)
+        run.reset_mock()
+        reference_file.write_bytes(b"modified")
+        with pytest.raises(contract.ImportError, match="PAIRED_READ_REFERENCE_DIFFERS"):
+            exec(compile(launcher, "paired-app-launcher", "exec"), {})
+        run.assert_not_called()
 
 
 def test_failed_postcheck_recovers_only_captured_core_traffic(tmp_path):

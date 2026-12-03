@@ -497,6 +497,14 @@ def publish(profile, state, operation):
     routes = json.loads(download(profile, operation["inputs"]["routes"]))
     dsn = mounted_dsn(profile, "writer")
     state.enter("SOURCE_AND_MATCH_PUBLICATION")
+    expected_head = operation["expected_head"]
+    require(
+        expected_head == {
+            "snapshot_id": routes["expected_source_snapshot_id"],
+            "generation": routes["expected_source_generation"],
+        },
+        "NSE_PUBLICATION_ROUTE_HEAD_DIFFERS",
+    )
     # The reviewed product seam owns BEGIN, limits, full readback and sole COMMIT.
     # Its SOURCE_REFERENCE path denies canonical writes and does not scan NAV history.
     def connect(connection_type=psycopg.Connection, **options):
@@ -507,7 +515,7 @@ def publish(profile, state, operation):
     def invoke(connection):
         return source_native.publish(
             connection, raw, candidate, operation["candidate_sha256"],
-            operation["database_operation_id"], expected_head=operation["expected_head"],
+            operation["database_operation_id"], expected_head=expected_head["snapshot_id"],
             route_publication=routes, writer_profile=route_match_persistence.PAIRED_READ_V2,
         )
 
@@ -543,6 +551,7 @@ def publication_failure_details(error):
             "NSE_DIAGNOSTIC_INITIAL_HEAD_DIFFERS", "NSE_DIAGNOSTIC_CATALOGUE_VERSION_DIFFERS",
             "NSE_DIAGNOSTIC_READER_IDENTITY_DIFFERS", "NSE_DIAGNOSTIC_READBACK_DIFFERS",
             "NSE_DIAGNOSTIC_COMMIT_GUARD_NOT_REACHED", "NSE_DIAGNOSTIC_SQL_NOT_PINNED",
+            "NSE_PUBLICATION_ROUTE_HEAD_DIFFERS",
         } else {}
     else:
         return {}
