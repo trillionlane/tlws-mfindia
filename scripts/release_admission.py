@@ -387,13 +387,20 @@ _DEV_ONCE_TESTED = "75026bf38d14bf5bd0c370e699eb00b6c6b29dea"
 _DEV_ONCE_TREE = "99b8f34de304a41b508babe5ae32fa927b593f3d"
 _DEV_ONCE_PACKET = "d1962669023721e9e7f9a00f6abe74407a06a7fe9d3ebf20f036b1d96bb02716"
 _DEV_ONCE_ARCHIVE = "82677a182965e079d85d1a52ea4b73bcb77a0608952feb2c11b32873cae16fb9"
-_DEV_ONCE_WORKFLOW = ".github/workflows/deploy-dev.yml"
-_DEV_ONCE_WORKFLOW_ID = 378397536
-_DEV_ONCE_DEPLOY_NUMBER = 315
+_DEV_ONCE_WORKFLOW = ".github/workflows/rollout-verified-review-dev.yml"
+_DEV_ONCE_WORKFLOW_ID = 383807757
+_DEV_ONCE_OPERATIONS = {
+    81: ("bootstrap", "op-nse261203b1"),
+    82: ("publish", "op-nse261203p1"),
+    83: ("private-activation", "op-nse261203a1"),
+}
+_DEV_ONCE_SOURCE = ("0ca455f1dc6f8d0e99413ae38a320669acbc316a4c9d8426098900a93d084dc4", 3617480)
+_DEV_ONCE_CANDIDATE = ("99a451bbc93a28c9f1fd9a68a707a293ccba32a77266661bc78a9af677164599", 20546380)
+_DEV_ONCE_ROUTES = ("16cf61a98080f0f610011dc1d1fc9b93754f7aca965e35806540648e5a775c74", 45256915)
 _DEV_ONCE_ACTOR_ID = 302614530
 _DEV_ONCE_COMPLETED = "2026-12-03T03:47:19Z"
 _DEV_ONCE_EXPIRES = "2026-12-04T03:47:19Z"
-_DEV_ONCE_PARENT = "ee42ded52674a0851ac27458ec820c7d33e172e6"
+_DEV_ONCE_PARENT = "7206c1f7bf8df396a65cc4711a0caf23394ca4f1"
 _DEV_ONCE_APPROVED_FILES = {
     "scripts/private_read_invokers_dev.sh": "5acdab061520d430cd9bfb1c1e221addec3bfb41",
     "tests/test_private_read_invokers.py": "338c776fc82eab7d9f66cc3d9d11a759101ce011",
@@ -401,6 +408,8 @@ _DEV_ONCE_APPROVED_FILES = {
     "tests/tag_deploy_traffic_history.py": "5c760328b775aea9f20ff0d71786bedf5c843c7f",
     "docs/API_PERFORMANCE.md": "00cf5e22693815057a56b71eccb81c1080be4828",
     "docs/DEPLOYMENT.md": "764001e44f80a29f351a55df1c0bb1fcafd1d2d7",
+    "scripts/nse_ops/private_activation.py": "7ecb988ecd7174f2707b451ba1b7df9129c49892",
+    "tests/test_nse_operation_private_activation.py": "112071e4a94607fe837004c6d4f3ec12ed9fa5bc",
 }
 
 
@@ -450,7 +459,7 @@ def _dev_once_tree(api, repo, tree_sha):
     return entries
 
 
-def _dev_once_inputs(env, candidate_sha):
+def _dev_once_inputs(event_path, candidate_sha, action, operation_id, now):
     def invalid_constant(_):
         raise AdmissionError("non-JSON dispatch constant")
 
@@ -462,45 +471,115 @@ def _dev_once_inputs(env, candidate_sha):
         return value
 
     try:
-        with Path(env.get("GITHUB_EVENT_PATH", "")).open("rb") as stream:
+        with Path(event_path).open("rb") as stream:
             raw = stream.read(1024 * 1024 + 1)
         _dev_once_require(len(raw) <= 1024 * 1024, "dispatch event exceeds limit")
         event = json.loads(raw, object_pairs_hook=unique, parse_constant=invalid_constant)
-        _dev_once_require(event["inputs"] == {
-            "confirm_project": "trillionlane-dev",
+        inputs = event["inputs"]
+        _dev_once_require(isinstance(inputs, dict) and set(inputs) == {
+            "operation", "expected_git_sha", "verify_run_id", "verify_run_attempt",
+            "manifest_json", "approved_manifest_hash",
+        }, "exact NSE dispatch input members required")
+        requested = {key: inputs[key] for key in (
+            "operation", "expected_git_sha", "verify_run_id", "verify_run_attempt",
+        )}
+        _dev_once_require(requested == {
+            "operation": "execute",
             "expected_git_sha": candidate_sha,
             "verify_run_id": "47023215027",
             "verify_run_attempt": "1",
-        }, "exact PR 175 DEV deployment inputs required")
+        }, "exact NSE DEV rollout inputs required")
+        seal = inputs["approved_manifest_hash"]
+        _dev_once_require(isinstance(seal, str) and re.fullmatch(r"[a-f0-9]{64}", seal),
+                          "explicit manifest seal required")
+        manifest = json.loads(inputs["manifest_json"], object_pairs_hook=unique,
+                              parse_constant=invalid_constant)
+        _dev_once_require(isinstance(manifest, dict)
+                          and manifest.get("format") == "mfdata-nse-dev-operation-v1"
+                          and manifest.get("controller_git_sha") == candidate_sha
+                          and manifest.get("action") == action
+                          and manifest.get("operation_id") == operation_id,
+                          "dispatch must select its designated NSE stage")
+        expires = _dev_once_date(manifest.get("expires_at"))
+        _dev_once_require(now < expires <= _dev_once_date(_DEV_ONCE_EXPIRES),
+                          "operation seal must expire within the retained evidence window")
+        if action == "publish":
+            refs = manifest["inputs"]
+            _dev_once_require(isinstance(refs, dict) and set(refs) == {"source", "candidate", "routes"}
+                              and manifest.get("candidate_sha256") == _DEV_ONCE_CANDIDATE[0]
+                              and manifest.get("expected_head") == {"snapshot_id": None, "generation": 0},
+                              "publication must use the reviewed inputs and initial head")
+            for key, (sha, size) in {
+                "source": _DEV_ONCE_SOURCE, "candidate": _DEV_ONCE_CANDIDATE, "routes": _DEV_ONCE_ROUTES,
+            }.items():
+                ref = refs[key]
+                name = (f"nse-sch44/production-web/payloads/sha256/{sha}.txt" if key == "source"
+                        else f"nse-sch44/reviewed-inputs/sha256/{sha}.json")
+                _dev_once_require(isinstance(ref, dict) and ref.get("name") == name and ref.get("sha256") == sha
+                                  and ref.get("bytes") == size, "reviewed input bytes differ")
+                if key == "source":
+                    _dev_once_require(ref.get("generation") == "1796126801127239",
+                                      "reviewed archive generation differs")
+        if action == "private-activation":
+            probe = manifest["probe"]
+            _dev_once_require(isinstance(probe, dict)
+                              and probe.get("source_snapshot_id") == "4f30b218-f059-5087-9181-14f6bbe8cf51"
+                              and probe.get("match_run_id") == "b4f40b65-9272-520c-9396-30463c7565a3"
+                              and probe.get("source_sha256") == _DEV_ONCE_SOURCE[0]
+                              and probe.get("source_generation") == probe.get("match_generation") == 1,
+                              "activation must spot-test the reviewed publication")
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise AdmissionError("one-off DEV admission: invalid deploy event") from exc
+        raise AdmissionError("one-off DEV admission: invalid NSE rollout event") from exc
+
+
+def _dev_once_previous_rollouts(api, repo, candidate_sha, number):
+    prior = {n for n in _DEV_ONCE_OPERATIONS if n < number}
+    if not prior:
+        return
+    path = f"repos/{repo}/actions/workflows/{_DEV_ONCE_WORKFLOW_ID}/runs"
+    inventory = api.json(f"{path}?branch=main&event=workflow_dispatch&head_sha={candidate_sha}&per_page=100")
+    runs = inventory.get("workflow_runs")
+    _dev_once_require(isinstance(runs, list) and inventory.get("total_count") == len(runs) <= 100,
+                      "prior rollout inventory incomplete")
+    earlier = [run for run in runs if run.get("run_number") in prior]
+    _dev_once_require(len(earlier) == len(prior) and {run.get("run_number") for run in earlier} == prior
+                      and all(run.get("status") == "completed" and run.get("conclusion") == "success"
+                              and run.get("workflow_id") == _DEV_ONCE_WORKFLOW_ID
+                              and run.get("head_sha") == candidate_sha and run.get("head_branch") == "main"
+                              and run.get("event") == "workflow_dispatch" and run.get("run_attempt") == 1
+                              and (run.get("actor") or {}).get("id") == _DEV_ONCE_ACTOR_ID
+                              for run in earlier), "each preceding NSE stage must succeed before continuing")
 
 
 def _dev_once_evidence(api, repo, candidate_sha, run, attempt, jobs, artifact, packet):
-    """Admit the reviewed Insights Admin follow-up for one manual DEV deploy.
+    """Admit the reviewed NSE DEV stages through the existing rollout workflow.
 
     GitHub never reassigns the workflow run number on a second dispatch.
     The attempt check also rules out reruns of the designated dispatch.
     """
     now = _dev_once_window()
     _dev_once_require(run.get("workflow_id") == 378393840, "designated Verify workflow differs")
-    env = dict(os.environ)
-    controller_sha = exact_sha(env.get("GITHUB_WORKFLOW_SHA"), "trusted workflow SHA")
+    controller_sha = exact_sha(os.getenv("GITHUB_WORKFLOW_SHA"), "trusted workflow SHA")
     _dev_once_require(controller_sha == candidate_sha, "deploy must use the reviewed follow-up")
+    number = os.getenv("GITHUB_RUN_NUMBER")
+    _dev_once_require(number in {str(n) for n in _DEV_ONCE_OPERATIONS},
+                      "only the designated rollout runs are accepted")
+    run_number = int(number)
+    action, operation_id = _DEV_ONCE_OPERATIONS[run_number]
     expected = {
         "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
         "GITHUB_REPOSITORY": REPOSITORY, "GITHUB_REPOSITORY_ID": str(REPOSITORY_ID),
         "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": controller_sha, "GITHUB_JOB": "admission",
-        "GITHUB_WORKFLOW": "Deploy MFDataIndia DEV",
+        "GITHUB_WORKFLOW": "Roll out verified fund review DEV",
         "GITHUB_WORKFLOW_REF": f"{REPOSITORY}/{_DEV_ONCE_WORKFLOW}@refs/heads/main",
         "GITHUB_RUN_ATTEMPT": "1",
-        "GITHUB_RUN_NUMBER": str(_DEV_ONCE_DEPLOY_NUMBER),
         "GITHUB_ACTOR_ID": str(_DEV_ONCE_ACTOR_ID),
     }
-    _dev_once_require(all(env.get(key) == value for key, value in expected.items()),
+    _dev_once_require(all(os.getenv(key) == value for key, value in expected.items()),
                       "manual DEV workflow context required")
-    _dev_once_inputs(env, candidate_sha)
-    caller_id = env.get("GITHUB_RUN_ID", "")
+    _dev_once_inputs(os.getenv("GITHUB_EVENT_PATH", ""), candidate_sha, action, operation_id, now)
+    _dev_once_previous_rollouts(api, repo, candidate_sha, run_number)
+    caller_id = os.getenv("GITHUB_RUN_ID", "")
     _dev_once_require(re.fullmatch(r"[1-9][0-9]*", caller_id) is not None
                       and caller_id != "47023215027", "invalid caller run")
     caller_path = f"repos/{repo}/actions/runs/{caller_id}"
@@ -509,7 +588,7 @@ def _dev_once_evidence(api, repo, candidate_sha, run, attempt, jobs, artifact, p
     expected_caller = {
         "id": int(caller_id), "run_attempt": 1, "event": "workflow_dispatch",
         "path": _DEV_ONCE_WORKFLOW, "name": expected["GITHUB_WORKFLOW"],
-        "workflow_id": _DEV_ONCE_WORKFLOW_ID, "run_number": _DEV_ONCE_DEPLOY_NUMBER,
+        "workflow_id": _DEV_ONCE_WORKFLOW_ID, "run_number": run_number,
         "head_branch": "main", "head_sha": controller_sha,
         "status": "in_progress", "conclusion": None,
         "url": "https://api.github.com/" + caller_path,
@@ -533,7 +612,7 @@ def _dev_once_evidence(api, repo, candidate_sha, run, attempt, jobs, artifact, p
     _dev_once_require(isinstance(rows, list) and caller_jobs.get("total_count") == len(rows)
                       and len(rows) <= 2
                       and len({job.get("name") for job in rows}) == len(rows)
-                      and all(job.get("name") in {"admission", "deploy"} for job in rows),
+                      and all(job.get("name") in {"admission", "rollout"} for job in rows),
                       "incomplete caller job inventory")
     active = [job for job in rows if job.get("name") == "admission"]
     _dev_once_require(len(active) == 1, "active admission job required")
@@ -629,14 +708,14 @@ def _dev_once_evidence(api, repo, candidate_sha, run, attempt, jobs, artifact, p
     _dev_once_require(before == after, "unreviewed paths changed from the tested tree")
     checked = _dev_once_window()  # Expiry during retrieval also stops admission.
     _dev_once_require(checked >= now, "clock moved backwards")
-    return {"verification_scope": "DEV_ONEOFF_INSIGHTS_ADMIN_FIX_47023215027",
+    return {"verification_scope": "DEV_NSE_STAGED_ROLLOUT_47023215027",
             "tested_sha": _DEV_ONCE_TESTED, "tested_tree": _DEV_ONCE_TREE,
             "admitted_sha": candidate_sha, "tested_run_conclusion": "cancelled",
             "admission_workflow_sha": controller_sha,
             "packet_verification_scope": packet["verification_scope"],
             "exception_expires_at": _DEV_ONCE_EXPIRES,
             "caller_run_id": int(caller_id), "caller_run_attempt": 1,
-            "caller_run_number": _DEV_ONCE_DEPLOY_NUMBER}, checked
+            "caller_run_number": run_number, "nse_operation": action}, checked
 
 
 def consume(api, *, repository, run_id, run_attempt, candidate_sha):
@@ -777,7 +856,7 @@ def consume_command(args):
             stream.write(f"- Tested SHA: `{result['tested_sha']}`\n")
             stream.write("- Tested run conclusion: `cancelled` (unchanged)\n")
             stream.write(f"- Admission workflow SHA: `{result['admission_workflow_sha']}`\n")
-            stream.write(f"- One permitted DEV deployment run: `{result['caller_run_number']}`\n")
+            stream.write(f"- NSE DEV operation: `{result['nse_operation']}` in run `{result['caller_run_number']}`\n")
             stream.write(f"- Exception expires: `{result['exception_expires_at']}`\n")
         stream.write(f"- Verify run/attempt: `{result['run_id']}/{result['run_attempt']}`\n")
         stream.write("- Release mutation performed by this check: `false`\n")
