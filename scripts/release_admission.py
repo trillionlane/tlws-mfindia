@@ -417,13 +417,13 @@ _DEV_ONCE_APPROVED_FILES = {
     "docs/DEPLOYMENT.md": "764001e44f80a29f351a55df1c0bb1fcafd1d2d7",
     "scripts/nse_ops/controller.py": "85df930a910694775af642088285560d95ce8ab3",
     "scripts/nse_ops/database_core.py": "374e05af6c1eeb5ced68299f126322e22c2c46f6",
-    "scripts/nse_ops/private_activation.py": "7ecb988ecd7174f2707b451ba1b7df9129c49892",
+    "scripts/nse_ops/private_activation.py": "ded244e7cd65674d6ee911eb4d88c1f620011f9f",
     "scripts/nse_ops/profile.json": "9ad4d39d5a4a72bd04ff642b75e632989ab069ba",
     "scripts/nse_ops/target_policy.py": "8e0c56b42f3e4c6be0ffbdbcd7ceec3ce26718e7",
     "scripts/nse_ops/worker.py": "6135ce865e62af4e376fed53529fcc210fa51fd7",
     "tests/test_nse_operation_entrypoint.py": "c873d379c729428fd44eca885f3f6707c71304ce",
     "tests/test_nse_operation_preserved_guards.py": "40f6fb186ed1ce87a03992969e8b12956ba1d9b8",
-    "tests/test_nse_operation_private_activation.py": "112071e4a94607fe837004c6d4f3ec12ed9fa5bc",
+    "tests/test_nse_operation_private_activation.py": "6a2dee32dadc903469af25fbd7aa17811a1755ed",
     "tests/test_nse_operation_worker.py": "501e9fb8f0ebcde51f55e32fe58774b5e62aed22",
 }
 
