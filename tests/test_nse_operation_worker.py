@@ -132,6 +132,63 @@ def run_with_bootstrap(temp, callback):
         return worker.run(operation())
 
 
+def reader_catalogue_with_helper():
+    from mfdataindia.review import reader_access_profile as profiles
+    from test_broad_reader_function_scope import _case
+
+    catalogue, _ = _case()
+    reader = next(role for role in catalogue["roles"] if role["rolname"] == "mfdata_verified_reader")
+    admin = next(role for role in catalogue["roles"] if role["rolname"] == "mfdata_verified_admin")
+    admin.update(reader | admin)
+    return catalogue, profiles.prepare(catalogue)["after"]
+
+
+@pytest.mark.parametrize("check", ["RO01_PRESTATE_NO_PLAN", "RO01_POSTSTATE_NO_PLAN"])
+def test_existing_reader_policy_preserves_the_reviewed_helper(tmp_path, check):
+    from mfdataindia.review import reader_access_profile as profiles
+
+    _, enrolled = reader_catalogue_with_helper()
+    state = worker.core.State(tmp_path / "result.json", "a" * 64)
+    with mock.patch.object(profiles, "_catalogue", return_value=enrolled):
+        observed = worker.core.verify_existing_reader_policy(state, None, check)
+    assert observed is enrolled
+    assert state.result["last_checkpoint"]["label"] == check
+    assert state.result["last_checkpoint"]["status"] == "PASS"
+    assert state.validator is None
+
+
+@pytest.mark.parametrize(
+    "problem,reason",
+    [
+        ("missing grant", "READER_PROFILE_READ_GRANTS_MISSING"),
+        ("helper drift", "UNREVIEWED_READER_FUNCTION"),
+        ("unknown exception", "READER_POLICY_CHECK_FAILED"),
+    ],
+)
+def test_reader_policy_stop_records_only_a_safe_reason(tmp_path, problem, reason):
+    from mfdataindia.review import reader_access_profile as profiles
+
+    before, enrolled = reader_catalogue_with_helper()
+    helper = next(row for row in enrolled["functions"] if row["proname"] == "dependencies")
+    helper["private_body_sha256"] = "0" * 64
+
+    def bootstrap(_profile, state):
+        state.enter("DATABASE_READ_ONLY_ADMISSION")
+        worker.core.verify_existing_reader_policy(state, None, "RO01_PRESTATE_NO_PLAN")
+
+    with mock.patch.object(
+        profiles,
+        "_catalogue",
+        return_value=before if problem == "missing grant" else enrolled,
+        side_effect=RuntimeError("SYNTHETIC_SECRET_MARKER") if problem == "unknown exception" else None,
+    ):
+        result = run_with_bootstrap(tmp_path, bootstrap)
+    assert result["state"] == "STOPPED_INSPECT_ONLY" and result["committed_phases"] == []
+    assert result["reader_policy_check"] == "RO01_PRESTATE_NO_PLAN"
+    assert result["reader_policy_reason"] == reason
+    assert "SYNTHETIC_SECRET_MARKER" not in json.dumps(result)
+
+
 def test_known_committed_effect_survives_worker_result_persistence_failure(tmp_path):
     def bootstrap(_profile, state):
         state.committed_phases.extend(["ADMIN_COMMIT_RETURNED", "OWNER_COMMIT_RETURNED"])
