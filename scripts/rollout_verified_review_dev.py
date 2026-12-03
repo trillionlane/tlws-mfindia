@@ -208,6 +208,22 @@ def main(argv=None):
     parser.add_argument('--git-sha', required=True)
     parser.add_argument('--evidence-directory', type=Path)
     args = parser.parse_args(argv)
+    # Explicit source-native NSE route; the historical review manifest stays separate.
+    raw = json.loads(args.manifest.read_text())
+    if raw.get('format') == 'mfdata-nse-dev-operation-v1':
+        sys.dont_write_bytecode = True
+        operation_root = ROOT / 'scripts/nse_ops'
+        if any(p.name == '__pycache__' or p.suffix in {'.pyc', '.pyo'}
+               for p in operation_root.rglob('*')):
+            raise ValueError('NSE_OPERATION_BYTECODE_PRESENT')
+        from nse_ops.controller import OperationStopped, dispatch
+        try:
+            result = dispatch(args)
+        except OperationStopped as error:
+            print(json.dumps(error.report, sort_keys=True))
+            return 1
+        print(json.dumps(result, sort_keys=True))
+        return 0
     approval = Manifest.model_validate_json(args.manifest.read_text()).seal if args.command == 'hash' else args.approved_hash
     manifest = load_manifest(args.manifest, approved_hash=approval, git_sha=args.git_sha, root=ROOT)
     if args.command in ('hash', 'validate'):
