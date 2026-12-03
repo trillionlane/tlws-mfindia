@@ -79,14 +79,26 @@
     "publish": "tlws-mf-data-nse-publisher-dev@trillionlane-dev.iam.gserviceaccount.com"
   },
   "bucket": "trillionlane-dev-mfdata-nse-sch44-production-web",
+  "bootstrap_recovery": {
+    "owner": {
+      "secret_created_at": "2026-12-03T14:54:24.019672Z",
+      "version_created_at": "2026-12-03T14:54:28.548041Z"
+    },
+    "writer": {
+      "secret_created_at": "2026-12-03T14:54:28.753805Z",
+      "version_created_at": "2026-12-03T14:54:32.355992Z"
+    }
+  },
   "secret_mounts": {
     "administrator": "/var/run/secrets/mfdata/admin/dsn",
     "reader": "/var/run/secrets/mfdata/reader/dsn",
+    "owner": "/var/run/secrets/mfdata/owner/dsn",
     "writer": "/var/run/secrets/mfdata/writer/dsn"
   },
   "secret_ids": {
     "administrator": "tlws-mf-data-admin-dsn-dev",
     "reader": "tlws-mf-review-read-dsn-dev",
+    "owner": "mfdata-nse-owner-dsn-dev",
     "writer": "mfdata-nse-ingest-dsn-dev"
   },
   "publication_operation_namespace": "82bc73ef-317f-4eeb-bbde-071bac26ad7d"

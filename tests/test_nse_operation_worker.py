@@ -127,7 +127,7 @@ def run_with_bootstrap(temp, callback):
         mock.patch.object(worker, "identity"),
         mock.patch.object(worker, "validate_source"),
         mock.patch.object(worker, "prepare_paired_read_profile"),
-        mock.patch.object(worker, "bootstrap", callback),
+        mock.patch.object(worker, "bootstrap", lambda profile, state, **_: callback(profile, state)),
     ):
         return worker.run(operation())
 
@@ -212,6 +212,30 @@ def test_partial_committed_install_is_not_reported_as_no_grant(tmp_path):
         "ADMIN_COMMIT_RETURNED"
     ]
     assert "SYNTHETIC_SECRET_MARKER" not in json.dumps(result)
+
+
+def test_recovery_reuses_only_mounted_credentials_without_secret_mutation(tmp_path):
+    state = worker.core.State(tmp_path / "result.json", "a" * 64)
+    fixture_passwords = {"owner": "fixture-owner-only", "writer": "fixture-ingest-only"}
+    dsns = {
+        role: worker.core.new_dsns(PROFILE["database_roles"][role], password, PROFILE)[1]
+        for role, password in fixture_passwords.items()
+    }
+    dsns.update(administrator="synthetic-admin-dsn", reader="synthetic-reader-dsn")
+    with (
+        mock.patch.object(worker, "mounted_dsn", side_effect=lambda _profile, role: dsns[role]),
+        mock.patch.object(worker.core, "database_admission", return_value={"admitted": True}),
+        mock.patch.object(worker.core, "database_sequence") as install,
+        mock.patch.object(worker, "create_bootstrap_credentials") as create,
+    ):
+        result = worker.bootstrap(PROFILE, state, reuse_bootstrap_credentials=True)
+    create.assert_not_called()
+    assert install.call_args.args[-4:] == (
+        dsns["owner"], dsns["writer"], fixture_passwords["owner"], fixture_passwords["writer"],
+    )
+    assert result["credential_mode"] == "REUSED_B3_VERSION_1"
+    assert not any(password in json.dumps(result) for password in fixture_passwords.values())
+    assert state.result["operations"] == []
 
 
 def test_publisher_receives_canonical_uuid_and_selected_writer_profile_before_cleanup(tmp_path):

@@ -4,6 +4,7 @@ import ast
 import hashlib
 import importlib
 import json
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -25,7 +26,7 @@ class PreservedGuardTests(unittest.TestCase):
     def catalogue_pair(self):
         groups = {
             "roles": [
-                {"oid": 10, "rolname": "cloudsqladmin"},
+                {"oid": 10, "rolname": "postgres"},
                 {"oid": 16587, "rolname": "mfdata_admin"},
                 {"oid": 17000, "rolname": "mfdata_verified_reader"},
             ],
@@ -252,7 +253,8 @@ class PreservedGuardTests(unittest.TestCase):
         before, after = self.catalogue_pair()
         reader = {"sha256": "stable", "value": {"relations": [{"select": True}]}}
         receipt = MODULE.validate_poststate_catalogue(
-            before, after, reader, json.loads(json.dumps(reader)), admin_oid=16587, bootstrap_oid=10
+            before, after, reader, json.loads(json.dumps(reader)), admin_oid=16587,
+            bootstrap_oid=10, cloud_sql=False,
         )
         self.assertEqual(receipt["added_roles"], ["mfdata_nse_ingest", "mfdata_nse_owner"])
         self.assertEqual(receipt["added_membership_edges"], 3)
@@ -260,6 +262,36 @@ class PreservedGuardTests(unittest.TestCase):
             receipt["changed_relation_acls"],
             ["mf.amcs", "mf.dataset_summary", "mf.funds", "mf.nav_history"],
         )
+
+    def test_cloud_sql_accepts_only_the_observed_owner_set_grant(self):
+        before, after = self.catalogue_pair()
+        before["roles"][0]["rolname"] = after["roles"][0]["rolname"] = "cloudsqladmin"
+        owner_set_grant = {**after["memberships"][-1], "grantor": 10}
+        after["memberships"] = [owner_set_grant]
+        expected = {"sha256": "unchanged"}
+        delta = MODULE.validate_poststate_catalogue(
+            before, after, expected, expected, admin_oid=16587, bootstrap_oid=10, cloud_sql=True,
+        )
+        self.assertEqual(delta["added_membership_edges"], 1)
+        for field, drift in (("grantor", 16587), ("roleid", 18002), ("member", 17000),
+                             ("admin_option", True), ("inherit_option", True), ("set_option", False)):
+            with self.subTest(field=field):
+                after["memberships"] = [{**owner_set_grant, field: drift}]
+                with self.assertRaisesRegex(RuntimeError, "BOOT03_MEMBERSHIP_DELTA_DIFFERS"):
+                    MODULE.validate_poststate_catalogue(
+                        before, after, expected, expected,
+                        admin_oid=16587, bootstrap_oid=10, cloud_sql=True,
+                    )
+
+    def test_cloud_sql_does_not_accept_automatic_or_duplicate_memberships(self):
+        initial, final = MODULE.expected_nse_memberships(16587, 10, cloud_sql=True)
+        admin = "mfdata_admin"
+        direct = {"granted_role": "mfdata_nse_owner", "member": admin, "grantor_oid": 10,
+                  "admin_option": False, "inherit_option": False, "set_option": True}
+        self.assertTrue(MODULE.matches_nse_memberships([], initial, admin))
+        self.assertFalse(MODULE.matches_nse_memberships([direct], initial, admin))
+        self.assertTrue(MODULE.matches_nse_memberships([direct], final, admin))
+        self.assertFalse(MODULE.matches_nse_memberships([direct, direct], final, admin))
 
     def test_canonical_reader_grant_drift_fails(self):
         before, after = self.catalogue_pair()
@@ -273,66 +305,34 @@ class PreservedGuardTests(unittest.TestCase):
         }
         with self.assertRaisesRegex(RuntimeError, "READER_CAPABILITY_CHANGED"):
             MODULE.validate_poststate_catalogue(
-                before, after, reader_before, reader_after, admin_oid=16587, bootstrap_oid=10
+                before, after, reader_before, reader_after, admin_oid=16587,
+                bootstrap_oid=10, cloud_sql=False,
             )
 
 
 def test_database_core_preserves_reviewed_sql_and_other_guards():
     tree = ast.parse((ROOT / "scripts/nse_ops/database_core.py").read_text())
-    functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
-    reader_check = functions["verify_existing_reader_policy"]
-    assert semantic_hash(reader_check) == (
-        "e1e59201f08df2f98ca31dc2a073e61db9f8271417e7f79ec46de7ce7e84eaad"
+    # Pin the complete correction, and independently compare against the
+    # deployed B3 source with only the membership correction omitted.
+    assert semantic_hash(tree) == "4a01eac0daecc428b7a5ebf5b1a9bc9e45dee13adb8128664590849669645514"
+    changed = {
+        "expected_nse_memberships", "matches_nse_memberships", "account_expected_catalogue_delta",
+        "validate_poststate_catalogue", "database_sequence",
+    }
+    unchanged = ast.Module(body=[
+        node for node in tree.body if not (isinstance(node, ast.FunctionDef) and node.name in changed)
+    ], type_ignores=[])
+    assert semantic_hash(unchanged) == "0019f61140011a0f2c503b2ce7f51db343b8568d0741f3cac8d5f31c32102f2a"
+    sql = sorted(
+        node.value for node in ast.walk(tree) if isinstance(node, ast.Constant)
+        and isinstance(node.value, str) and re.match(
+            r"^\s*(BEGIN|SELECT|CREATE|GRANT|SET|ALTER|WITH|REVOKE|INSERT|UPDATE|DELETE|TRUNCATE)\b",
+            node.value, re.I,
+        )
     )
-    tree.body.remove(reader_check)
-    # Restore the prior reader checks solely for comparison against the original pin.
-    for function_name, snapshot, label, import_index in (
-        ("database_admission", "before", "RO01_PRESTATE_NO_PLAN", 2),
-        ("database_sequence", "after", "RO01_POSTSTATE_NO_PLAN", 4),
-    ):
-        body = functions[function_name].body
-        check = next(
-            node
-            for node in ast.walk(functions[function_name])
-            if isinstance(node, ast.With)
-            and any(
-                isinstance(stmt, ast.Assign)
-                and ast.unparse(stmt.targets[0]) == f"reader_catalogue_{snapshot}"
-                for stmt in node.body
-            )
-        )
-        statement = next(
-            stmt
-            for stmt in check.body
-            if isinstance(stmt, ast.Assign)
-            and ast.unparse(stmt.targets[0]) == f"reader_catalogue_{snapshot}"
-        )
-        assert ast.unparse(statement) == (
-            f"reader_catalogue_{snapshot} = verify_existing_reader_policy(state, connection, {label!r})"
-        )
-        position = check.body.index(statement)
-        check.body[position : position + 1] = ast.parse(
-            f"reader_catalogue_{snapshot} = reader_access_profile._catalogue(connection)\n"
-            f"plan_{snapshot} = reader_access_profile.prepare(reader_catalogue_{snapshot})\n"
-            f"broad_reader_policy.require_current_policy(reader_catalogue_{snapshot})\n"
-            f"state.validate({label!r}, not plan_{snapshot}['sql'] "
-            f"and not any(plan_{snapshot}['delta'].values()))"
-        ).body
-        body.insert(
-            import_index,
-            ast.parse("from mfdataindia.review import broad_reader_policy, reader_access_profile").body[0],
-        )
-
-    # The sole style adaptation is the equivalent tuple-key local def replacing
-    # the reviewed lambda. Require its exact shape before normalizing it.
-    function = functions["account_expected_catalogue_delta"]
-    key = next(n for n in function.body if isinstance(n, ast.FunctionDef) and n.name == "key")
-    assert ast.unparse(key) == 'def key(row):\n    return (row["nspname"], row["relname"])'.replace(
-        '"', "'"
+    assert hashlib.sha256(json.dumps(sql, separators=(",", ":")).encode()).hexdigest() == (
+        "71ff07374a5bd1d280e79ca144a19aa7ec0b231948590725f15e6d0d32a1405c"
     )
-    replacement = ast.parse("key = lambda row: (row['nspname'], row['relname'])").body[0]
-    function.body[function.body.index(key)] = replacement
-    assert semantic_hash(tree) == "4df5435350b16d8816406682e2fe35b7f489c802604ae201ce34271feb713259"
 
 
 def test_reviewed_http_probe_has_no_semantic_delta():

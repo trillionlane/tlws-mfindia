@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .controller import PROFILE, PROJECT, digest, require
+from .controller import PROFILE, PROJECT, digest, require, secret_mount_roles
 
 SECRET_ACCESS = "secretmanager.versions.access"
 EXACT = {
@@ -58,7 +58,8 @@ def access(cloud, bindings, *, project_scope):
     }
 
 
-def verify(cloud, action, *, after=False):
+def verify(cloud, action, *, after=False, reuse_bootstrap_credentials=False):
+    require(not reuse_bootstrap_credentials or action == "bootstrap", "NSE_RECOVERY_ACTION_DIFFERS")
     project = cloud.command("projects", "describe", PROJECT, "--format=json", json_output=True)
     require(
         str(project.get("projectNumber")) == PROFILE["project_number"], "NSE_PROJECT_NUMBER_DIFFERS"
@@ -96,18 +97,18 @@ def verify(cloud, action, *, after=False):
             ),
             "NSE_EXISTING_SECRET_VERSION_UNAVAILABLE",
         )
-    names = {
-        x["name"].split("/")[-1]
+    secrets = {
+        x["name"].split("/")[-1]: x
         for x in cloud.command(
             "secrets", "list", "--project=" + PROJECT, "--format=json", json_output=True
         )
     }
-    targets = {"mfdata-nse-owner-dsn-dev", "mfdata-nse-ingest-dsn-dev"}
-    if action == "bootstrap" and not after:
-        require(not names & targets, "NSE_BOOTSTRAP_TARGET_SECRET_ALREADY_EXISTS")
+    targets = {PROFILE["secret_ids"][role]: role for role in ("owner", "writer")}
+    if action == "bootstrap" and not after and not reuse_bootstrap_credentials:
+        require(not secrets.keys() & targets.keys(), "NSE_BOOTSTRAP_TARGET_SECRET_ALREADY_EXISTS")
     else:
-        require(targets <= names, "NSE_TARGET_SECRET_MISSING")
-    for name in sorted(targets & names):
+        require(targets.keys() <= secrets.keys(), "NSE_TARGET_SECRET_MISSING")
+    for name in sorted(targets.keys() & secrets.keys()):
         value = cloud.command(
             "secrets",
             "get-iam-policy",
@@ -117,16 +118,11 @@ def verify(cloud, action, *, after=False):
             json_output=True,
         )
         local = access(cloud, value.get("bindings", []), project_scope=False)
-        expected = (
-            set()
-            if action == "bootstrap"
-            else {
-                "serviceAccount:"
-                + PROFILE["runtime_accounts"][
-                    "bootstrap" if name.endswith("owner-dsn-dev") else "publish"
-                ]
-            }
-        )
+        role = targets[name]
+        expected = set()
+        if reuse_bootstrap_credentials or action != "bootstrap":
+            runtime = "bootstrap" if reuse_bootstrap_credentials or role == "owner" else "publish"
+            expected.add("serviceAccount:" + PROFILE["runtime_accounts"][runtime])
         require(set(local["members"]) == expected, "NSE_EXACT_SECRET_ACCESS_DIFFERS")
         versions = cloud.command(
             "secrets",
@@ -143,6 +139,16 @@ def verify(cloud, action, *, after=False):
             and versions[0].get("state") == "ENABLED",
             "NSE_TARGET_VERSION_DIFFERS",
         )
+        if reuse_bootstrap_credentials:
+            pinned = PROFILE["bootstrap_recovery"][role]
+            resource = f"projects/{PROFILE['project_number']}/secrets/{name}"
+            require(
+                secrets[name]["name"] == resource
+                and secrets[name].get("createTime") == pinned["secret_created_at"]
+                and versions[0]["name"] == resource + "/versions/1"
+                and versions[0].get("createTime") == pinned["version_created_at"],
+                "NSE_RECOVERY_SECRET_PROVENANCE_DIFFERS",
+            )
     return {
         "scope": "TARGET_PROJECT_AND_EXACT_SECRET_RESOURCES",
         "organization_inheritance": "NOT_ASSESSED_OUT_OF_SCOPE",
@@ -152,7 +158,7 @@ def verify(cloud, action, *, after=False):
     }
 
 
-def runtime_prerequisites(cloud, action):
+def runtime_prerequisites(cloud, action, *, reuse_bootstrap_credentials=False):
     """Prove explicit target grants; do not borrow the controller's privileges.
 
     This is bounded binding evidence, not an organization effective-access audit.
@@ -179,15 +185,11 @@ def runtime_prerequisites(cloud, action):
         if member in binding.get("members", []) and not binding.get("condition"):
             caps |= permissions(cloud, binding["role"])
     required = {"cloudsql.instances.connect", "cloudsql.instances.get"}
-    if action == "bootstrap":
+    if action == "bootstrap" and not reuse_bootstrap_credentials:
         required |= {"secretmanager.secrets.create", "secretmanager.versions.add"}
     require(required <= caps, "NSE_RUNTIME_PROJECT_CAPABILITIES_UNVERIFIED")
-    mounts = (
-        ("tlws-mf-data-admin-dsn-dev", "tlws-mf-review-read-dsn-dev")
-        if action == "bootstrap"
-        else ("mfdata-nse-ingest-dsn-dev",)
-    )
-    for name in mounts:
+    for role in secret_mount_roles(action, reuse_bootstrap_credentials):
+        name = PROFILE["secret_ids"][role]
         value = cloud.command(
             "secrets",
             "get-iam-policy",

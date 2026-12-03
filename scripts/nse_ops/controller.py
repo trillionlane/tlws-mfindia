@@ -28,6 +28,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StrictInt,
     StrictStr,
     field_validator,
@@ -97,6 +98,7 @@ class Manifest(Frozen):
     controller_git_sha: StrictStr = Field(pattern=r"^[0-9a-f]{40}$")
     runtime_bundle_sha256: StrictStr = Field(pattern=SHA64)
     expires_at: datetime
+    reuse_bootstrap_credentials: StrictBool = False
     inputs: dict[StrictStr, Input] = Field(default_factory=dict)
     candidate_sha256: StrictStr | None = None
     expected_head: dict | None = None
@@ -120,6 +122,10 @@ class Manifest(Frozen):
     def bounded(self):
         require(self.expires_at.utcoffset() is not None, "NSE_APPROVAL_TIMEZONE_REQUIRED")
         require(self.runtime_bundle_sha256 == bundle()[1], "NSE_RUNTIME_SOURCE_DIFFERS")
+        require(
+            not self.reuse_bootstrap_credentials or self.action == "bootstrap",
+            "NSE_RECOVERY_ACTION_DIFFERS",
+        )
         if self.action == "publish":
             require(
                 set(self.inputs) == {"source", "candidate", "routes"},
@@ -384,6 +390,12 @@ class Cloud:
         )
 
 
+def secret_mount_roles(action, reuse_bootstrap_credentials):
+    if action == "bootstrap":
+        return ("administrator", "reader", "owner", "writer") if reuse_bootstrap_credentials else ("administrator", "reader")
+    return ("writer",)
+
+
 def job_body(manifest):
     action = manifest.action
     require(action in ("bootstrap", "publish"), "NSE_JOB_ACTION_DIFFERS")
@@ -407,7 +419,7 @@ def job_body(manifest):
         }
     ]
     mounts.append({"name": "cloudsql", "mountPath": "/cloudsql"})
-    for role in ("administrator", "reader") if action == "bootstrap" else ("writer",):
+    for role in secret_mount_roles(action, manifest.reuse_bootstrap_credentials):
         directory = str(Path(PROFILE["secret_mounts"][role]).parent)
         volumes.append(
             {
@@ -481,8 +493,9 @@ def execute_job(manifest, cloud, directory, known):
     from .target_policy import runtime_prerequisites, verify as verify_target
     from mfdataindia.review.image_provenance import verify_image
 
-    before = verify_target(cloud, manifest.action)
-    prerequisites = runtime_prerequisites(cloud, manifest.action)
+    recovery = manifest.reuse_bootstrap_credentials
+    before = verify_target(cloud, manifest.action, reuse_bootstrap_credentials=recovery)
+    prerequisites = runtime_prerequisites(cloud, manifest.action, reuse_bootstrap_credentials=recovery)
     (directory / "runtime-prerequisites.json").write_text(json.dumps(prerequisites, sort_keys=True))
     image = verify_image(
         cloud,
@@ -600,7 +613,7 @@ def execute_job(manifest, cloud, directory, known):
         and result.get("state") == "VERIFIED",
         "NSE_EXECUTION_NOT_SUCCESSFUL_INSPECT_ONLY",
     )
-    after = verify_target(cloud, manifest.action, after=True)
+    after = verify_target(cloud, manifest.action, after=True, reuse_bootstrap_credentials=recovery)
     require(before == after, "NSE_TARGET_PROJECT_ACCESS_CHANGED")
     (directory / "runtime-result.json").write_text(json.dumps(result, sort_keys=True))
     return result
@@ -713,6 +726,7 @@ def execute(manifest, directory, *, cloud=None):
             "NSE_CONDITIONAL_SECRET_ACCESS_UNRESOLVED",
             "NSE_BOOTSTRAP_TARGET_SECRET_ALREADY_EXISTS",
             "NSE_TARGET_SECRET_MISSING",
+            "NSE_RECOVERY_SECRET_PROVENANCE_DIFFERS",
             "NSE_RUNTIME_IDENTITY_UNAVAILABLE",
             "NSE_RUNTIME_PROJECT_CAPABILITIES_UNVERIFIED",
             "NSE_RUNTIME_MOUNT_ACCESS_UNVERIFIED",
