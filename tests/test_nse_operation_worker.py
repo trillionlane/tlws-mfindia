@@ -261,7 +261,11 @@ def test_publisher_receives_canonical_uuid_and_selected_writer_profile_before_cl
             raise OSError("SYNTHETIC_SECRET_MARKER")
 
     def download(_profile, ref):
-        return b"synthetic-source" if ref["kind"] == "source" else b"{}"
+        return {
+            "source": b"synthetic-source",
+            "candidate": b"{}",
+            "routes": b'{"expected_source_snapshot_id":null,"expected_source_generation":0}',
+        }[ref["kind"]]
 
     state = worker.core.State(tmp_path / "result.json", "a" * 64)
     with (
@@ -276,7 +280,35 @@ def test_publisher_receives_canonical_uuid_and_selected_writer_profile_before_cl
             worker.publish(PROFILE, state, value)
     assert publish.call_args.args[4] == value["database_operation_id"]
     assert publish.call_args.kwargs["writer_profile"] == route_match_persistence.PAIRED_READ_V2
+    assert publish.call_args.kwargs["expected_head"] is None
     assert state.result["strongest_effect"] == "COMMITTED_VERIFIED"
+
+
+@pytest.mark.parametrize(("snapshot_id", "generation"), [
+    ("5e855860-f8fc-43ec-996a-30cab174268c", 0), (None, 1),
+])
+def test_publish_rejects_route_head_mismatch_before_database(tmp_path, snapshot_id, generation):
+    value = {
+        **operation(),
+        "action": "publish",
+        "expected_head": {"snapshot_id": None, "generation": 0},
+        "inputs": {name: {"kind": name} for name in ("source", "candidate", "routes")},
+    }
+    inputs = {
+        "source": b"synthetic-source",
+        "candidate": b"{}",
+        "routes": json.dumps({"expected_source_snapshot_id": snapshot_id,
+                              "expected_source_generation": generation}).encode(),
+    }
+    state = worker.core.State(tmp_path / "result.json", "a" * 64)
+    with (
+        mock.patch.object(worker, "download", side_effect=lambda _, ref: inputs[ref["kind"]]),
+        mock.patch.object(worker, "mounted_dsn", return_value="synthetic-nonsecret-test-input"),
+        mock.patch("psycopg.connect") as connect,
+        pytest.raises(worker.BoundaryError, match="NSE_PUBLICATION_ROUTE_HEAD_DIFFERS"),
+    ):
+        worker.publish(PROFILE, state, value)
+    connect.assert_not_called()
 
 
 def test_actual_worker_main_never_prints_untrusted_exception_text(capsys):
