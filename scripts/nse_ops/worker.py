@@ -19,6 +19,7 @@ import database_core as core
 HERE = Path(__file__).resolve().parent
 METADATA_HOST = "metadata.google.internal"
 METADATA_PREFIX = "/computeMetadata/v1/"
+DIAGNOSTIC_OPERATION_ID = "op-nse261203d1"
 
 
 class RemoteEffectUnknown(RuntimeError):
@@ -350,6 +351,142 @@ def download(profile, ref):
         connection.close()
 
 
+def diagnostic_heads(connect):
+    """Independently attest the publisher identity and empty initial pair."""
+    with connect() as connection:
+        connection.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        try:
+            observed = connection.execute(
+                """SELECT current_database() AS database, current_user AS principal,
+                   session_user AS session, current_setting('transaction_read_only') AS read_only,
+                   (SELECT dataset_version FROM mf.dataset_summary WHERE singleton) AS dataset_version,
+                   (SELECT generation FROM mf_nse.source_head WHERE singleton) AS source_generation,
+                   (SELECT snapshot_id IS NULL FROM mf_nse.source_head WHERE singleton) AS source_empty,
+                   (SELECT source_generation FROM mf_nse.route_match_head WHERE singleton) AS match_source_generation,
+                   (SELECT match_generation FROM mf_nse.route_match_head WHERE singleton) AS match_generation,
+                   (SELECT match_run_id IS NULL AND snapshot_id IS NULL
+                    FROM mf_nse.route_match_head WHERE singleton) AS match_empty,
+                   (SELECT count(*) FROM mf_nse.route_match_operations) AS receipts"""
+            ).fetchone()
+            require(
+                observed["database"] == "mfdataindia"
+                and observed["principal"] == observed["session"] == "mfdata_nse_ingest"
+                and observed["read_only"] == "on",
+                "NSE_DIAGNOSTIC_READER_IDENTITY_DIFFERS",
+            )
+            require(
+                observed["source_empty"] is True and observed["match_empty"] is True
+                and all(observed[key] == 0 for key in (
+                    "source_generation", "match_source_generation", "match_generation", "receipts",
+                )),
+                "NSE_DIAGNOSTIC_INITIAL_HEAD_DIFFERS",
+            )
+            return {key: observed[key] for key in (
+                "dataset_version", "source_generation", "match_generation", "receipts",
+            )}
+        finally:
+            connection.rollback()
+
+
+def rollback_diagnostic(connect, invoke, candidate):
+    """Exercise the certified publication transaction while preventing either commit path."""
+    import psycopg
+    from psycopg.pq import TransactionStatus
+    from mfdataindia.nse import contract, store
+
+    class CommitBlocked(RuntimeError):
+        pass
+
+    class RollbackConnection(psycopg.Connection):
+        commit_blocked = False
+        statement = None
+        failed_statement = None
+        sequence = 0
+
+        def commit(self):
+            self.commit_blocked = True
+            raise CommitBlocked("NSE_DIAGNOSTIC_COMMIT_BLOCKED")
+
+    class GuardedCursor(psycopg.Cursor):
+        def inspect_sql(self, query):
+            require(type(query) is str and bool(query.strip()), "NSE_DIAGNOSTIC_SQL_NOT_PINNED")
+            statement = query.strip().rstrip(";")
+            verb = statement.split(maxsplit=1)[0].upper()
+            require(
+                verb in {"BEGIN", "SET", "SELECT", "LOCK", "INSERT", "UPDATE", "WITH"}
+                and (";" not in statement or query == store.LIMITS)
+                and (
+                    query == "BEGIN ISOLATION LEVEL REPEATABLE READ"
+                    if self.connection.info.transaction_status == TransactionStatus.IDLE
+                    else verb != "BEGIN"
+                ),
+                "NSE_DIAGNOSTIC_SQL_NOT_PINNED",
+            )
+            self.connection.sequence += 1
+            self.connection.statement = {
+                "ordinal": self.connection.sequence,
+                "verb": verb,
+                "sql_sha256": sha256(query.encode()).hexdigest(),
+            }
+
+        def execute(self, query, params=None, **options):
+            self.inspect_sql(query)
+            try:
+                return super().execute(query, params, **options)
+            except psycopg.Error:
+                self.connection.failed_statement = self.connection.statement
+                raise
+
+        def executemany(self, query, params_seq, **options):
+            self.inspect_sql(query)
+            try:
+                return super().executemany(query, params_seq, **options)
+            except psycopg.Error:
+                self.connection.failed_statement = self.connection.statement
+                raise
+
+    before = diagnostic_heads(connect)
+    require(str(before["dataset_version"]) == candidate["metadata"]["catalogue_version"],
+            "NSE_DIAGNOSTIC_CATALOGUE_VERSION_DIFFERS")
+    connection = connect(RollbackConnection, cursor_factory=GuardedCursor)
+    try:
+        try:
+            invoke(connection)
+        except (store.OutcomeError, contract.ImportError, BoundaryError) as error:
+            details = publication_failure_details(error)
+            blocked = isinstance(error.__context__, CommitBlocked) and connection.commit_blocked
+            if blocked:
+                details = {"publication_stage": "commit_guard"}
+            if isinstance(error.__context__, BoundaryError) or isinstance(error, BoundaryError):
+                details["diagnostic_guard"] = "NSE_DIAGNOSTIC_SQL_NOT_PINNED"
+        else:
+            raise BoundaryError("NSE_DIAGNOSTIC_COMMIT_GUARD_NOT_REACHED")
+        last_statement = connection.failed_statement or connection.statement
+    finally:
+        rollback_returned = False
+        try:
+            if not connection.closed:
+                connection.rollback()
+                rollback_returned = True
+        except psycopg.Error:
+            # A server timeout can end the session before rollback can return.
+            # The disposable connection is closed regardless and read back separately.
+            pass
+        finally:
+            connection.close()
+    after = diagnostic_heads(connect)
+    require(before == after, "NSE_DIAGNOSTIC_READBACK_DIFFERS")
+    return {
+        "state": "PUBLICATION_DIAGNOSTIC_FINISHED",
+        "effect": "ROLLBACK_VERIFIED",
+        "commit_blocked": blocked,
+        "rollback_returned": rollback_returned,
+        "failure": details,
+        "last_statement": last_statement,
+        "postcondition": after,
+    }
+
+
 def publish(profile, state, operation):
     import psycopg
     from psycopg.rows import dict_row
@@ -362,23 +499,26 @@ def publish(profile, state, operation):
     state.enter("SOURCE_AND_MATCH_PUBLICATION")
     # The reviewed product seam owns BEGIN, limits, full readback and sole COMMIT.
     # Its SOURCE_REFERENCE path denies canonical writes and does not scan NAV history.
-    with psycopg.connect(
-        dsn,
-        autocommit=True,
-        row_factory=dict_row,
-        connect_timeout=profile["database_timeouts_seconds"]["connect"],
-    ) as connection:
+    def connect(connection_type=psycopg.Connection, **options):
+        opener = psycopg.connect if connection_type is psycopg.Connection else connection_type.connect
+        return opener(dsn, autocommit=True, row_factory=dict_row,
+                      connect_timeout=profile["database_timeouts_seconds"]["connect"], **options)
+
+    def invoke(connection):
+        return source_native.publish(
+            connection, raw, candidate, operation["candidate_sha256"],
+            operation["database_operation_id"], expected_head=operation["expected_head"],
+            route_publication=routes, writer_profile=route_match_persistence.PAIRED_READ_V2,
+        )
+
+    if operation.get("operation_id") == DIAGNOSTIC_OPERATION_ID:
+        require(operation["expected_head"] == {"snapshot_id": None, "generation": 0},
+                "NSE_DIAGNOSTIC_INITIAL_HEAD_DIFFERS")
+        return rollback_diagnostic(connect, invoke, candidate)
+
+    with connect() as connection:
         try:
-            result = source_native.publish(
-                connection,
-                raw,
-                candidate,
-                operation["candidate_sha256"],
-                operation["database_operation_id"],
-                expected_head=operation["expected_head"],
-                route_publication=routes,
-                writer_profile=route_match_persistence.PAIRED_READ_V2,
-            )
+            result = invoke(connection)
             state.result["strongest_effect"] = result["effect"]
         except BaseException as error:
             report = getattr(error, "report", None)
@@ -386,6 +526,54 @@ def publish(profile, state, operation):
                 state.result["strongest_effect"] = report["effect"]
             raise
     return result
+
+
+def publication_failure_details(error):
+    """Report only fixed database diagnostics from the reviewed publication seam."""
+    from psycopg import Error
+    from mfdataindia.nse.contract import ImportError as GuardError
+    from mfdataindia.nse.store import OutcomeError
+
+    if isinstance(error, OutcomeError):
+        report = error.report
+    elif isinstance(error, GuardError):
+        report = {"stage": "input_validation", "reason": error.args[0] if error.args else None}
+    elif isinstance(error, BoundaryError) and error.args:
+        return {"diagnostic_guard": error.args[0]} if error.args[0] in {
+            "NSE_DIAGNOSTIC_INITIAL_HEAD_DIFFERS", "NSE_DIAGNOSTIC_CATALOGUE_VERSION_DIFFERS",
+            "NSE_DIAGNOSTIC_READER_IDENTITY_DIFFERS", "NSE_DIAGNOSTIC_READBACK_DIFFERS",
+            "NSE_DIAGNOSTIC_COMMIT_GUARD_NOT_REACHED", "NSE_DIAGNOSTIC_SQL_NOT_PINNED",
+        } else {}
+    else:
+        return {}
+    stage = report.get("stage")
+    if stage not in ("input_validation", "transaction", "commit", "readback"):
+        return {}
+    reason = report.get("reason")
+    safe_guards = {
+        "DATABASE_OPERATION_FAILED", "HEAD_CHANGED", "MAPPING_INPUT_DIFFERS",
+        "NSE_SOURCE_IDENTITY_UNSAFE", "NSE_SOURCE_NAMESPACE_PREPROVISION_REQUIRED",
+        "OPERATION_SPENT", "PAIRED_READ_DEPENDENCY_UNSAFE",
+        "PAIRED_READ_INSTALLATION_DIFFERS", "PAIRED_READ_LEGACY_CATALOGUE_DIFFERS",
+        "PAIRED_READ_PRIVATE_ACCESS_DIFFERS", "ROUTE_MATCH_CONSERVATION_DIFFERS",
+        "ROUTE_MATCH_EXPECTED_PAIR_CHANGED", "ROUTE_MATCH_FULL_READBACK_DIFFERS",
+        "ROUTE_MATCH_INSTALLATION_DIFFERS", "ROUTE_MATCH_PRIVILEGES_DIFFER",
+        "ROUTE_MATCH_PUBLICATION_DIFFERS", "ROUTE_MATCH_RECEIPT_READBACK_DIFFERS",
+        "ROUTE_MATCH_SINGLETON_STATE_DIFFERS", "ROUTE_MATCH_SOURCE_DIFFERS",
+        "ROUTE_MATCH_SOURCE_INPUT_DIFFERS", "SOURCE_FULL_READBACK_DIFFERS",
+        "SOURCE_INSTALLATION_DIFFERS", "SOURCE_ORIGINAL_DIFFERS",
+        "SOURCE_CANDIDATE_UNREVIEWED", "SOURCE_IDENTITY_EVIDENCE_DIFFERS",
+        "SOURCE_IDENTITY_RULE_DIFFERS", "SOURCE_BYTES_DIFFER",
+    }
+    details = {"publication_stage": stage}
+    if type(reason) is str and reason in safe_guards:
+        details["publication_guard"] = reason
+    cause = error.__context__
+    if isinstance(cause, Error):
+        state = cause.sqlstate
+        if type(state) is str and len(state) == 5 and state.isascii() and state.isalnum():
+            details["publication_sqlstate"] = state
+    return details
 
 
 def run(operation):
@@ -446,6 +634,8 @@ def run(operation):
             "transaction_effect": state.transaction_effect,
             "error_type": type(error).__name__,
         }
+        if state.phase == "SOURCE_AND_MATCH_PUBLICATION":
+            outcome.update(publication_failure_details(error))
         if state.validator in {"RO01_PRESTATE_NO_PLAN", "RO01_POSTSTATE_NO_PLAN"}:
             reason = error.args[0] if error.args else None
             safe_reasons = {
