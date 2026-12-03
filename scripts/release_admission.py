@@ -390,17 +390,18 @@ _DEV_ONCE_ARCHIVE = "82677a182965e079d85d1a52ea4b73bcb77a0608952feb2c11b32873cae
 _DEV_ONCE_WORKFLOW = ".github/workflows/rollout-verified-review-dev.yml"
 _DEV_ONCE_WORKFLOW_ID = 383807757
 _DEV_ONCE_OPERATIONS = {
-    84: ("bootstrap", "op-nse261203b4"),
-    85: ("publish", "op-nse261203p1"),
-    86: ("private-activation", "op-nse261203a1"),
+    86: ("publish", "op-nse261203p2"),
+    87: ("private-activation", "op-nse261203a1"),
 }
+_DEV_ONCE_PRIOR_HEAD = "ab113f741e0aadda9031c61ff3b0e7f69e4b3ad6"
+_DEV_ONCE_PRIOR_RUNS = ((84, 47154697595, "success"), (85, 47155735553, "failure"))
 _DEV_ONCE_SOURCE = ("0ca455f1dc6f8d0e99413ae38a320669acbc316a4c9d8426098900a93d084dc4", 3617480)
-_DEV_ONCE_CANDIDATE = ("99a451bbc93a28c9f1fd9a68a707a293ccba32a77266661bc78a9af677164599", 20546380)
-_DEV_ONCE_ROUTES = ("16cf61a98080f0f610011dc1d1fc9b93754f7aca965e35806540648e5a775c74", 45256915)
+_DEV_ONCE_CANDIDATE = ("a02644a9b96591deb3edba8d4e43bd5ddf163a2355dc74ab0b1053c514e4da29", 20546380)
+_DEV_ONCE_ROUTES = ("a8528e5fb7c8a482fb45969ce95a9cae4f16e48373ba2aa7b0551f29632de9e0", 45256915)
 _DEV_ONCE_ACTOR_ID = 302614530
 _DEV_ONCE_COMPLETED = "2026-12-03T03:47:19Z"
 _DEV_ONCE_EXPIRES = "2026-12-04T03:47:19Z"
-_DEV_ONCE_PARENT = "57161c52c721fe6e2ab49e81e7fb321bd5cc09d3"
+_DEV_ONCE_PARENT = _DEV_ONCE_PRIOR_HEAD
 _DEV_ONCE_APPROVED_FILES = {
     "scripts/private_read_invokers_dev.sh": "5acdab061520d430cd9bfb1c1e221addec3bfb41",
     "tests/test_private_read_invokers.py": "338c776fc82eab7d9f66cc3d9d11a759101ce011",
@@ -508,8 +509,8 @@ def _dev_once_inputs(event_path, candidate_sha, action, operation_id, now):
                           and manifest.get("action") == action
                           and manifest.get("operation_id") == operation_id,
                           "dispatch must select its designated NSE stage")
-        _dev_once_require(manifest.get("reuse_bootstrap_credentials", False) is (action == "bootstrap"),
-                          "only the designated bootstrap must reuse the B3 credentials")
+        _dev_once_require(manifest.get("reuse_bootstrap_credentials", False) is False,
+                          "the installation run is complete")
         expires = _dev_once_date(manifest.get("expires_at"))
         _dev_once_require(now < expires <= _dev_once_date(_DEV_ONCE_EXPIRES),
                           "operation seal must expire within the retained evidence window")
@@ -533,8 +534,8 @@ def _dev_once_inputs(event_path, candidate_sha, action, operation_id, now):
         if action == "private-activation":
             probe = manifest["probe"]
             _dev_once_require(isinstance(probe, dict)
-                              and probe.get("source_snapshot_id") == "4f30b218-f059-5087-9181-14f6bbe8cf51"
-                              and probe.get("match_run_id") == "b4f40b65-9272-520c-9396-30463c7565a3"
+                              and probe.get("source_snapshot_id") == "d367426b-459c-5030-82f8-50675baad92c"
+                              and probe.get("match_run_id") == "eb1273a0-addf-543f-8009-ab7f30b284d7"
                               and probe.get("source_sha256") == _DEV_ONCE_SOURCE[0]
                               and probe.get("source_generation") == probe.get("match_generation") == 1,
                               "activation must spot-test the reviewed publication")
@@ -543,6 +544,21 @@ def _dev_once_inputs(event_path, candidate_sha, action, operation_id, now):
 
 
 def _dev_once_previous_rollouts(api, repo, candidate_sha, number):
+    # The reviewed recovery uses the installed schema and a fresh publication
+    # identity. A successful install and the spent first dispatch are mandatory.
+    for run_number, run_id, conclusion in _DEV_ONCE_PRIOR_RUNS:
+        path = f"repos/{repo}/actions/runs/{run_id}"
+        expected = {
+            "id": run_id, "run_number": run_number, "status": "completed",
+            "conclusion": conclusion, "workflow_id": _DEV_ONCE_WORKFLOW_ID,
+            "head_sha": _DEV_ONCE_PRIOR_HEAD, "head_branch": "main",
+            "event": "workflow_dispatch", "run_attempt": 1,
+        }
+        for document in (api.json(path), api.json(path + "/attempts/1")):
+            _dev_once_require(all(document.get(key) == value for key, value in expected.items())
+                              and (document.get("actor") or {}).get("id") == _DEV_ONCE_ACTOR_ID
+                              and (document.get("triggering_actor") or {}).get("id") == _DEV_ONCE_ACTOR_ID,
+                              "designated install or spent publication provenance differs")
     prior = {n for n in _DEV_ONCE_OPERATIONS if n < number}
     if not prior:
         return
