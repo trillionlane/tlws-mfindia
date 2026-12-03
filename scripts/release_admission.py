@@ -389,19 +389,20 @@ _DEV_ONCE_PACKET = "d1962669023721e9e7f9a00f6abe74407a06a7fe9d3ebf20f036b1d96bb0
 _DEV_ONCE_ARCHIVE = "82677a182965e079d85d1a52ea4b73bcb77a0608952feb2c11b32873cae16fb9"
 _DEV_ONCE_WORKFLOW = ".github/workflows/rollout-verified-review-dev.yml"
 _DEV_ONCE_WORKFLOW_ID = 383807757
-_DEV_ONCE_OPERATIONS = {
-    86: ("publish", "op-nse261203p2"),
-    87: ("private-activation", "op-nse261203a1"),
-}
-_DEV_ONCE_PRIOR_HEAD = "ab113f741e0aadda9031c61ff3b0e7f69e4b3ad6"
-_DEV_ONCE_PRIOR_RUNS = ((84, 47154697595, "success"), (85, 47155735553, "failure"))
+_DEV_ONCE_OPERATIONS = {87: ("publish", "op-nse261203d1")}
+_DEV_ONCE_PARENT = "5614cbc3d976aea0cd66478d983f5dc3f9b3c579"
+_DEV_ONCE_B4_HEAD = "ab113f741e0aadda9031c61ff3b0e7f69e4b3ad6"
+_DEV_ONCE_PRIOR_RUNS = (
+    (84, 47154697595, "success", _DEV_ONCE_B4_HEAD),
+    (85, 47155735553, "failure", _DEV_ONCE_B4_HEAD),
+    (86, 47186203949, "failure", _DEV_ONCE_PARENT),
+)
 _DEV_ONCE_SOURCE = ("0ca455f1dc6f8d0e99413ae38a320669acbc316a4c9d8426098900a93d084dc4", 3617480)
-_DEV_ONCE_CANDIDATE = ("a02644a9b96591deb3edba8d4e43bd5ddf163a2355dc74ab0b1053c514e4da29", 20546380)
-_DEV_ONCE_ROUTES = ("a8528e5fb7c8a482fb45969ce95a9cae4f16e48373ba2aa7b0551f29632de9e0", 45256915)
+_DEV_ONCE_CANDIDATE = ("b0e56a7797a4f27cb77487820d650e6cba40ba5332671dd97f138ff892a3d71a", 20546380)
+_DEV_ONCE_ROUTES = ("6c9b0b7a8b2a5daafc94023e4775e53255e378954081d0d4b2aae414abc650b1", 45256915)
 _DEV_ONCE_ACTOR_ID = 302614530
 _DEV_ONCE_COMPLETED = "2026-12-03T03:47:19Z"
 _DEV_ONCE_EXPIRES = "2026-12-04T03:47:19Z"
-_DEV_ONCE_PARENT = _DEV_ONCE_PRIOR_HEAD
 _DEV_ONCE_APPROVED_FILES = {
     "scripts/private_read_invokers_dev.sh": "5acdab061520d430cd9bfb1c1e221addec3bfb41",
     "tests/test_private_read_invokers.py": "338c776fc82eab7d9f66cc3d9d11a759101ce011",
@@ -414,7 +415,7 @@ _DEV_ONCE_APPROVED_FILES = {
     "scripts/nse_ops/private_activation.py": "7ecb988ecd7174f2707b451ba1b7df9129c49892",
     "scripts/nse_ops/profile.json": "9ad4d39d5a4a72bd04ff642b75e632989ab069ba",
     "scripts/nse_ops/target_policy.py": "8e0c56b42f3e4c6be0ffbdbcd7ceec3ce26718e7",
-    "scripts/nse_ops/worker.py": "19e625ece066744f3978c1463d562178bc32081f",
+    "scripts/nse_ops/worker.py": "f8fafac1d043f1fd04e18c012bede21d4afe73cd",
     "tests/test_nse_operation_entrypoint.py": "c873d379c729428fd44eca885f3f6707c71304ce",
     "tests/test_nse_operation_preserved_guards.py": "40f6fb186ed1ce87a03992969e8b12956ba1d9b8",
     "tests/test_nse_operation_private_activation.py": "112071e4a94607fe837004c6d4f3ec12ed9fa5bc",
@@ -544,14 +545,14 @@ def _dev_once_inputs(event_path, candidate_sha, action, operation_id, now):
 
 
 def _dev_once_previous_rollouts(api, repo, candidate_sha, number):
-    # The reviewed recovery uses the installed schema and a fresh publication
-    # identity. A successful install and the spent first dispatch are mandatory.
-    for run_number, run_id, conclusion in _DEV_ONCE_PRIOR_RUNS:
+    # The reviewed rollback probe requires the installed schema and both spent
+    # publication dispatches, all checked under their original merged heads.
+    for run_number, run_id, conclusion, head_sha in _DEV_ONCE_PRIOR_RUNS:
         path = f"repos/{repo}/actions/runs/{run_id}"
         expected = {
             "id": run_id, "run_number": run_number, "status": "completed",
             "conclusion": conclusion, "workflow_id": _DEV_ONCE_WORKFLOW_ID,
-            "head_sha": _DEV_ONCE_PRIOR_HEAD, "head_branch": "main",
+            "head_sha": head_sha, "head_branch": "main",
             "event": "workflow_dispatch", "run_attempt": 1,
         }
         for document in (api.json(path), api.json(path + "/attempts/1")):
