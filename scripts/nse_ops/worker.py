@@ -245,12 +245,7 @@ def mounted_dsn(profile, role):
     return core.validate_socket_dsn(raw, user, profile)
 
 
-def bootstrap(profile, state):
-    state.enter("ADMINISTRATOR_DSN_VALIDATION")
-    admin = mounted_dsn(profile, "administrator")
-    state.enter("READER_DSN_VALIDATION")
-    reader = mounted_dsn(profile, "reader")
-    admission = core.database_admission(state, profile, Path("/app"), admin)
+def create_bootstrap_credentials(profile, state):
     passwords = [secrets.token_urlsafe(36), secrets.token_urlsafe(36)]
     require(passwords[0] != passwords[1], "GENERATED_PASSWORD_COLLISION")
     owner_payload, owner = core.new_dsns("mfdata_nse_owner", passwords[0], profile)
@@ -287,16 +282,40 @@ def bootstrap(profile, state):
     finally:
         transport.clear_token()
         owner_payload = writer_payload = b""
-    core.database_sequence(
-        state, profile, Path("/app"), admission, admin, reader, owner, writer, *passwords
-    )
-    passwords.clear()
-    return {
+    return owner, writer, passwords
+
+
+def bootstrap(profile, state, *, reuse_bootstrap_credentials=False):
+    state.enter("ADMINISTRATOR_DSN_VALIDATION")
+    admin = mounted_dsn(profile, "administrator")
+    state.enter("READER_DSN_VALIDATION")
+    reader = mounted_dsn(profile, "reader")
+    admission = core.database_admission(state, profile, Path("/app"), admin)
+    if reuse_bootstrap_credentials:
+        from psycopg.conninfo import conninfo_to_dict
+
+        state.enter("RECOVERY_DSN_VALIDATION")
+        owner = mounted_dsn(profile, "owner")
+        writer = mounted_dsn(profile, "writer")
+        passwords = [conninfo_to_dict(dsn)["password"] for dsn in (owner, writer)]
+        require(passwords[0] != passwords[1], "RECOVERY_PASSWORD_COLLISION")
+    else:
+        owner, writer, passwords = create_bootstrap_credentials(profile, state)
+    try:
+        core.database_sequence(
+            state, profile, Path("/app"), admission, admin, reader, owner, writer, *passwords
+        )
+    finally:
+        passwords.clear()
+    result = {
         "state": "BOOTSTRAP_AND_INSTALL_VERIFIED",
         "effect": "COMMITTED_VERIFIED",
         "publication": "NOT_ATTEMPTED",
         "postconditions": state.result.get("postconditions"),
     }
+    if reuse_bootstrap_credentials:
+        result["credential_mode"] = "REUSED_B3_VERSION_1"
+    return result
 
 
 def download(profile, ref):
@@ -372,6 +391,9 @@ def publish(profile, state, operation):
 def run(operation):
     profile = json.loads((HERE / "profile.json").read_text())
     require(operation["action"] in ("bootstrap", "publish"), "RUNTIME_ACTION_INVALID")
+    recovery = operation.get("reuse_bootstrap_credentials", False)
+    require(type(recovery) is bool and (not recovery or operation["action"] == "bootstrap"),
+            "RUNTIME_RECOVERY_ACTION_DIFFERS")
     require(
         operation.get("database_operation_id")
         == str(
@@ -392,7 +414,7 @@ def run(operation):
     state.result["operation_id"] = operation["operation_id"]
     try:
         result = (
-            bootstrap(profile, state)
+            bootstrap(profile, state, reuse_bootstrap_credentials=recovery)
             if operation["action"] == "bootstrap"
             else publish(profile, state, operation)
         )
@@ -436,6 +458,17 @@ def run(operation):
             elif type(reason) is not str or reason not in safe_reasons:
                 reason = "READER_POLICY_CHECK_FAILED"
             outcome.update(reader_policy_check=state.validator, reader_policy_reason=reason)
+        if state.phase == "ADMIN_CREATE" and type(error) is RuntimeError and error.args:
+            reason = error.args[0]
+            if type(reason) is str and reason in {
+                "ADMIN_RACE_RECHECK", "BOOTSTRAP_ROLE_UNCHANGED", "AUTOMATIC_CREATOR_EDGES",
+                "FINAL_MEMBERSHIP_MATRIX", "NEW_ROLE_FLAGS", "ADMIN_NAMESPACE_BOUNDARY",
+                "ADMIN_DEFAULT_ACL_UNCHANGED", "SOURCE_ACTOR_PROJECTION_INCOMPLETE",
+                "SOURCE_ACTOR_CAPABILITY_UNSAFE", "OWNER_PRECOMMIT_CAPABILITY_UNSAFE",
+                "WRITER_PRECOMMIT_CAPABILITY_UNSAFE", "TRANSACTION_LOCAL_TIMEOUT_SET_FAILED",
+                "TRANSACTION_LOCAL_TIMEOUT_DIFFERS", "TRANSACTION_LOCAL_TIMEOUT_FORMAT_INVALID",
+            }:
+                outcome["admin_check"] = reason
         return outcome
 
 

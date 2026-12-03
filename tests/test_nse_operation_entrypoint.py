@@ -177,6 +177,21 @@ def test_inline_runtime_is_small_complete_and_linux_only():
     ]
 
 
+def test_recovery_is_a_sealed_bootstrap_only_mode_with_exact_mounts():
+    recovery = manifest(reuse_bootstrap_credentials=True)
+    assert recovery.seal != manifest().seal
+    task = c.job_body(recovery)["template"]["template"]
+    assert task["serviceAccount"] == c.PROFILE["runtime_accounts"]["bootstrap"]
+    assert {
+        value["secret"]["secret"]: value["secret"]["items"][0]["version"]
+        for value in task["volumes"] if "secret" in value
+    } == {name: "1" for name in c.PROFILE["secret_ids"].values()}
+    with pytest.raises(ValueError, match="NSE_RECOVERY_ACTION_DIFFERS"):
+        manifest(action="publish", reuse_bootstrap_credentials=True)
+    with pytest.raises(ValueError, match="valid boolean"):
+        manifest(reuse_bootstrap_credentials="true")
+
+
 def wif(tmp_path, **changes):
     value = {
         "type": "external_account",
@@ -464,6 +479,50 @@ def test_exact_required_exclusion_once_passes_real_project_policy_gate():
     with mock.patch.object(policy, "permissions", return_value={policy.SECRET_ACCESS}):
         observed = policy.verify(PolicyCloud(), "bootstrap")
     assert observed["project_access"]["reviewed_target_exclusions"] == [policy.EXACT]
+
+
+@pytest.mark.parametrize("drift", [None, "resource", "version", "reader"])
+def test_recovery_requires_b3_secret_provenance_and_exact_migration_access(drift):
+    profile = c.PROFILE
+    by_name = {profile["secret_ids"][role]: role for role in ("owner", "writer")}
+    project = "projects/" + profile["project_number"] + "/secrets/"
+
+    class PolicyCloud:
+        def command(self, *args, **kwargs):
+            if args[:2] == ("projects", "describe"):
+                return {"projectNumber": profile["project_number"]}
+            if args[:2] == ("projects", "get-iam-policy"):
+                return {"bindings": [deepcopy(policy.EXACT)]}
+            if args[:2] == ("secrets", "get-iam-policy"):
+                members = ["serviceAccount:" + profile["runtime_accounts"]["bootstrap"]]
+                if drift == "reader":
+                    members.append("serviceAccount:" + profile["runtime_accounts"]["publish"])
+                return {"bindings": [dict(role="roles/secretmanager.secretAccessor", members=members)]}
+            if args[:2] == ("secrets", "list"):
+                return [
+                    {"name": project + name, "createTime": (
+                        "wrong-time" if drift == "resource" else
+                        profile["bootstrap_recovery"][role]["secret_created_at"]
+                    )} for name, role in by_name.items()
+                ]
+            if args[:3] == ("secrets", "versions", "list"):
+                name = args[3]
+                created = None if name not in by_name else profile["bootstrap_recovery"][by_name[name]]["version_created_at"]
+                return [{"name": project + name + "/versions/1", "state": "ENABLED",
+                         "createTime": "wrong-time" if drift == "version" else created}]
+            raise AssertionError("UNEXPECTED_COMMAND")
+
+    with mock.patch.object(policy, "permissions", return_value={policy.SECRET_ACCESS}):
+        if drift is None:
+            before = policy.verify(PolicyCloud(), "bootstrap", reuse_bootstrap_credentials=True)
+            after = policy.verify(PolicyCloud(), "bootstrap", after=True, reuse_bootstrap_credentials=True)
+            assert before == after
+            with pytest.raises(ValueError, match="NSE_BOOTSTRAP_TARGET_SECRET_ALREADY_EXISTS"):
+                policy.verify(PolicyCloud(), "bootstrap")
+        else:
+            code = "NSE_EXACT_SECRET_ACCESS_DIFFERS" if drift == "reader" else "NSE_RECOVERY_SECRET_PROVENANCE_DIFFERS"
+            with pytest.raises(ValueError, match=code):
+                policy.verify(PolicyCloud(), "bootstrap", reuse_bootstrap_credentials=True)
 
 
 def test_publisher_database_identity_is_a_canonical_deterministic_uuid():

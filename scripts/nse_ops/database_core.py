@@ -349,8 +349,25 @@ def _expect_acl_addition(before: dict, after: dict, atom: list) -> None:
     require(after == expected, "BOOT03_CATALOGUE_ACL_DELTA_DIFFERS")
 
 
+def expected_nse_memberships(admin_oid: int, bootstrap_oid: int, *, cloud_sql: bool):
+    # DEV Cloud SQL adds no creator rows. Its bootstrap role owns the explicit SET grant.
+    automatic = set() if cloud_sql else {
+        ("mfdata_nse_owner", bootstrap_oid, True, False, False),
+        ("mfdata_nse_ingest", bootstrap_oid, True, False, False),
+    }
+    owner_grantor = bootstrap_oid if cloud_sql else admin_oid
+    return automatic, automatic | {("mfdata_nse_owner", owner_grantor, False, False, True)}
+
+
+def matches_nse_memberships(observed, expected, admin):
+    return len(observed) == len(expected) and all(row["member"] == admin for row in observed) and {
+        (row["granted_role"], row["grantor_oid"], row["admin_option"], row["inherit_option"], row["set_option"])
+        for row in observed
+    } == expected
+
+
 def account_expected_catalogue_delta(
-    before: dict, after: dict, *, admin_oid: int, bootstrap_oid: int
+    before: dict, after: dict, *, admin_oid: int, bootstrap_oid: int, cloud_sql: bool
 ) -> dict:
     require(set(before) == set(after), "BOOT03_CATALOGUE_GROUPS_DIFFER")
     before_roles = {row["oid"]: row for row in before["roles"]}
@@ -383,31 +400,17 @@ def account_expected_catalogue_delta(
     )
     role_oids = {row["rolname"]: row["oid"] for row in added_roles}
 
+    _, final_edges = expected_nse_memberships(admin_oid, bootstrap_oid, cloud_sql=cloud_sql)
     expected_edges = [
         {
-            "roleid": role_oids["mfdata_nse_owner"],
+            "roleid": role_oids[role],
             "member": admin_oid,
-            "grantor": bootstrap_oid,
-            "admin_option": True,
-            "inherit_option": False,
-            "set_option": False,
-        },
-        {
-            "roleid": role_oids["mfdata_nse_ingest"],
-            "member": admin_oid,
-            "grantor": bootstrap_oid,
-            "admin_option": True,
-            "inherit_option": False,
-            "set_option": False,
-        },
-        {
-            "roleid": role_oids["mfdata_nse_owner"],
-            "member": admin_oid,
-            "grantor": admin_oid,
-            "admin_option": False,
-            "inherit_option": False,
-            "set_option": True,
-        },
+            "grantor": grantor,
+            "admin_option": admin_option,
+            "inherit_option": inherit_option,
+            "set_option": set_option,
+        }
+        for role, grantor, admin_option, inherit_option, set_option in final_edges
     ]
     require(
         _sorted_rows(after["memberships"])
@@ -453,7 +456,7 @@ def account_expected_catalogue_delta(
     return {
         "added_roles": sorted(role_oids),
         "added_role_oids_sha256": digest(role_oids),
-        "added_membership_edges": 3,
+        "added_membership_edges": len(expected_edges),
         "changed_namespace_acls": ["mf"],
         "changed_relation_acls": ["mf.amcs", "mf.dataset_summary", "mf.funds", "mf.nav_history"],
         "before_sha256": digest(before),
@@ -469,10 +472,11 @@ def validate_poststate_catalogue(
     *,
     admin_oid: int,
     bootstrap_oid: int,
+    cloud_sql: bool,
 ) -> dict:
     require(reader_before == reader_after, "READER_CAPABILITY_CHANGED")
     return account_expected_catalogue_delta(
-        before, after, admin_oid=admin_oid, bootstrap_oid=bootstrap_oid
+        before, after, admin_oid=admin_oid, bootstrap_oid=bootstrap_oid, cloud_sql=cloud_sql
     )
 
 
@@ -922,6 +926,10 @@ def database_sequence(
     identity = admission["identity"]
     bootstrap = admission["bootstrap"]
     bootstrap_binding = admission["bootstrap_binding"]
+    cloud_sql = bootstrap["rolname"] == "cloudsqladmin"
+    expected_normal, expected_final = expected_nse_memberships(
+        identity["oid"], bootstrap["oid"], cloud_sql=cloud_sql
+    )
     reader_before_sha = admission["reader_before_sha"]
     reader_catalogue_before = admission["reader_catalogue_before"]
     reader_capability_before = admission["reader_capability_before"]
@@ -966,24 +974,9 @@ def database_sequence(
             ).format(sql.Literal(writer_password)),
         )
         normal_edges = rows(state, admin, connection, MEMBERSHIP_SQL)
-        expected_normal = {
-            ("mfdata_nse_owner", admin, BOOTSTRAP_OID, True, False, False),
-            ("mfdata_nse_ingest", admin, BOOTSTRAP_OID, True, False, False),
-        }
-        actual_normal = {
-            (
-                x["granted_role"],
-                x["member"],
-                x["grantor_oid"],
-                x["admin_option"],
-                x["inherit_option"],
-                x["set_option"],
-            )
-            for x in normal_edges
-        }
         state.validate(
             "AUTOMATIC_CREATOR_EDGES",
-            actual_normal == expected_normal,
+            matches_nse_memberships(normal_edges, expected_normal, admin),
             {"edges_sha256": digest(normal_edges), "bootstrap_role": bootstrap_binding},
         )
         tracked_execute(
@@ -993,23 +986,9 @@ def database_sequence(
             "GRANT mfdata_nse_owner TO mfdata_admin WITH SET TRUE, INHERIT FALSE",
         )
         final_edges = rows(state, admin, connection, MEMBERSHIP_SQL)
-        expected_final = expected_normal | {
-            ("mfdata_nse_owner", admin, identity["oid"], False, False, True)
-        }
-        actual_final = {
-            (
-                x["granted_role"],
-                x["member"],
-                x["grantor_oid"],
-                x["admin_option"],
-                x["inherit_option"],
-                x["set_option"],
-            )
-            for x in final_edges
-        }
         state.validate(
             "FINAL_MEMBERSHIP_MATRIX",
-            actual_final == expected_final,
+            matches_nse_memberships(final_edges, expected_final, admin),
             {"edges_sha256": digest(final_edges)},
         )
         tracked_execute(
@@ -1182,6 +1161,7 @@ def database_sequence(
             reader_capability_after,
             admin_oid=identity["oid"],
             bootstrap_oid=bootstrap["oid"],
+            cloud_sql=cloud_sql,
         )
         state.validate(
             "READER_CAPABILITY_UNCHANGED", reader_capability_before == reader_capability_after

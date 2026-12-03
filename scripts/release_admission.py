@@ -390,9 +390,9 @@ _DEV_ONCE_ARCHIVE = "82677a182965e079d85d1a52ea4b73bcb77a0608952feb2c11b32873cae
 _DEV_ONCE_WORKFLOW = ".github/workflows/rollout-verified-review-dev.yml"
 _DEV_ONCE_WORKFLOW_ID = 383807757
 _DEV_ONCE_OPERATIONS = {
-    83: ("bootstrap", "op-nse261203b3"),
-    84: ("publish", "op-nse261203p1"),
-    85: ("private-activation", "op-nse261203a1"),
+    84: ("bootstrap", "op-nse261203b4"),
+    85: ("publish", "op-nse261203p1"),
+    86: ("private-activation", "op-nse261203a1"),
 }
 _DEV_ONCE_SOURCE = ("0ca455f1dc6f8d0e99413ae38a320669acbc316a4c9d8426098900a93d084dc4", 3617480)
 _DEV_ONCE_CANDIDATE = ("99a451bbc93a28c9f1fd9a68a707a293ccba32a77266661bc78a9af677164599", 20546380)
@@ -400,7 +400,7 @@ _DEV_ONCE_ROUTES = ("16cf61a98080f0f610011dc1d1fc9b93754f7aca965e35806540648e5a7
 _DEV_ONCE_ACTOR_ID = 302614530
 _DEV_ONCE_COMPLETED = "2026-12-03T03:47:19Z"
 _DEV_ONCE_EXPIRES = "2026-12-04T03:47:19Z"
-_DEV_ONCE_PARENT = "4a9ac6883f0d9814132d6c7ac9514159a162e6ef"
+_DEV_ONCE_PARENT = "57161c52c721fe6e2ab49e81e7fb321bd5cc09d3"
 _DEV_ONCE_APPROVED_FILES = {
     "scripts/private_read_invokers_dev.sh": "5acdab061520d430cd9bfb1c1e221addec3bfb41",
     "tests/test_private_read_invokers.py": "338c776fc82eab7d9f66cc3d9d11a759101ce011",
@@ -408,12 +408,16 @@ _DEV_ONCE_APPROVED_FILES = {
     "tests/tag_deploy_traffic_history.py": "5c760328b775aea9f20ff0d71786bedf5c843c7f",
     "docs/API_PERFORMANCE.md": "00cf5e22693815057a56b71eccb81c1080be4828",
     "docs/DEPLOYMENT.md": "764001e44f80a29f351a55df1c0bb1fcafd1d2d7",
-    "scripts/nse_ops/database_core.py": "1c075b84156ccf0177c674a96bd759098ab22d9b",
+    "scripts/nse_ops/controller.py": "85df930a910694775af642088285560d95ce8ab3",
+    "scripts/nse_ops/database_core.py": "374e05af6c1eeb5ced68299f126322e22c2c46f6",
     "scripts/nse_ops/private_activation.py": "7ecb988ecd7174f2707b451ba1b7df9129c49892",
-    "scripts/nse_ops/worker.py": "18be2e2ec0f2819352cc66c3768a942b7cb30f8d",
-    "tests/test_nse_operation_preserved_guards.py": "25826bf05516db6d3cec4a4f2e62da602352338e",
+    "scripts/nse_ops/profile.json": "9ad4d39d5a4a72bd04ff642b75e632989ab069ba",
+    "scripts/nse_ops/target_policy.py": "8e0c56b42f3e4c6be0ffbdbcd7ceec3ce26718e7",
+    "scripts/nse_ops/worker.py": "19e625ece066744f3978c1463d562178bc32081f",
+    "tests/test_nse_operation_entrypoint.py": "c873d379c729428fd44eca885f3f6707c71304ce",
+    "tests/test_nse_operation_preserved_guards.py": "40f6fb186ed1ce87a03992969e8b12956ba1d9b8",
     "tests/test_nse_operation_private_activation.py": "112071e4a94607fe837004c6d4f3ec12ed9fa5bc",
-    "tests/test_nse_operation_worker.py": "581a978f311da28326c10d7289a4fabd397987b1",
+    "tests/test_nse_operation_worker.py": "8beafbc2634e91f2bbec0caead14621deca93fd1",
 }
 
 
@@ -504,6 +508,8 @@ def _dev_once_inputs(event_path, candidate_sha, action, operation_id, now):
                           and manifest.get("action") == action
                           and manifest.get("operation_id") == operation_id,
                           "dispatch must select its designated NSE stage")
+        _dev_once_require(manifest.get("reuse_bootstrap_credentials", False) is (action == "bootstrap"),
+                          "only the designated bootstrap must reuse the B3 credentials")
         expires = _dev_once_date(manifest.get("expires_at"))
         _dev_once_require(now < expires <= _dev_once_date(_DEV_ONCE_EXPIRES),
                           "operation seal must expire within the retained evidence window")
