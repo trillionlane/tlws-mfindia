@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import subprocess
 
+from insights_admin_invoker_history import previous as insights_admin_previous
+
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCER_DEPENDENCY_BASE = '4b2244fbe45d90bc315b4ba48f2967d6869db002'
 # Only the approved dev-validator dependency delta; no historical hash changes.
@@ -21,6 +23,7 @@ def source_native_previous(path, data):
     # Intentional current API/schema/contract change. Validate complete bytes
     # before restoring the reviewed predecessor for old release assertions.
     name = Path(path).resolve().relative_to(ROOT).as_posix() if Path(path).resolve().is_relative_to(ROOT) else None
+    data = insights_admin_previous(name, data)
     # One explicit whole-file operational router change, not a CI scope exception.
     if name == 'scripts/rollout_verified_review_dev.py':
         raw = (ROOT / 'docs/NSE_OPERATIONS_CURRENT_SOURCE_CHANGES_20261202.json').read_bytes()

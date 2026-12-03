@@ -130,7 +130,8 @@ the contract.
 image publication or migration, `preflight` rejects unknown, public or
 conditional invoker grants, non-internal ingress and a disabled IAM check.
 Missing approved grants may be restored by `reconcile`; `required` demands
-all three unconditional callers after deployment. Lookup failures fail closed,
+all four unconditional callers after deployment, including Insights Admin.
+Lookup failures fail closed,
 and confirmed absence is allowed only during first-deployment preflight. No
 unknown grants are silently removed. There are no new GitHub gate variables.
 

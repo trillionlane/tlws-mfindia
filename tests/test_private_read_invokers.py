@@ -13,6 +13,7 @@ SCRIPT = ROOT / "scripts/private_read_invokers_dev.sh"
 MEMBERS = [
     "serviceAccount:tlws-mf-data-runtime-dev@trillionlane-dev.iam.gserviceaccount.com",
     "serviceAccount:trillion-insights-runtime-dev@trillionlane-dev.iam.gserviceaccount.com",
+    "serviceAccount:trillion-insights-admin-dev@trillionlane-dev.iam.gserviceaccount.com",
     "serviceAccount:tl-dwf-dev-runtime@trillionlane-dev.iam.gserviceaccount.com",
 ]
 
@@ -100,11 +101,11 @@ else:
 
 
 @pytest.mark.parametrize("mode", ["preflight", "required", "reconcile"])
-def test_exact_three_private_callers_are_accepted(tmp_path, mode):
+def test_exact_four_private_callers_are_accepted(tmp_path, mode):
     result, calls = _run(tmp_path, _scenario(), mode)
     assert result.returncode == 0, result.stderr
     grants = [c for c in calls if c[2] == "add-iam-policy-binding"]
-    assert len(grants) == (3 if mode == "reconcile" else 0)
+    assert len(grants) == (len(MEMBERS) if mode == "reconcile" else 0)
     if grants:
         assert {next(a for a in c if a.startswith("--member=")) for c in grants} == {
             "--member=" + m for m in MEMBERS
@@ -125,6 +126,7 @@ def test_missing_approved_grants_are_repairable_but_not_certified(tmp_path, miss
         "allAuthenticatedUsers",
         "user:operator@example.com",
         "serviceAccount:unknown@example.iam.gserviceaccount.com",
+        "serviceAccount:trillion-insights-admin-dev@other-project.iam.gserviceaccount.com",
     ],
 )
 @pytest.mark.parametrize("mode", ["preflight", "required", "reconcile"])
@@ -248,7 +250,7 @@ def test_real_workflow_reconciliation_restores_tdw_without_mutating_other_servic
     result, calls = _run(tmp_path, _scenario(MEMBERS[:2]), mode, script=step["run"])
     assert result.returncode == 0, result.stderr
     grants = [c for c in calls if c[2] == "add-iam-policy-binding"]
-    assert len(grants) == 3
+    assert len(grants) == len(MEMBERS)
     assert all(c[3] == "tlws-mf-data-dev" for c in grants)
     assert any("--member=" + MEMBERS[-1] in c for c in grants)
 

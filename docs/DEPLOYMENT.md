@@ -111,9 +111,10 @@ The repository keeps these operations separate:
 - The runtime identity may connect to only the MFDataIndia database and read only
   its runtime DSN secret. It may invoke the MFDataIndia service only to run the
   bounded private deployment smoke.
-- The Trillion Insights and TDW runtime identities may invoke the MFDataIndia
-  read service. They receive no database, migration, ingestion or secret access
-  from this project. Only Insights may invoke the separate association writer.
+- The Trillion Insights runtime, Insights Admin and TDW runtime identities may
+  invoke the MFDataIndia read service. They receive no database, migration,
+  ingestion or secret access from this project. The separate association writer
+  accepts the Trillion Insights runtime identity.
 - The association-writer runtime has a separate DSN and may only read family
   identity plus select/insert/update the normalized association state. It has
   no generated-family, NAV, ingest, migration or DELETE privilege.
@@ -162,9 +163,10 @@ Before the first DEV deployment, evidence must include:
 - a documented database backup and revision rollback path.
 
 The DEV read-service invokers are exactly the MFData smoke/runtime identity,
-Trillion Insights runtime, and TDW runtime (`tl-dwf-dev-runtime`). The shared
+Trillion Insights runtime, Insights Admin (`trillion-insights-admin-dev`), and
+TDW runtime (`tl-dwf-dev-runtime`). The shared
 `scripts/private_read_invokers_dev.sh` guard runs before publication/migration,
-reconciles only those three grants, and verifies the full set after deployment.
+reconciles only those four grants, and verifies the full set after deployment.
 Unexpected/public/conditional grants and unavailable lookups stop deployment;
 they are not silently revoked. The deploy preflight verifies the configured
 Insights and TDW service identities without changing either consumer.

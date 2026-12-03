@@ -14,6 +14,7 @@ readonly runtime=tlws-mf-data-runtime-dev@trillionlane-dev.iam.gserviceaccount.c
 readonly approved_invokers=(
   "serviceAccount:$runtime"
   "serviceAccount:trillion-insights-runtime-dev@trillionlane-dev.iam.gserviceaccount.com"
+  "serviceAccount:trillion-insights-admin-dev@trillionlane-dev.iam.gserviceaccount.com"
   "serviceAccount:tl-dwf-dev-runtime@trillionlane-dev.iam.gserviceaccount.com"
 )
 allowed="$(printf '%s\n' "${approved_invokers[@]}" | jq -Rsc 'split("\n")[:-1]')"
