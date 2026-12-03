@@ -390,9 +390,9 @@ _DEV_ONCE_ARCHIVE = "82677a182965e079d85d1a52ea4b73bcb77a0608952feb2c11b32873cae
 _DEV_ONCE_WORKFLOW = ".github/workflows/rollout-verified-review-dev.yml"
 _DEV_ONCE_WORKFLOW_ID = 383807757
 _DEV_ONCE_OPERATIONS = {
-    81: ("bootstrap", "op-nse261203b1"),
-    82: ("publish", "op-nse261203p1"),
-    83: ("private-activation", "op-nse261203a1"),
+    82: ("bootstrap", "op-nse261203b2"),
+    83: ("publish", "op-nse261203p1"),
+    84: ("private-activation", "op-nse261203a1"),
 }
 _DEV_ONCE_SOURCE = ("0ca455f1dc6f8d0e99413ae38a320669acbc316a4c9d8426098900a93d084dc4", 3617480)
 _DEV_ONCE_CANDIDATE = ("99a451bbc93a28c9f1fd9a68a707a293ccba32a77266661bc78a9af677164599", 20546380)
@@ -400,7 +400,7 @@ _DEV_ONCE_ROUTES = ("16cf61a98080f0f610011dc1d1fc9b93754f7aca965e35806540648e5a7
 _DEV_ONCE_ACTOR_ID = 302614530
 _DEV_ONCE_COMPLETED = "2026-12-03T03:47:19Z"
 _DEV_ONCE_EXPIRES = "2026-12-04T03:47:19Z"
-_DEV_ONCE_PARENT = "7206c1f7bf8df396a65cc4711a0caf23394ca4f1"
+_DEV_ONCE_PARENT = "471effdf53b3fd5ec2ff3d24a763d819c681beab"
 _DEV_ONCE_APPROVED_FILES = {
     "scripts/private_read_invokers_dev.sh": "5acdab061520d430cd9bfb1c1e221addec3bfb41",
     "tests/test_private_read_invokers.py": "338c776fc82eab7d9f66cc3d9d11a759101ce011",
@@ -409,7 +409,9 @@ _DEV_ONCE_APPROVED_FILES = {
     "docs/API_PERFORMANCE.md": "00cf5e22693815057a56b71eccb81c1080be4828",
     "docs/DEPLOYMENT.md": "764001e44f80a29f351a55df1c0bb1fcafd1d2d7",
     "scripts/nse_ops/private_activation.py": "7ecb988ecd7174f2707b451ba1b7df9129c49892",
+    "scripts/nse_ops/worker.py": "fdd5f7bb41e805eba8087dd9a2c846865a0af242",
     "tests/test_nse_operation_private_activation.py": "112071e4a94607fe837004c6d4f3ec12ed9fa5bc",
+    "tests/test_nse_operation_worker.py": "cacbb9152f3cf8748f0c5941522c7c19fb91930e",
 }
 
 
