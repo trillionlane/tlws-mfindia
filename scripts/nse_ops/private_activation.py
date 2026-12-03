@@ -22,6 +22,7 @@ from .controller import (
 PROBE = PARENT + "/jobs/tlws-mf-data-private-smoke-dev"
 READER = "tlws-mf-data-runtime-dev@trillionlane-dev.iam.gserviceaccount.com"
 REVISION = "TRAFFIC_TARGET_ALLOCATION_TYPE_REVISION"
+LATEST = "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
 CANDIDATE_TAG = "nse-v2-review"
 
 
@@ -104,6 +105,32 @@ def serving(service):
         "NSE_CORE_TRAFFIC_AMBIGUOUS",
     )
     return traffic[0][0]
+
+
+def capture_traffic(service):
+    """Pin a stable 100% LATEST allocation to its observed revision at staging."""
+    configured = deepcopy(service.get("traffic"))
+    statuses = deepcopy(service.get("trafficStatuses"))
+    if isinstance(configured, list):
+        latest = [row for row in configured if isinstance(row, dict) and row.get("type") == LATEST]
+        if latest:
+            observed = [
+                row for row in statuses if isinstance(row, dict) and row.get("type") == LATEST
+            ] if isinstance(statuses, list) else []
+            require(
+                latest == [{"type": LATEST, "percent": 100}]
+                and len(observed) == 1
+                and observed[0].get("percent") == 100
+                and not observed[0].get("tag")
+                and isinstance(service.get("latestReadyRevision"), str)
+                and isinstance(observed[0].get("revision"), str),
+                "NSE_CORE_FLOATING_OR_UNKNOWN_TRAFFIC",
+            )
+            latest[0].update(type=REVISION, revision=service["latestReadyRevision"])
+            observed[0]["type"] = REVISION
+    captured = {**service, "traffic": configured, "trafficStatuses": statuses}
+    verify_traffic(captured, configured)
+    return configured, serving(captured)
 
 
 def validate_service(service):
@@ -281,9 +308,7 @@ def activate(manifest, cloud, directory, *, known=None):
     original = cloud.request("run.googleapis.com", "GET", "/v2/" + SERVICE)
     require(digest(original) == manifest.service_sha256, "NSE_CORE_PRESTATE_DRIFT")
     template = deepcopy(validate_service(original))
-    captured_traffic = deepcopy(original.get("traffic"))
-    verify_traffic(original, captured_traffic)
-    previous = serving(original)
+    captured_traffic, previous = capture_traffic(original)
     candidate = "tlws-mf-data-dev-" + manifest.operation_id
     require(
         not any(

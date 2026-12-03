@@ -315,6 +315,38 @@ def test_floating_latest_is_rejected_before_any_intent(tmp_path, external_bounda
     assert cloud.intents == [] and cloud.patches == []
 
 
+def test_staging_pins_observed_latest_without_moving_traffic(tmp_path, external_boundaries):
+    service = tagged_original()
+    service["traffic"][0].pop("tag")
+    service["trafficStatuses"][0].pop("tag")
+    captured = deepcopy(service["traffic"])
+    service["latestReadyRevision"] = captured[0]["revision"]
+    service["traffic"][0] = {"type": a.LATEST, "percent": 100}
+    service["trafficStatuses"][0]["type"] = a.LATEST
+    cloud = ServiceCloud(service)
+
+    def probe(_cloud, _manifest, phase):
+        if phase == "pre":
+            assert a.serving(cloud.service) == captured[0]["revision"]
+        return {"state": "PASSED"}
+
+    with mock.patch.object(a, "probe", probe):
+        assert a.activate(manifest(service), cloud, tmp_path)["state"] == "PRIVATE_ACTIVATION_VERIFIED"
+    assert cloud.patches[0]["traffic"][:-1] == captured
+    assert cloud.patches[0]["traffic"][-1]["percent"] == 0
+
+
+def test_latest_disagrees_with_observed_revision(tmp_path, external_boundaries):
+    service = original()
+    service["latestReadyRevision"] = "different-ready"
+    service["traffic"][0] = {"type": a.LATEST, "percent": 100}
+    service["trafficStatuses"][0]["type"] = a.LATEST
+    cloud = ServiceCloud(service)
+    with pytest.raises(ValueError, match="NSE_CORE_TRAFFIC_READBACK_DIFFERS"):
+        a.activate(manifest(service), cloud, tmp_path)
+    assert cloud.patches == [] and cloud.intents == []
+
+
 @pytest.mark.parametrize("collision", ["candidate-tag", "candidate-revision"])
 def test_candidate_collision_is_rejected_without_retargeting_existing_tags(
     tmp_path, external_boundaries, collision
