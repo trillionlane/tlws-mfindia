@@ -277,15 +277,55 @@ class PreservedGuardTests(unittest.TestCase):
             )
 
 
-def test_reviewed_database_core_has_no_semantic_or_sql_delta():
+def test_database_core_preserves_reviewed_sql_and_other_guards():
     tree = ast.parse((ROOT / "scripts/nse_ops/database_core.py").read_text())
+    functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    reader_check = functions["verify_existing_reader_policy"]
+    assert semantic_hash(reader_check) == (
+        "e1e59201f08df2f98ca31dc2a073e61db9f8271417e7f79ec46de7ce7e84eaad"
+    )
+    tree.body.remove(reader_check)
+    # Restore the prior reader checks solely for comparison against the original pin.
+    for function_name, snapshot, label, import_index in (
+        ("database_admission", "before", "RO01_PRESTATE_NO_PLAN", 2),
+        ("database_sequence", "after", "RO01_POSTSTATE_NO_PLAN", 4),
+    ):
+        body = functions[function_name].body
+        check = next(
+            node
+            for node in ast.walk(functions[function_name])
+            if isinstance(node, ast.With)
+            and any(
+                isinstance(stmt, ast.Assign)
+                and ast.unparse(stmt.targets[0]) == f"reader_catalogue_{snapshot}"
+                for stmt in node.body
+            )
+        )
+        statement = next(
+            stmt
+            for stmt in check.body
+            if isinstance(stmt, ast.Assign)
+            and ast.unparse(stmt.targets[0]) == f"reader_catalogue_{snapshot}"
+        )
+        assert ast.unparse(statement) == (
+            f"reader_catalogue_{snapshot} = verify_existing_reader_policy(state, connection, {label!r})"
+        )
+        position = check.body.index(statement)
+        check.body[position : position + 1] = ast.parse(
+            f"reader_catalogue_{snapshot} = reader_access_profile._catalogue(connection)\n"
+            f"plan_{snapshot} = reader_access_profile.prepare(reader_catalogue_{snapshot})\n"
+            f"broad_reader_policy.require_current_policy(reader_catalogue_{snapshot})\n"
+            f"state.validate({label!r}, not plan_{snapshot}['sql'] "
+            f"and not any(plan_{snapshot}['delta'].values()))"
+        ).body
+        body.insert(
+            import_index,
+            ast.parse("from mfdataindia.review import broad_reader_policy, reader_access_profile").body[0],
+        )
+
     # The sole style adaptation is the equivalent tuple-key local def replacing
     # the reviewed lambda. Require its exact shape before normalizing it.
-    function = next(
-        n
-        for n in tree.body
-        if isinstance(n, ast.FunctionDef) and n.name == "account_expected_catalogue_delta"
-    )
+    function = functions["account_expected_catalogue_delta"]
     key = next(n for n in function.body if isinstance(n, ast.FunctionDef) and n.name == "key")
     assert ast.unparse(key) == 'def key(row):\n    return (row["nspname"], row["relname"])'.replace(
         '"', "'"

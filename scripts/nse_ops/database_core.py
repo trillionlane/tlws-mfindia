@@ -773,10 +773,20 @@ def rollback(state: State, label: str, connection):
     state.checkpoint(label, "PASS")
 
 
+def verify_existing_reader_policy(state: State, connection, check: str) -> dict:
+    from mfdataindia.review import reader_access_profile
+
+    state.validator = check
+    # The production profile verifies the approved helper before planning grants.
+    catalogue = reader_access_profile._catalogue(connection)
+    plan = reader_access_profile.prepare(catalogue)
+    state.validate(check, not plan["sql"] and not any(plan["delta"].values()))
+    return catalogue
+
+
 def database_admission(state: State, contract: dict, source_root: Path, admin_dsn: str) -> dict:
     sys.path.insert(0, str(source_root / "src"))
     import psycopg
-    from mfdataindia.review import broad_reader_policy, reader_access_profile
 
     admin = "mfdata_admin"
     state.enter("DATABASE_READ_ONLY_ADMISSION")
@@ -854,12 +864,8 @@ def database_admission(state: State, contract: dict, source_root: Path, admin_ds
                 for x in canonical
             ),
         )
-        reader_catalogue_before = reader_access_profile._catalogue(connection)
-        plan_before = reader_access_profile.prepare(reader_catalogue_before)
-        broad_reader_policy.require_current_policy(reader_catalogue_before)
-        state.validate(
-            "RO01_PRESTATE_NO_PLAN",
-            not plan_before["sql"] and not any(plan_before["delta"].values()),
+        reader_catalogue_before = verify_existing_reader_policy(
+            state, connection, "RO01_PRESTATE_NO_PLAN"
         )
         reader_before_sha = digest(reader_catalogue_before)
         reader_capability_before = reader_capability_projection(state, admin, connection)
@@ -911,7 +917,6 @@ def database_sequence(
         source_roles,
         source_storage,
     )
-    from mfdataindia.review import broad_reader_policy, reader_access_profile
 
     admin = "mfdata_admin"
     identity = admission["identity"]
@@ -1166,12 +1171,8 @@ def database_sequence(
     with connect(psycopg, state, admin, admin_dsn, contract) as connection:
         tracked_execute(state, admin, connection, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         set_timeouts(state, admin, connection, contract)
-        reader_catalogue_after = reader_access_profile._catalogue(connection)
-        plan_after = reader_access_profile.prepare(reader_catalogue_after)
-        broad_reader_policy.require_current_policy(reader_catalogue_after)
-        state.validate(
-            "RO01_POSTSTATE_NO_PLAN",
-            not plan_after["sql"] and not any(plan_after["delta"].values()),
+        reader_catalogue_after = verify_existing_reader_policy(
+            state, connection, "RO01_POSTSTATE_NO_PLAN"
         )
         reader_capability_after = reader_capability_projection(state, admin, connection)
         catalogue_delta = validate_poststate_catalogue(

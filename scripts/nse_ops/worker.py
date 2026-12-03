@@ -409,7 +409,7 @@ def run(operation):
     except BaseException as error:
         # Never replace known commits or publication ambiguity with a no-write assertion.
         report = getattr(error, "report", None)
-        return {
+        outcome = {
             "format": "mfdata-nse-runtime-result-v1",
             "operation_id": operation["operation_id"],
             "manifest_sha256": operation["manifest_sha256"],
@@ -424,6 +424,19 @@ def run(operation):
             "transaction_effect": state.transaction_effect,
             "error_type": type(error).__name__,
         }
+        if state.validator in {"RO01_PRESTATE_NO_PLAN", "RO01_POSTSTATE_NO_PLAN"}:
+            reason = error.args[0] if error.args else None
+            safe_reasons = {
+                "INCOMPLETE_READER_ACCESS_PROFILE",
+                "UNREVIEWED_READER_FUNCTION",
+                "UNSAFE_READER_PROFILE",
+            }
+            if type(reason) is str and reason == state.validator:
+                reason = "READER_PROFILE_READ_GRANTS_MISSING"
+            elif type(reason) is not str or reason not in safe_reasons:
+                reason = "READER_POLICY_CHECK_FAILED"
+            outcome.update(reader_policy_check=state.validator, reader_policy_reason=reason)
+        return outcome
 
 
 def main():
