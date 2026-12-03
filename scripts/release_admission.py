@@ -8,6 +8,7 @@ publish, deploy or grant step.  This module never performs a release mutation.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timedelta, timezone
 import hashlib
 import io
 import json
@@ -382,6 +383,248 @@ def validate_packet(packet, *, run_id, run_attempt, candidate_sha):
     return packet
 
 
+_DEV_ONCE_TESTED = "75026bf38d14bf5bd0c370e699eb00b6c6b29dea"
+_DEV_ONCE_TREE = "99b8f34de304a41b508babe5ae32fa927b593f3d"
+_DEV_ONCE_PACKET = "d1962669023721e9e7f9a00f6abe74407a06a7fe9d3ebf20f036b1d96bb02716"
+_DEV_ONCE_ARCHIVE = "82677a182965e079d85d1a52ea4b73bcb77a0608952feb2c11b32873cae16fb9"
+_DEV_ONCE_WORKFLOW = ".github/workflows/deploy-dev.yml"
+_DEV_ONCE_WORKFLOW_ID = 378397536
+_DEV_ONCE_DEPLOY_NUMBER = 314
+_DEV_ONCE_ACTOR_ID = 302614530
+_DEV_ONCE_COMPLETED = "2026-12-03T03:47:19Z"
+_DEV_ONCE_EXPIRES = "2026-12-04T03:47:19Z"
+
+
+def _dev_once_require(condition, reason):
+    if not condition:
+        raise AdmissionError("one-off DEV admission: " + reason)
+
+
+def _dev_once_date(value):
+    _dev_once_require(isinstance(value, str) and re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", value),
+        "missing or malformed GitHub timestamp")
+    try:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError as exc:
+        raise AdmissionError("one-off DEV admission: invalid GitHub timestamp") from exc
+
+
+def _dev_once_now():
+    # Trusted wall clock; tests replace this function, never an input/env setting.
+    return datetime.now(timezone.utc)
+
+
+def _dev_once_window():
+    now = _dev_once_now()
+    completed, expires = map(_dev_once_date, (_DEV_ONCE_COMPLETED, _DEV_ONCE_EXPIRES))
+    _dev_once_require(isinstance(now, datetime) and now.tzinfo is not None
+                      and now.utcoffset() == timedelta(0)
+                      and completed <= now < expires
+                      and expires - completed == timedelta(hours=24), "expired or invalid clock")
+    return now
+
+
+def _dev_once_tree(api, repo, tree_sha):
+    tree = api.json(f"repos/{repo}/git/trees/{exact_sha(tree_sha)}?recursive=1")
+    _dev_once_require(tree.get("sha") == tree_sha and tree.get("truncated") is False
+                      and isinstance(tree.get("tree"), list), "incomplete server tree")
+    entries = {}
+    for row in tree["tree"]:
+        path, kind, mode, sha = (row.get(key) for key in ("path", "type", "mode", "sha"))
+        _dev_once_require(isinstance(path, str) and path not in entries
+                          and kind in {"blob", "tree", "commit"}
+                          and isinstance(mode, str) and isinstance(sha, str)
+                          and SHA_RE.fullmatch(sha), "invalid server tree entry")
+        # Directory hashes change when their child changes; retain their path/mode.
+        entries[path] = (kind, mode, None if kind == "tree" else sha)
+    return entries
+
+
+def _dev_once_inputs(env):
+    def invalid_constant(_):
+        raise AdmissionError("non-JSON dispatch constant")
+
+    def unique(pairs):
+        value = {}
+        for key, item in pairs:
+            _dev_once_require(key not in value, "duplicate dispatch member")
+            value[key] = item
+        return value
+
+    try:
+        with Path(env.get("GITHUB_EVENT_PATH", "")).open("rb") as stream:
+            raw = stream.read(1024 * 1024 + 1)
+        _dev_once_require(len(raw) <= 1024 * 1024, "dispatch event exceeds limit")
+        event = json.loads(raw, object_pairs_hook=unique, parse_constant=invalid_constant)
+        _dev_once_require(event["inputs"] == {
+            "confirm_project": "trillionlane-dev",
+            "expected_git_sha": _DEV_ONCE_TESTED,
+            "verify_run_id": "47023215027",
+            "verify_run_attempt": "1",
+        }, "exact PR 175 DEV deployment inputs required")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise AdmissionError("one-off DEV admission: invalid deploy event") from exc
+
+
+def _dev_once_evidence(api, repo, run, attempt, jobs, artifact, packet):
+    """Admit PR 175 from one numbered run of the existing manual DEV deployment.
+
+    GitHub never reassigns the workflow run number on a second dispatch.
+    The attempt check also rules out reruns of the designated dispatch.
+    """
+    now = _dev_once_window()
+    _dev_once_require(run.get("workflow_id") == 378393840, "designated Verify workflow differs")
+    env = dict(os.environ)
+    controller_sha = exact_sha(env.get("GITHUB_WORKFLOW_SHA"), "trusted workflow SHA")
+    _dev_once_require(controller_sha != _DEV_ONCE_TESTED, "one-file admission commit required")
+    expected = {
+        "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_REPOSITORY": REPOSITORY, "GITHUB_REPOSITORY_ID": str(REPOSITORY_ID),
+        "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": controller_sha, "GITHUB_JOB": "admission",
+        "GITHUB_WORKFLOW": "Deploy MFDataIndia DEV",
+        "GITHUB_WORKFLOW_REF": f"{REPOSITORY}/{_DEV_ONCE_WORKFLOW}@refs/heads/main",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_RUN_NUMBER": str(_DEV_ONCE_DEPLOY_NUMBER),
+        "GITHUB_ACTOR_ID": str(_DEV_ONCE_ACTOR_ID),
+    }
+    _dev_once_require(all(env.get(key) == value for key, value in expected.items()),
+                      "manual DEV workflow context required")
+    _dev_once_inputs(env)
+    caller_id = env.get("GITHUB_RUN_ID", "")
+    _dev_once_require(re.fullmatch(r"[1-9][0-9]*", caller_id) is not None
+                      and caller_id != "47023215027", "invalid caller run")
+    caller_path = f"repos/{repo}/actions/runs/{caller_id}"
+    caller = api.json(caller_path)
+    caller_attempt = api.json(caller_path + "/attempts/1")
+    expected_caller = {
+        "id": int(caller_id), "run_attempt": 1, "event": "workflow_dispatch",
+        "path": _DEV_ONCE_WORKFLOW, "name": expected["GITHUB_WORKFLOW"],
+        "workflow_id": _DEV_ONCE_WORKFLOW_ID, "run_number": _DEV_ONCE_DEPLOY_NUMBER,
+        "head_branch": "main", "head_sha": controller_sha,
+        "status": "in_progress", "conclusion": None,
+        "url": "https://api.github.com/" + caller_path,
+    }
+    _dev_once_require(all(caller.get(key) == value == caller_attempt.get(key)
+                          for key, value in expected_caller.items())
+                      and type(caller.get("workflow_id")) is int
+                      and caller["workflow_id"] == caller_attempt.get("workflow_id")
+                      and caller_attempt.get("jobs_url") == expected_caller["url"] + "/attempts/1/jobs",
+                      "caller provenance differs")
+    for doc in (caller, caller_attempt):
+        for key in ("actor", "triggering_actor"):
+            _dev_once_require((doc.get(key) or {}).get("id") == _DEV_ONCE_ACTOR_ID,
+                              "dispatching account differs")
+        for key in ("repository", "head_repository"):
+            _dev_once_require((doc.get(key) or {}).get("full_name") == REPOSITORY
+                              and (doc.get(key) or {}).get("id") == REPOSITORY_ID,
+                              "caller repository differs")
+    caller_jobs = api.json(caller_path + "/attempts/1/jobs?per_page=100")
+    rows = caller_jobs.get("jobs")
+    _dev_once_require(isinstance(rows, list) and caller_jobs.get("total_count") == len(rows)
+                      and len(rows) <= 2
+                      and len({job.get("name") for job in rows}) == len(rows)
+                      and all(job.get("name") in {"admission", "deploy"} for job in rows),
+                      "incomplete caller job inventory")
+    active = [job for job in rows if job.get("name") == "admission"]
+    _dev_once_require(len(active) == 1, "active admission job required")
+    job = active[0]
+    _dev_once_require(job.get("run_id") == int(caller_id) and job.get("head_sha") == controller_sha
+                      and type(job.get("id")) is int and job["id"] > 0
+                      and job.get("run_url") == expected_caller["url"]
+                      and job.get("url") == f"https://api.github.com/repos/{repo}/actions/jobs/{job['id']}"
+                      and ("run_attempt" not in job or job["run_attempt"] == 1)
+                      and job.get("head_branch") == "main"
+                      and job.get("workflow_name") == expected["GITHUB_WORKFLOW"]
+                      and job.get("status") == "in_progress" and job.get("conclusion") is None,
+                      "active admission job differs")
+    _dev_once_require(_dev_once_date(caller.get("run_started_at"))
+                      <= _dev_once_date(job.get("started_at")) <= now
+                      and job.get("completed_at") is None, "caller job chronology differs")
+    steps = job.get("steps") or []
+    for name, status, conclusion in (
+        ("Verify trusted admission source before running repository code", "completed", "success"),
+        ("Require exact automatic MAIN release admission", "in_progress", None),
+    ):
+        matches = [step for step in steps if step.get("name") == name]
+        _dev_once_require(len(matches) == 1 and matches[0].get("status") == status
+                          and matches[0].get("conclusion") == conclusion, "caller step differs")
+
+    # Server-bound times cannot renew the fixed full-test completion/expiry.
+    for doc in (run, attempt, caller, caller_attempt):
+        times = [_dev_once_date(doc.get(key)) for key in ("created_at", "run_started_at", "updated_at")]
+        _dev_once_require(times[0] <= times[1] <= times[2] <= now, "contradictory run chronology")
+    for key in ("created_at", "run_started_at", "updated_at"):
+        _dev_once_require(run.get(key) == attempt.get(key)
+                          and caller.get(key) == caller_attempt.get(key), "mixed attempt times")
+    expected_jobs = {143969777183: CORE_JOBS["plan"], 143969835456: CORE_JOBS["tests"],
+                     143969835510: CORE_JOBS["verify"], 143993255418: AGGREGATE_JOB}
+    _dev_once_require({job["id"]: job["name"] for job in jobs} == expected_jobs,
+                      "designated job identities differ")
+    for job in jobs:
+        start, end = map(_dev_once_date, (job.get("started_at"), job.get("completed_at")))
+        _dev_once_require(_dev_once_date(run["run_started_at"]) <= start <= end
+                          <= _dev_once_date(run["updated_at"]), "contradictory job chronology")
+    complete = max(_dev_once_date(job["completed_at"]) for job in jobs
+                   if job["name"] in (CORE_JOBS["tests"], CORE_JOBS["verify"]))
+    _dev_once_require(complete == _dev_once_date(_DEV_ONCE_COMPLETED)
+                      and complete <= _dev_once_date(caller["created_at"]), "full completion differs")
+    by_name = {job["name"]: job for job in jobs}
+    aggregate_steps = by_name[AGGREGATE_JOB].get("steps") or []
+    _dev_once_require({step.get("name") for step in aggregate_steps} == {
+        "Set up job", "Run actions/checkout@v4", "Run actions/setup-python@v5",
+        "Build exact release-admission decision", "Retain the current-attempt admission result",
+        "Post Run actions/setup-python@v5", "Post Run actions/checkout@v4", "Complete job",
+    } and len(aggregate_steps) == 8
+        and all(step.get("status") == "completed" and step.get("conclusion") == "success"
+                for step in aggregate_steps), "designated admission job steps differ")
+    _dev_once_require(_dev_once_date(by_name[CORE_JOBS["plan"]]["completed_at"])
+                      <= min(_dev_once_date(by_name[CORE_JOBS[key]]["started_at"])
+                             for key in ("tests", "verify"))
+                      and complete <= _dev_once_date(by_name[AGGREGATE_JOB]["started_at"]),
+                      "contradictory full-attempt ordering")
+    artifact_run = artifact.get("workflow_run") or {}
+    _dev_once_require(artifact.get("created_at") == "2026-12-03T03:47:30Z"
+                      and _dev_once_date(by_name[AGGREGATE_JOB]["started_at"])
+                      <= _dev_once_date(artifact["created_at"])
+                      <= _dev_once_date(by_name[AGGREGATE_JOB]["completed_at"]) <= now
+                      < _dev_once_date(artifact.get("expires_at"))
+                      and artifact_run.get("repository_id") == REPOSITORY_ID
+                      and artifact_run.get("head_repository_id") == REPOSITORY_ID
+                      and artifact_run.get("head_branch") == "main"
+                      and packet["packet_sha256"] == _DEV_ONCE_PACKET, "artifact binding differs")
+
+    tested = api.json(f"repos/{repo}/git/commits/{_DEV_ONCE_TESTED}")
+    controller = api.json(f"repos/{repo}/git/commits/{controller_sha}")
+    _dev_once_require(tested.get("sha") == _DEV_ONCE_TESTED
+                      and (tested.get("tree") or {}).get("sha") == _DEV_ONCE_TREE
+                      and controller.get("sha") == controller_sha
+                      and isinstance(controller.get("parents"), list)
+                      and len(controller["parents"]) == 1
+                      and controller["parents"][0].get("sha") == _DEV_ONCE_TESTED,
+                      "tested commit must be the sole parent of the admission commit")
+    before = _dev_once_tree(api, repo, _DEV_ONCE_TREE)
+    after = _dev_once_tree(api, repo, (controller.get("tree") or {}).get("sha"))
+    path = "scripts/release_admission.py"
+    old, new = before.pop(path, None), after.pop(path, None)
+    raw = Path(__file__).read_bytes()
+    local_blob = hashlib.sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest()
+    _dev_once_require(before == after and old is not None
+                      and old == ("blob", "100644", "ab8d37ee46665e48efe8d70e9fe9de5fcc45abce")
+                      and new == ("blob", "100644", local_blob) and new != old,
+                      "server tree delta must be only this admission file")
+    checked = _dev_once_window()  # Expiry during retrieval also stops admission.
+    _dev_once_require(checked >= now, "clock moved backwards")
+    return {"verification_scope": "DEV_ONEOFF_CANCELLED_RUN_47023215027",
+            "tested_sha": _DEV_ONCE_TESTED, "tested_tree": _DEV_ONCE_TREE,
+            "admitted_sha": _DEV_ONCE_TESTED, "tested_run_conclusion": "cancelled",
+            "admission_workflow_sha": controller_sha,
+            "packet_verification_scope": packet["verification_scope"],
+            "exception_expires_at": _DEV_ONCE_EXPIRES,
+            "caller_run_id": int(caller_id), "caller_run_attempt": 1,
+            "caller_run_number": _DEV_ONCE_DEPLOY_NUMBER}, checked
+
+
 def consume(api, *, repository, run_id, run_attempt, candidate_sha):
     if repository != REPOSITORY:
         raise AdmissionError("consumer repository mismatch")
@@ -402,10 +645,12 @@ def consume(api, *, repository, run_id, run_attempt, candidate_sha):
             or repository_doc.get("id") != REPOSITORY_ID \
             or head_repository.get("id") != REPOSITORY_ID:
         raise AdmissionError("GitHub run repository mismatch")
+    dev_once = (run_id == 47023215027 and run_attempt == 1 and candidate_sha == _DEV_ONCE_TESTED
+                and run.get("status") == "completed" and run.get("conclusion") == "cancelled")
     if run.get("event") != "push" or run.get("head_branch") != "main" \
             or run.get("head_sha") != candidate_sha:
         raise AdmissionError("GitHub run is not the exact automatic main candidate")
-    if run.get("status") != "completed" or run.get("conclusion") != "success":
+    if run.get("status") != "completed" or (run.get("conclusion") != "success" and not dev_once):
         raise AdmissionError("GitHub run is incomplete or unsuccessful")
 
     # Attempt isolation comes from GitHub's attempt-specific endpoints, not an
@@ -458,12 +703,32 @@ def consume(api, *, repository, run_id, run_attempt, candidate_sha):
     artifact_run = matches[0].get("workflow_run") or {}
     if artifact_run.get("id") != run_id or artifact_run.get("head_sha") != candidate_sha:
         raise AdmissionError("mixed-run release-admission artifact")
-    packet = _packet_from_archive(api.bytes(matches[0]["archive_download_url"]))
+    if dev_once:
+        _dev_once_require(artifact_doc.get("total_count") == len(artifacts) == 1
+                          and matches[0].get("id") == 15682588201
+                          and matches[0].get("digest") == "sha256:" + _DEV_ONCE_ARCHIVE
+                          and matches[0].get("archive_download_url") ==
+                          f"https://api.github.com/repos/{encoded_repo}/actions/artifacts/15682588201/zip",
+                          "designated archive differs")
+    archive = api.bytes(matches[0]["archive_download_url"])
+    if dev_once:
+        _dev_once_require(hashlib.sha256(archive).hexdigest() == _DEV_ONCE_ARCHIVE,
+                          "designated archive bytes differ")
+    packet = _packet_from_archive(archive)
     validate_packet(packet, run_id=run_id, run_attempt=run_attempt, candidate_sha=candidate_sha)
+    exception, checked = (_dev_once_evidence(api, encoded_repo, run, attempt,
+                                            jobs, matches[0], packet) if dev_once else ({}, None))
 
+    if dev_once:
+        latest_run = api.json(run_path)
+        _dev_once_require(all(latest_run.get(key) == run.get(key) for key in (*bound_fields, "updated_at")),
+                          "Verify run changed during admission")
     ref_doc = api.json(f"repos/{encoded_repo}/git/ref/heads/main")
-    if (ref_doc.get("object") or {}).get("sha") != candidate_sha:
+    current_main = exception.get("admission_workflow_sha", candidate_sha)
+    if (ref_doc.get("object") or {}).get("sha") != current_main:
         raise AdmissionError("candidate is stale relative to current main")
+    if dev_once:
+        _dev_once_require(_dev_once_window() >= checked, "clock moved backwards")
     return {
         "release_admitted": True,
         "candidate_sha": candidate_sha,
@@ -474,6 +739,7 @@ def consume(api, *, repository, run_id, run_attempt, candidate_sha):
         "consumer_acceptance": "PENDING_RO04",
         "deployment_performed": False,
         "packet_sha256": packet["packet_sha256"],
+        **exception,
     }
 
 
@@ -492,6 +758,13 @@ def consume_command(args):
     with Path(args.summary).open("a") as stream:
         stream.write("# Consumed release admission\n\n")
         stream.write(f"- Candidate: `{result['candidate_sha']}`\n")
+        if "tested_sha" in result:
+            stream.write(f"- Scope: `{result['verification_scope']}`\n")
+            stream.write(f"- Tested SHA: `{result['tested_sha']}`\n")
+            stream.write("- Tested run conclusion: `cancelled` (unchanged)\n")
+            stream.write(f"- Admission workflow SHA: `{result['admission_workflow_sha']}`\n")
+            stream.write(f"- One permitted DEV deployment run: `{result['caller_run_number']}`\n")
+            stream.write(f"- Exception expires: `{result['exception_expires_at']}`\n")
         stream.write(f"- Verify run/attempt: `{result['run_id']}/{result['run_attempt']}`\n")
         stream.write("- Release mutation performed by this check: `false`\n")
         stream.write("- Permission enabled: `false`\n")
