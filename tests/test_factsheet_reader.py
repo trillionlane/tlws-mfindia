@@ -537,3 +537,136 @@ def test_unsupported_numeric_source_is_an_explicit_gap_with_raw_observations(mon
     assert all(f["reason"] == "SOURCE_FIELD_VALIDATION_FAILED" for f in result["fields"])
     assert any("99.99%" in e["quote"] for f in result["fields"] for e in f["observations"])
     assert result["facts_accepted"] is False
+
+
+@pytest.mark.parametrize(
+    "profile,expected_identity,actual_identity,missing_field,exit_code,identity_mismatches",
+    [
+        (
+            "sbi",
+            {"status": "exact_keys_match", "reason": None},
+            {"status": "exact_keys_match", "reason": None},
+            "closing_aum",
+            1,
+            0,
+        ),
+        (
+            "sbi",
+            {"status": "exact_keys_match", "reason": None},
+            {"status": "held", "reason": "EXACT_ISSUER_CODE_ISIN_BRIDGE_MISSING"},
+            None,
+            1,
+            1,
+        ),
+        *[
+            (
+                profile,
+                {"status": "held", "reason": "EXACT_ISSUER_CODE_ISIN_BRIDGE_MISSING"},
+                {"status": "held", "reason": "EXACT_ISSUER_CODE_ISIN_BRIDGE_MISSING"},
+                None,
+                0,
+                0,
+            )
+            for profile in ("absl", "abakkus")
+        ],
+        (
+            "absl",
+            {"status": "held", "reason": "EXACT_ISSUER_CODE_ISIN_BRIDGE_MISSING"},
+            {"status": "held", "reason": "PLAN_OPTION_CONFLICT"},
+            None,
+            1,
+            1,
+        ),
+        (
+            "sbi",
+            {"status": "exact_keys_match", "reason": None},
+            {"status": "exact_keys_match", "reason": None},
+            None,
+            0,
+            0,
+        ),
+    ],
+    ids=[
+        "unexpected-field-gap",
+        "exact-SBI-downgraded",
+        "intentional-ABSL-hold",
+        "intentional-Abakkus-hold",
+        "hold-reason-changed",
+        "expected-exact-SBI",
+    ],
+)
+def test_benchmark_cli_enforces_field_and_identity_expectations(
+    tmp_path,
+    monkeypatch,
+    capsys,
+    profile,
+    expected_identity,
+    actual_identity,
+    missing_field,
+    exit_code,
+    identity_mismatches,
+):
+    """Score the actual CLI main boundary; extraction has separate real-PDF trials."""
+    path = Path(__file__).parents[1] / "scripts/benchmark_amc_reader.py"
+    spec = importlib.util.spec_from_file_location("reader_benchmark_cli", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    expected = json.loads(
+        json.dumps({field: EXPECTED[profile].get(field) for field in reader.FIELDS})
+    )
+    fields = [
+        {
+            "field": field,
+            "status": "candidate" if value is not None else "gap",
+            "claims": [{"value": value}] if value is not None else [],
+            "reason": None,
+        }
+        for field, value in expected.items()
+    ]
+    if missing_field:
+        field = next(f for f in fields if f["field"] == missing_field)
+        field.update(status="gap", claims=[], reason="SOURCE_FIELD_VALIDATION_FAILED")
+    candidate = {
+        "fields": fields,
+        "identity": actual_identity,
+        "candidate_hash": "fixed-fixture-hash",
+    }
+    calls = []
+
+    def fake_read(content, req, **kwargs):
+        calls.append(req.profile)
+        return candidate
+
+    monkeypatch.setattr(module, "read", fake_read)
+    pdf = tmp_path / "not-decoded-in-score-test.pdf"
+    pdf.write_bytes(b"synthetic score-contract transport")
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "format": "amc-reader-benchmark-v1",
+                "cases": [
+                    {
+                        "id": profile,
+                        "edition_role": "synthetic CLI scoring regression",
+                        "pdf": str(pdf),
+                        "request": request(profile).model_dump(mode="json"),
+                        "expected": expected,
+                        "expected_identity": expected_identity,
+                    }
+                ],
+            }
+        )
+    )
+    output = tmp_path / "result.json"
+    assert (
+        module.main(["--manifest", str(manifest), "--output", str(output), "--repetitions", "2"])
+        == exit_code
+    )
+    report = json.loads(output.read_text())
+    assert calls == [profile, profile]
+    assert report["coverage_gaps"] == int(missing_field is not None)
+    assert report["identity_mismatches"] == identity_mismatches
+    assert report["cases"][0]["identity_comparison"]["expected"] == expected_identity
+    assert report["cases"][0]["identity_comparison"]["actual"] == actual_identity
+    assert json.loads(capsys.readouterr().out)["identity_mismatches"] == identity_mismatches

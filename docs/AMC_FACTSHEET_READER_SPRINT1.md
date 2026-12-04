@@ -67,7 +67,11 @@ The provider-free benchmark pins manually transcribed references separately from
 extractor outputs. Edition-separated historical checks are not a claim that the
 legacy parsers never saw those editions. Report false values, missing fields,
 expected gaps, identity holds and decoder/analysis/total timings separately.
-Repeat hashes exclude timings and include reader/decoder/parser code identities.
+Each case must pin `expected_identity` with both status and reason. Intentional
+ABSL/Abakkus holds remain successful only when their exact expected reason matches.
+The benchmark exits nonzero for unexpected field gaps, incorrect values, identity
+status/reason changes or nondeterministic repeats. Repeat hashes exclude timings
+and include reader/decoder/parser code identities.
 Retain originals and private paths outside Git. Committed page-text fixtures are
 labelled official excerpts; synthetic worker/identity controls are not native
 PostgreSQL or live ingestion evidence.
