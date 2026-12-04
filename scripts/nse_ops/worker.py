@@ -487,8 +487,8 @@ def rollback_diagnostic(connect, invoke, candidate):
     }
 
 
-def bounded_publication_connection(profile):
-    """Use the reviewed DEV watchdog for the source-and-match write transaction."""
+def bounded_publication_connection(profile, *, fix_coverage=False):
+    """Use the bounded DEV watchdog and the designated coverage-query correction."""
     import psycopg
     from mfdataindia.nse import store
 
@@ -497,6 +497,17 @@ def bounded_publication_connection(profile):
     watchdog = profile["database_timeouts_seconds"]["transaction_watchdog"]
     require(type(watchdog) is int and watchdog == 60, "NSE_PUBLICATION_WATCHDOG_DIFFERS")
     bounded = original.replace("transaction_timeout='15s'", f"transaction_timeout='{watchdog}s'")
+    coverage_query = " ".join("""SELECT count(*)::integer AS count FROM mf_nse.sch_rows s
+        LEFT JOIN mf_nse.route_match_assessments a
+          ON (a.snapshot_id,a.row_ordinal)=(s.snapshot_id,s.row_ordinal)
+          AND a.match_run_id=%s
+        WHERE s.snapshot_id=%s AND a.row_ordinal IS NULL""".split())
+    coverage_set_difference = """SELECT count(*)::integer AS count FROM (
+            SELECT row_ordinal FROM mf_nse.sch_rows WHERE snapshot_id=%s
+            EXCEPT
+            SELECT row_ordinal FROM mf_nse.route_match_assessments
+             WHERE match_run_id=%s AND snapshot_id=%s
+        ) AS missing_assessments"""
 
     class PublicationConnection(psycopg.Connection):
         publication_limits_applied = False
@@ -505,6 +516,10 @@ def bounded_publication_connection(profile):
             if query == original and not self.publication_limits_applied:
                 query = bounded
                 self.publication_limits_applied = True
+            if fix_coverage and isinstance(query, str) and " ".join(query.split()) == coverage_query:
+                run_id, snapshot_id = params
+                query = coverage_set_difference
+                params = (snapshot_id, run_id, snapshot_id)
             return super().execute(query, params, **options)
 
     return PublicationConnection
@@ -547,9 +562,10 @@ def publish(profile, state, operation):
                 "NSE_DIAGNOSTIC_INITIAL_HEAD_DIFFERS")
         return rollback_diagnostic(connect, invoke, candidate)
 
+    operation_id = operation.get("operation_id")
     connection_type = (
-        bounded_publication_connection(profile)
-        if operation.get("operation_id") == "op-nse261204p4"
+        bounded_publication_connection(profile, fix_coverage=operation_id == "op-nse261204p5")
+        if operation_id in {"op-nse261204p4", "op-nse261204p5"}
         else psycopg.Connection
     )
     with connect(connection_type) as connection:
