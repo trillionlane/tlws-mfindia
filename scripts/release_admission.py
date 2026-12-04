@@ -383,48 +383,35 @@ def validate_packet(packet, *, run_id, run_attempt, candidate_sha):
     return packet
 
 
-_DEV_ONCE_TESTED = "75026bf38d14bf5bd0c370e699eb00b6c6b29dea"
-_DEV_ONCE_TREE = "99b8f34de304a41b508babe5ae32fa927b593f3d"
-_DEV_ONCE_PACKET = "d1962669023721e9e7f9a00f6abe74407a06a7fe9d3ebf20f036b1d96bb02716"
-_DEV_ONCE_ARCHIVE = "82677a182965e079d85d1a52ea4b73bcb77a0608952feb2c11b32873cae16fb9"
+_DEV_ONCE_TESTED = "e471470f9d7b5694e8f53d831f47bf4bb5cbac5c"
+_DEV_ONCE_TREE = "1354927c7d0e41c6bf8bbb8f54d865fb3b420d13"
+_DEV_ONCE_PACKET = "3eecd44754fc1bfd9746bbf7c45f14c02693652b6612e818f9ce8f9d369b71c5"
+_DEV_ONCE_ARCHIVE = "6b44c4d8582f6d723985535a7f445179a3e098f3eaebedef0d769dd3cd4b6354"
 _DEV_ONCE_WORKFLOW = ".github/workflows/rollout-verified-review-dev.yml"
 _DEV_ONCE_WORKFLOW_ID = 383807757
 _DEV_ONCE_OPERATIONS = {
-    88: ("publish", "op-nse261203p3"),
-    89: ("private-activation", "op-nse261203a1"),
+    89: ("publish", "op-nse261204p4"),
+    90: ("private-activation", "op-nse261203a1"),
 }
-_DEV_ONCE_PARENT = "d6242a3835acf3e0fdb806fec8106c1a890ae078"
+_DEV_ONCE_D1_HEAD = "d6242a3835acf3e0fdb806fec8106c1a890ae078"
 _DEV_ONCE_P2_HEAD = "5614cbc3d976aea0cd66478d983f5dc3f9b3c579"
 _DEV_ONCE_B4_HEAD = "ab113f741e0aadda9031c61ff3b0e7f69e4b3ad6"
 _DEV_ONCE_PRIOR_RUNS = (
     (84, 47154697595, "success", _DEV_ONCE_B4_HEAD),
     (85, 47155735553, "failure", _DEV_ONCE_B4_HEAD),
     (86, 47186203949, "failure", _DEV_ONCE_P2_HEAD),
-    (87, 47195752133, "success", _DEV_ONCE_PARENT),
+    (87, 47195752133, "success", _DEV_ONCE_D1_HEAD),
+    (88, 47270857807, "failure", _DEV_ONCE_TESTED),
 )
 _DEV_ONCE_SOURCE = ("0ca455f1dc6f8d0e99413ae38a320669acbc316a4c9d8426098900a93d084dc4", 3617480)
 _DEV_ONCE_CANDIDATE = ("b0e56a7797a4f27cb77487820d650e6cba40ba5332671dd97f138ff892a3d71a", 20546380)
 _DEV_ONCE_ROUTES = ("6c9b0b7a8b2a5daafc94023e4775e53255e378954081d0d4b2aae414abc650b1", 45256915)
 _DEV_ONCE_ACTOR_ID = 302614530
-_DEV_ONCE_COMPLETED = "2026-12-03T03:47:19Z"
-_DEV_ONCE_EXPIRES = "2026-12-04T03:47:19Z"
+_DEV_ONCE_COMPLETED = "2026-12-04T05:00:03Z"
+_DEV_ONCE_EXPIRES = "2026-12-05T05:00:03Z"
+_DEV_ONCE_DISPATCH_CUTOFF = "2026-12-04T06:30:00Z"
 _DEV_ONCE_APPROVED_FILES = {
-    "scripts/private_read_invokers_dev.sh": "5acdab061520d430cd9bfb1c1e221addec3bfb41",
-    "tests/test_private_read_invokers.py": "338c776fc82eab7d9f66cc3d9d11a759101ce011",
-    "tests/dataset_source_history.py": "3edd807450f93689060f30b8df35bea8a7635c64",
-    "tests/tag_deploy_traffic_history.py": "5c760328b775aea9f20ff0d71786bedf5c843c7f",
-    "docs/API_PERFORMANCE.md": "00cf5e22693815057a56b71eccb81c1080be4828",
-    "docs/DEPLOYMENT.md": "764001e44f80a29f351a55df1c0bb1fcafd1d2d7",
-    "scripts/nse_ops/controller.py": "85df930a910694775af642088285560d95ce8ab3",
-    "scripts/nse_ops/database_core.py": "374e05af6c1eeb5ced68299f126322e22c2c46f6",
-    "scripts/nse_ops/private_activation.py": "ded244e7cd65674d6ee911eb4d88c1f620011f9f",
-    "scripts/nse_ops/profile.json": "9ad4d39d5a4a72bd04ff642b75e632989ab069ba",
-    "scripts/nse_ops/target_policy.py": "8e0c56b42f3e4c6be0ffbdbcd7ceec3ce26718e7",
-    "scripts/nse_ops/worker.py": "6135ce865e62af4e376fed53529fcc210fa51fd7",
-    "tests/test_nse_operation_entrypoint.py": "c873d379c729428fd44eca885f3f6707c71304ce",
-    "tests/test_nse_operation_preserved_guards.py": "40f6fb186ed1ce87a03992969e8b12956ba1d9b8",
-    "tests/test_nse_operation_private_activation.py": "6a2dee32dadc903469af25fbd7aa17811a1755ed",
-    "tests/test_nse_operation_worker.py": "501e9fb8f0ebcde51f55e32fe58774b5e62aed22",
+    "scripts/nse_ops/worker.py": "ed2f48bf0f1178f40a99f5e8fae9caf8ca2e5249",
 }
 
 
@@ -453,7 +440,7 @@ def _dev_once_window():
     completed, expires = map(_dev_once_date, (_DEV_ONCE_COMPLETED, _DEV_ONCE_EXPIRES))
     _dev_once_require(isinstance(now, datetime) and now.tzinfo is not None
                       and now.utcoffset() == timedelta(0)
-                      and completed <= now < expires
+                      and completed <= now < _dev_once_date(_DEV_ONCE_DISPATCH_CUTOFF) <= expires
                       and expires - completed == timedelta(hours=24), "expired or invalid clock")
     return now
 
@@ -501,7 +488,7 @@ def _dev_once_inputs(event_path, candidate_sha, action, operation_id, now):
         _dev_once_require(requested == {
             "operation": "execute",
             "expected_git_sha": candidate_sha,
-            "verify_run_id": "47023215027",
+            "verify_run_id": "47263170979",
             "verify_run_attempt": "1",
         }, "exact NSE DEV rollout inputs required")
         seal = inputs["approved_manifest_hash"]
@@ -518,8 +505,8 @@ def _dev_once_inputs(event_path, candidate_sha, action, operation_id, now):
         _dev_once_require(manifest.get("reuse_bootstrap_credentials", False) is False,
                           "the installation run is complete")
         expires = _dev_once_date(manifest.get("expires_at"))
-        _dev_once_require(now < expires <= _dev_once_date(_DEV_ONCE_EXPIRES),
-                          "operation seal must expire within the retained evidence window")
+        _dev_once_require(now < expires <= _dev_once_date(_DEV_ONCE_DISPATCH_CUTOFF),
+                          "operation seal must expire within the approved dispatch window")
         if action == "publish":
             refs = manifest["inputs"]
             _dev_once_require(isinstance(refs, dict) and set(refs) == {"source", "candidate", "routes"}
@@ -550,8 +537,8 @@ def _dev_once_inputs(event_path, candidate_sha, action, operation_id, now):
 
 
 def _dev_once_previous_rollouts(api, repo, candidate_sha, number):
-    # Require the verified install, both spent publications, and the successful
-    # rollback diagnostic, all checked under their original merged heads.
+    # Check the verified install, spent publications, and rollback diagnostic
+    # under their original merged heads.
     for run_number, run_id, conclusion, head_sha in _DEV_ONCE_PRIOR_RUNS:
         path = f"repos/{repo}/actions/runs/{run_id}"
         expected = {
@@ -613,7 +600,7 @@ def _dev_once_evidence(api, repo, candidate_sha, run, attempt, jobs, artifact, p
     _dev_once_previous_rollouts(api, repo, candidate_sha, run_number)
     caller_id = os.getenv("GITHUB_RUN_ID", "")
     _dev_once_require(re.fullmatch(r"[1-9][0-9]*", caller_id) is not None
-                      and caller_id != "47023215027", "invalid caller run")
+                      and caller_id != "47263170979", "invalid caller run")
     caller_path = f"repos/{repo}/actions/runs/{caller_id}"
     caller = api.json(caller_path)
     caller_attempt = api.json(caller_path + "/attempts/1")
@@ -674,11 +661,14 @@ def _dev_once_evidence(api, repo, candidate_sha, run, attempt, jobs, artifact, p
     for doc in (run, attempt, caller, caller_attempt):
         times = [_dev_once_date(doc.get(key)) for key in ("created_at", "run_started_at", "updated_at")]
         _dev_once_require(times[0] <= times[1] <= times[2] <= now, "contradictory run chronology")
-    for key in ("created_at", "run_started_at", "updated_at"):
+    for key in ("created_at", "run_started_at"):
         _dev_once_require(run.get(key) == attempt.get(key)
                           and caller.get(key) == caller_attempt.get(key), "mixed attempt times")
-    expected_jobs = {143969777183: CORE_JOBS["plan"], 143969835456: CORE_JOBS["tests"],
-                     143969835510: CORE_JOBS["verify"], 143993255418: AGGREGATE_JOB}
+    _dev_once_require(run.get("updated_at") == "2026-12-04T05:00:12Z"
+                      and attempt.get("updated_at") == "2026-12-04T05:00:13Z",
+                      "designated Verify completion timestamps differ")
+    expected_jobs = {144807388705: CORE_JOBS["plan"], 144807436800: CORE_JOBS["tests"],
+                     144807436782: CORE_JOBS["verify"], 144831969851: AGGREGATE_JOB}
     _dev_once_require({job["id"]: job["name"] for job in jobs} == expected_jobs,
                       "designated job identities differ")
     for job in jobs:
@@ -704,7 +694,7 @@ def _dev_once_evidence(api, repo, candidate_sha, run, attempt, jobs, artifact, p
                       and complete <= _dev_once_date(by_name[AGGREGATE_JOB]["started_at"]),
                       "contradictory full-attempt ordering")
     artifact_run = artifact.get("workflow_run") or {}
-    _dev_once_require(artifact.get("created_at") == "2026-12-03T03:47:30Z"
+    _dev_once_require(artifact.get("created_at") == "2026-12-04T05:00:09Z"
                       and _dev_once_date(by_name[AGGREGATE_JOB]["started_at"])
                       <= _dev_once_date(artifact["created_at"])
                       <= _dev_once_date(by_name[AGGREGATE_JOB]["completed_at"]) <= now
@@ -721,8 +711,8 @@ def _dev_once_evidence(api, repo, candidate_sha, run, attempt, jobs, artifact, p
                       and controller.get("sha") == controller_sha
                       and isinstance(controller.get("parents"), list)
                       and len(controller["parents"]) == 1
-                      and controller["parents"][0].get("sha") == _DEV_ONCE_PARENT,
-                      "follow-up must have the previously reviewed admission commit as sole parent")
+                      and controller["parents"][0].get("sha") == _DEV_ONCE_TESTED,
+                      "follow-up must have the tested commit as sole parent")
     before = _dev_once_tree(api, repo, _DEV_ONCE_TREE)
     after = _dev_once_tree(api, repo, (controller.get("tree") or {}).get("sha"))
     raw = Path(__file__).read_bytes()
@@ -733,19 +723,15 @@ def _dev_once_evidence(api, repo, candidate_sha, run, attempt, jobs, artifact, p
         _dev_once_require(old is not None and old[:2] == ("blob", "100644")
                           and new == ("blob", "100644", blob) and new != old,
                           f"reviewed follow-up differs at {path}")
-    path = "tests/insights_admin_invoker_history.py"
-    _dev_once_require(path not in before
-                      and after.pop(path, None) == ("blob", "100644", "a3768a5bd34f6f3168f64b3a2b44ea30cf6d416c"),
-                      "reviewed historical test helper differs")
     _dev_once_require(before == after, "unreviewed paths changed from the tested tree")
     checked = _dev_once_window()  # Expiry during retrieval also stops admission.
     _dev_once_require(checked >= now, "clock moved backwards")
-    return {"verification_scope": "DEV_NSE_STAGED_ROLLOUT_47023215027",
+    return {"verification_scope": "DEV_NSE_STAGED_ROLLOUT_47263170979",
             "tested_sha": _DEV_ONCE_TESTED, "tested_tree": _DEV_ONCE_TREE,
-            "admitted_sha": candidate_sha, "tested_run_conclusion": "cancelled",
+            "admitted_sha": candidate_sha, "tested_run_conclusion": "success",
             "admission_workflow_sha": controller_sha,
             "packet_verification_scope": packet["verification_scope"],
-            "exception_expires_at": _DEV_ONCE_EXPIRES,
+            "exception_expires_at": _DEV_ONCE_DISPATCH_CUTOFF,
             "caller_run_id": int(caller_id), "caller_run_attempt": 1,
             "caller_run_number": run_number, "nse_operation": action}, checked
 
@@ -770,13 +756,13 @@ def consume(api, *, repository, run_id, run_attempt, candidate_sha):
             or repository_doc.get("id") != REPOSITORY_ID \
             or head_repository.get("id") != REPOSITORY_ID:
         raise AdmissionError("GitHub run repository mismatch")
-    dev_once = (run_id == 47023215027 and run_attempt == 1 and candidate_sha != _DEV_ONCE_TESTED
-                and run.get("status") == "completed" and run.get("conclusion") == "cancelled")
+    dev_once = (run_id == 47263170979 and run_attempt == 1 and candidate_sha != _DEV_ONCE_TESTED
+                and run.get("status") == "completed" and run.get("conclusion") == "success")
     tested_sha = _DEV_ONCE_TESTED if dev_once else candidate_sha
     if run.get("event") != "push" or run.get("head_branch") != "main" \
             or run.get("head_sha") != tested_sha:
         raise AdmissionError("GitHub run is not the exact automatic main candidate")
-    if run.get("status") != "completed" or (run.get("conclusion") != "success" and not dev_once):
+    if run.get("status") != "completed" or run.get("conclusion") != "success":
         raise AdmissionError("GitHub run is incomplete or unsuccessful")
 
     # Attempt isolation comes from GitHub's attempt-specific endpoints, not an
@@ -831,10 +817,10 @@ def consume(api, *, repository, run_id, run_attempt, candidate_sha):
         raise AdmissionError("mixed-run release-admission artifact")
     if dev_once:
         _dev_once_require(artifact_doc.get("total_count") == len(artifacts) == 1
-                          and matches[0].get("id") == 15682588201
+                          and matches[0].get("id") == 15810328226
                           and matches[0].get("digest") == "sha256:" + _DEV_ONCE_ARCHIVE
                           and matches[0].get("archive_download_url") ==
-                          f"https://api.github.com/repos/{encoded_repo}/actions/artifacts/15682588201/zip",
+                          f"https://api.github.com/repos/{encoded_repo}/actions/artifacts/15810328226/zip",
                           "designated archive differs")
     archive = api.bytes(matches[0]["archive_download_url"])
     if dev_once:
@@ -886,7 +872,7 @@ def consume_command(args):
         if "tested_sha" in result:
             stream.write(f"- Scope: `{result['verification_scope']}`\n")
             stream.write(f"- Tested SHA: `{result['tested_sha']}`\n")
-            stream.write("- Tested run conclusion: `cancelled` (unchanged)\n")
+            stream.write(f"- Tested run conclusion: `{result['tested_run_conclusion']}`\n")
             stream.write(f"- Admission workflow SHA: `{result['admission_workflow_sha']}`\n")
             stream.write(f"- NSE DEV operation: `{result['nse_operation']}` in run `{result['caller_run_number']}`\n")
             stream.write(f"- Exception expires: `{result['exception_expires_at']}`\n")

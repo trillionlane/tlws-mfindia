@@ -487,6 +487,29 @@ def rollback_diagnostic(connect, invoke, candidate):
     }
 
 
+def bounded_publication_connection(profile):
+    """Use the reviewed DEV watchdog for the source-and-match write transaction."""
+    import psycopg
+    from mfdataindia.nse import store
+
+    original = "SET LOCAL statement_timeout='5s'; SET LOCAL lock_timeout='5s'; SET LOCAL transaction_timeout='15s'"
+    require(store.LIMITS == original, "NSE_PUBLICATION_LIMITS_SOURCE_DIFFERS")
+    watchdog = profile["database_timeouts_seconds"]["transaction_watchdog"]
+    require(type(watchdog) is int and watchdog == 60, "NSE_PUBLICATION_WATCHDOG_DIFFERS")
+    bounded = original.replace("transaction_timeout='15s'", f"transaction_timeout='{watchdog}s'")
+
+    class PublicationConnection(psycopg.Connection):
+        publication_limits_applied = False
+
+        def execute(self, query, params=None, **options):
+            if query == original and not self.publication_limits_applied:
+                query = bounded
+                self.publication_limits_applied = True
+            return super().execute(query, params, **options)
+
+    return PublicationConnection
+
+
 def publish(profile, state, operation):
     import psycopg
     from psycopg.rows import dict_row
@@ -524,7 +547,12 @@ def publish(profile, state, operation):
                 "NSE_DIAGNOSTIC_INITIAL_HEAD_DIFFERS")
         return rollback_diagnostic(connect, invoke, candidate)
 
-    with connect() as connection:
+    connection_type = (
+        bounded_publication_connection(profile)
+        if operation.get("operation_id") == "op-nse261204p4"
+        else psycopg.Connection
+    )
+    with connect(connection_type) as connection:
         try:
             result = invoke(connection)
             state.result["strongest_effect"] = result["effect"]
