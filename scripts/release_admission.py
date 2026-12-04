@@ -390,8 +390,9 @@ _DEV_ONCE_ARCHIVE = "6b44c4d8582f6d723985535a7f445179a3e098f3eaebedef0d769dd3cd4
 _DEV_ONCE_WORKFLOW = ".github/workflows/rollout-verified-review-dev.yml"
 _DEV_ONCE_WORKFLOW_ID = 383807757
 _DEV_ONCE_OPERATIONS = {
-    92: ("private-activation", "op-nse261204a2"),
+    93: ("private-activation", "op-nse261204a3"),
 }
+_DEV_ONCE_A2_HEAD = "4f1960387a84647464273c59692b1683a31d3571"
 _DEV_ONCE_P5_HEAD = "df0ad68eb4ade49a0692c5b5ef9c0b57ed0c1fe1"
 _DEV_ONCE_P4_HEAD = "a7167173035625612531d68f51d2e7db75f4070f"
 _DEV_ONCE_D1_HEAD = "d6242a3835acf3e0fdb806fec8106c1a890ae078"
@@ -406,6 +407,7 @@ _DEV_ONCE_PRIOR_RUNS = (
     (89, 47273767282, "failure", _DEV_ONCE_P4_HEAD),
     (90, 47342824221, "success", _DEV_ONCE_P5_HEAD),
     (91, 47343797318, "failure", _DEV_ONCE_P5_HEAD),
+    (92, 47347296185, "failure", _DEV_ONCE_A2_HEAD),
 )
 _DEV_ONCE_SOURCE = ("0ca455f1dc6f8d0e99413ae38a320669acbc316a4c9d8426098900a93d084dc4", 3617480)
 _DEV_ONCE_CANDIDATE = ("4dd295646463d0a949505b6b108c2c6d365eea4a7a303313f3e45c7c0b6326ba", 20546380)
@@ -415,8 +417,9 @@ _DEV_ONCE_COMPLETED = "2026-12-04T05:00:03Z"
 _DEV_ONCE_EXPIRES = "2026-12-05T05:00:03Z"
 _DEV_ONCE_DISPATCH_CUTOFF = "2026-12-04T19:30:00Z"
 _DEV_ONCE_APPROVED_FILES = {
-    "tests/test_nse_operation_private_activation.py": "8e650b3a8a2688f1f181f86e9f7aa564da438b3d",
-    "scripts/nse_ops/private_activation.py": "1f369b455dbfbe61c24d58af2e990be74d157803",
+    "scripts/nse_ops/controller.py": "a7f227cc2838378a7d6d5c7e5728d7a7f2562a0e",
+    "tests/test_nse_operation_private_activation.py": "ead6f4a11c110a34d92b72495594e73c808bebbb",
+    "scripts/nse_ops/private_activation.py": "40545f6c408c614504c83d661581b7764a6e8d6c",
     "scripts/nse_ops/worker.py": "7021f73c5eafadc5fb74baf3ae758ede20e734c6",
 }
 
@@ -717,8 +720,8 @@ def _dev_once_evidence(api, repo, candidate_sha, run, attempt, jobs, artifact, p
                       and controller.get("sha") == controller_sha
                       and isinstance(controller.get("parents"), list)
                       and len(controller["parents"]) == 1
-                      and controller["parents"][0].get("sha") == _DEV_ONCE_P5_HEAD,
-                      "follow-up must have the reviewed P5 commit as sole parent")
+                      and controller["parents"][0].get("sha") == _DEV_ONCE_A2_HEAD,
+                      "follow-up must have the reviewed A2 commit as sole parent")
     before = _dev_once_tree(api, repo, _DEV_ONCE_TREE)
     after = _dev_once_tree(api, repo, (controller.get("tree") or {}).get("sha"))
     raw = Path(__file__).read_bytes()

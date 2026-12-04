@@ -273,12 +273,17 @@ def ready(cloud, revision, template):
         ),
         "NSE_CANDIDATE_NOT_READY",
     )
+    requested_image = PROFILE["application"]["image"]
+    platform_image = requested_image.split("@", 1)[0] + "@" + PROFILE["application"]["platform_digest"]
     require(
         value.get("serviceAccount") == READER
         and len(value.get("containers", [])) == 1
-        and value["containers"][0]["image"] == PROFILE["application"]["image"],
+        and value["containers"][0]["image"] in {requested_image, platform_image},
         "NSE_CANDIDATE_IDENTITY_OR_IMAGE_DIFFERS",
     )
+    # Cloud Run resolves the certified image index to its pinned platform digest.
+    value = deepcopy(value)
+    value["containers"][0]["image"] = requested_image
     # Compare the actual revision to the captured-and-modified service template,
     # not merely the mutable service's latest template or a Ready condition.
     for key, expected in template.items():
@@ -323,11 +328,15 @@ def activate(manifest, cloud, directory, *, known=None):
     require(digest(original) == manifest.service_sha256, "NSE_CORE_PRESTATE_DRIFT")
     template = deepcopy(validate_service(original))
     captured_traffic, previous = capture_traffic(original)
+    reuse_staged = manifest.operation_id == "op-nse261204a3"
     candidate = "tlws-mf-data-dev-" + manifest.operation_id
+    if reuse_staged:
+        candidate = "tlws-mf-data-dev-op-nse261204a2"
+    candidate_targets = [
+        row for row in allocations(captured_traffic) if row[1] == CANDIDATE_TAG or row[0] == candidate
+    ]
     require(
-        not any(
-            row[1] == CANDIDATE_TAG or row[0] == candidate for row in allocations(captured_traffic)
-        ),
+        candidate_targets == ([(candidate, CANDIDATE_TAG, 0)] if reuse_staged else []),
         "NSE_CORE_CANDIDATE_TRAFFIC_COLLISION",
     )
     policy = cloud.command(
@@ -347,28 +356,38 @@ def activate(manifest, cloud, directory, *, known=None):
         ),
         "NSE_CORE_PUBLIC_IAM_FORBIDDEN",
     )
-    template["revision"] = candidate
     container = template["containers"][0]
-    require(
-        container.get("command") in (["uvicorn"], ["/app/.venv/bin/uvicorn"]),
-        "NSE_CORE_COMMAND_DIFFERS",
-    )
-    container["image"] = PROFILE["application"]["image"]
-    container["command"] = ["/app/.venv/bin/python"]
-    container["args"] = ["-B", "-c", PAIRED_APP_LAUNCHER]
-    for entry in container["env"]:
-        if entry["name"] == "MFDATAINDIA_DSN":
-            entry["valueSource"]["secretKeyRef"]["version"] = "1"
-        if entry["name"] == "DEPLOYMENT_GIT_SHA":
-            entry["value"] = PROFILE["application"]["source_commit"]
-    traffic = captured_traffic + [
-        {
-            "type": REVISION,
-            "revision": candidate,
-            "percent": 0,
-            "tag": CANDIDATE_TAG,
-        },
-    ]
+    launcher = ["-B", "-c", PAIRED_APP_LAUNCHER]
+    if reuse_staged:
+        env = {row["name"]: row for row in container["env"]}
+        require(
+            previous == "tlws-mf-data-dev-00037-hpr"
+            and template.get("revision") == candidate
+            and container["image"] == PROFILE["application"]["image"]
+            and container.get("command") == ["/app/.venv/bin/python"]
+            and container.get("args") == launcher
+            and env["MFDATAINDIA_DSN"]["valueSource"]["secretKeyRef"]["version"] == "1"
+            and env.get("DEPLOYMENT_GIT_SHA", {}).get("value") == PROFILE["application"]["source_commit"],
+            "NSE_CORE_STAGED_CANDIDATE_DIFFERS",
+        )
+        traffic = captured_traffic
+    else:
+        template["revision"] = candidate
+        require(
+            container.get("command") in (["uvicorn"], ["/app/.venv/bin/uvicorn"]),
+            "NSE_CORE_COMMAND_DIFFERS",
+        )
+        container["image"] = PROFILE["application"]["image"]
+        container["command"] = ["/app/.venv/bin/python"]
+        container["args"] = launcher
+        for entry in container["env"]:
+            if entry["name"] == "MFDATAINDIA_DSN":
+                entry["valueSource"]["secretKeyRef"]["version"] = "1"
+            if entry["name"] == "DEPLOYMENT_GIT_SHA":
+                entry["value"] = PROFILE["application"]["source_commit"]
+        traffic = captured_traffic + [
+            {"type": REVISION, "revision": candidate, "percent": 0, "tag": CANDIDATE_TAG},
+        ]
     promoted_traffic = deepcopy(traffic)
     for entry in promoted_traffic:
         entry["percent"] = 100 if entry.get("tag") == CANDIDATE_TAG else 0
@@ -385,10 +404,11 @@ def activate(manifest, cloud, directory, *, known=None):
     promotion_attempted = False
     promotion_witness = None
     try:
-        known["service_effect"] = "STAGING_OUTCOME_UNCONFIRMED"
-        patch(
-            cloud, manifest, "stage-candidate", original, {"template": template, "traffic": traffic}
-        )
+        if not reuse_staged:
+            known["service_effect"] = "STAGING_OUTCOME_UNCONFIRMED"
+            patch(
+                cloud, manifest, "stage-candidate", original, {"template": template, "traffic": traffic}
+            )
         known["service_effect"] = "CANDIDATE_STAGED"
         ready(cloud, candidate, template)
         staged = cloud.request("run.googleapis.com", "GET", "/v2/" + SERVICE)
@@ -398,6 +418,8 @@ def activate(manifest, cloud, directory, *, known=None):
             configuration(staged) == configuration({**original, "template": template}),
             "NSE_CORE_STAGING_CONFIGURATION_DIFFERS",
         )
+        if reuse_staged:
+            require(digest(staged) == digest(original), "NSE_CORE_PRESTATE_DRIFT")
         require(serving(staged) == previous, "NSE_CORE_TRAFFIC_CHANGED_BEFORE_PROMOTION")
         pre = probe(cloud, manifest, "pre")
         fresh = cloud.request("run.googleapis.com", "GET", "/v2/" + SERVICE)
