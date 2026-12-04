@@ -334,7 +334,8 @@ def test_floating_latest_is_rejected_before_any_intent(tmp_path, external_bounda
     assert cloud.intents == [] and cloud.patches == []
 
 
-def test_staging_pins_observed_latest_without_moving_traffic(tmp_path, external_boundaries):
+@pytest.mark.parametrize("qualified", [False, True])
+def test_staging_pins_observed_latest_without_moving_traffic(tmp_path, external_boundaries, qualified):
     service = tagged_original()
     service["traffic"][0].pop("tag")
     service["trafficStatuses"][0].pop("tag")
@@ -342,6 +343,10 @@ def test_staging_pins_observed_latest_without_moving_traffic(tmp_path, external_
     service["latestReadyRevision"] = captured[0]["revision"]
     service["traffic"][0] = {"type": a.LATEST, "percent": 100}
     service["trafficStatuses"][0]["type"] = a.LATEST
+    if qualified:
+        prefix = c.SERVICE + "/revisions/"
+        service["latestReadyRevision"] = prefix + service["latestReadyRevision"]
+        service["traffic"][1]["revision"] = prefix + service["traffic"][1]["revision"]
     cloud = ServiceCloud(service)
 
     def probe(_cloud, _manifest, phase):
@@ -353,6 +358,7 @@ def test_staging_pins_observed_latest_without_moving_traffic(tmp_path, external_
         assert a.activate(manifest(service), cloud, tmp_path)["state"] == "PRIVATE_ACTIVATION_VERIFIED"
     assert cloud.patches[0]["traffic"][:-1] == captured
     assert cloud.patches[0]["traffic"][-1]["percent"] == 0
+    assert cloud.patches[1]["traffic"][:-1] == [{**row, "percent": 0} for row in captured]
 
 
 def test_latest_disagrees_with_observed_revision(tmp_path, external_boundaries):

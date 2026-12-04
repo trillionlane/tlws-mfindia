@@ -141,6 +141,9 @@ def capture_traffic(service):
             observed[0]["type"] = REVISION
     captured = {**service, "traffic": configured, "trafficStatuses": statuses}
     verify_traffic(captured, configured)
+    # Cloud Run v2 reads can return resource paths, but traffic writes require short names.
+    for row in configured:
+        row["revision"] = row["revision"].removeprefix(SERVICE + "/revisions/")
     return configured, serving(captured)
 
 
