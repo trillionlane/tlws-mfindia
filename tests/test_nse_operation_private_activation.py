@@ -372,6 +372,56 @@ def test_latest_disagrees_with_observed_revision(tmp_path, external_boundaries):
     assert cloud.patches == [] and cloud.intents == []
 
 
+@pytest.mark.parametrize("fail_post", [False, True])
+def test_activation_recovery_uses_the_staged_platform_revision(tmp_path, external_boundaries, fail_post):
+    service = original()
+    previous = "tlws-mf-data-dev-00037-hpr"
+    candidate = "tlws-mf-data-dev-op-nse261204a2"
+    service["traffic"] = [
+        {"type": a.REVISION, "revision": previous, "percent": 100},
+        {"type": a.REVISION, "revision": candidate, "tag": a.CANDIDATE_TAG},
+    ]
+    service["trafficStatuses"] = deepcopy(service["traffic"])
+    service["template"]["revision"] = candidate
+    container = service["template"]["containers"][0]
+    container.update(image=c.PROFILE["application"]["image"], command=["/app/.venv/bin/python"],
+                     args=["-B", "-c", a.PAIRED_APP_LAUNCHER])
+    container["env"][0]["valueSource"]["secretKeyRef"]["version"] = "1"
+    container["env"].append({"name": "DEPLOYMENT_GIT_SHA", "value": c.PROFILE["application"]["source_commit"]})
+
+    class ResolvedImageCloud(ServiceCloud):
+        def request(self, host, method, path, value=None):
+            reply = super().request(host, method, path, value)
+            if method == "GET" and "/revisions/" in path:
+                reply["containers"][0]["image"] = (
+                    container["image"].split("@", 1)[0] + "@" + c.PROFILE["application"]["platform_digest"]
+                )
+            return reply
+
+    cloud = ResolvedImageCloud(service)
+    phases = []
+
+    def probe(_cloud, _manifest, phase):
+        phases.append(phase)
+        assert a.serving(cloud.service) == (previous if phase == "pre" else candidate)
+        if phase == "post" and fail_post:
+            raise ValueError("POSTCHECK_FAILED")
+        return {"state": "PASSED"}
+
+    approved = manifest(service).model_copy(update={"operation_id": "op-nse261204a3"})
+    with mock.patch.object(a, "probe", probe):
+        if fail_post:
+            with pytest.raises(ValueError, match="POSTCHECK_FAILED"):
+                a.activate(approved, cloud, tmp_path)
+        else:
+            outcome = a.activate(approved, cloud, tmp_path)
+            assert outcome["state"] == "PRIVATE_ACTIVATION_VERIFIED" and outcome["candidate"] == candidate
+    assert phases == ["pre", "post"]
+    assert cloud.intents == (["promote-candidate", "recover-traffic"] if fail_post else ["promote-candidate"])
+    assert all("template" not in request for request in cloud.patches)
+    assert a.serving(cloud.service) == (previous if fail_post else candidate)
+
+
 @pytest.mark.parametrize("collision", ["candidate-tag", "candidate-revision"])
 def test_candidate_collision_is_rejected_without_retargeting_existing_tags(
     tmp_path, external_boundaries, collision
