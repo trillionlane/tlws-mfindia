@@ -23,11 +23,11 @@ from urllib.parse import quote
 
 from mfdataindia.enrichment import factsheet_vertex as v, factsheet_vertex_run as runner
 
-PLAN_SHA = "c305ecfa1abbe0c2ea142277d349526a715a1ae95eff6c2e8dfb6126b200b3c3"
+PLAN_SHA = "d0f60fbf4869b18909b01cc75e7450b3ed7038177ccf056105194664624a8243"
 OPERATION = "op-amcreader-s2-20261205a"
 JOB = "tlws-mf-amc-reader-s2-dev"
 IMAGE_REPOSITORY = "asia-south1-docker.pkg.dev/trillionlane-dev/tlws-mf-data-dev/mfdataindia"
-MAX_PROCESS = 1800
+MAX_PROCESS = runner.MAX_PROCESS_SECONDS
 MAX_FILE = 8 * 1024 * 1024
 MAX_TOTAL = 32 * 1024 * 1024
 SHA = r"[0-9a-f]{64}"

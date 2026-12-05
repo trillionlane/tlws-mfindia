@@ -14,7 +14,7 @@ import pytest
 
 from mfdataindia.enrichment import factsheet_vertex as v, factsheet_vertex_dev as dev
 from mfdataindia.enrichment import factsheet_vertex_run as runner
-from test_factsheet_vertex import prepared, Response
+from test_factsheet_vertex import prepared, Response, Session
 
 
 def inputs(monkeypatch, tmp_path, *, complete=True):
@@ -39,12 +39,12 @@ def inputs(monkeypatch, tmp_path, *, complete=True):
         "task_count": 1,
         "parallelism": 1,
         "max_retries": 0,
-        "process_timeout_seconds": 1800,
-        "job_timeout_seconds": 1800,
+        "process_timeout_seconds": 1500,
+        "job_timeout_seconds": 1500,
         "window_start": (stamp - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         if complete
         else None,
-        "window_end": (stamp + timedelta(seconds=1700)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        "window_end": (stamp + timedelta(seconds=1400)).strftime("%Y-%m-%dT%H:%M:%SZ")
         if complete
         else None,
         "model_budget_usd": "43",
@@ -114,6 +114,9 @@ def test_actual_preflight_pending_bindings_is_zero_call_with_real_environ(
         "generation",
         "env-image",
         "secret",
+        "old-process-horizon",
+        "old-task-horizon",
+        "old-window",
     ],
 )
 def test_invalid_runtime_stops_before_auth_or_storage(monkeypatch, tmp_path, capsys, bad):
@@ -138,6 +141,14 @@ def test_invalid_runtime_stops_before_auth_or_storage(monkeypatch, tmp_path, cap
         env["MFDATA_VERTEX_IMAGE"] = "different"
     if bad == "secret":
         env["MFDATAINDIA_DSN"] = "SYNTHETIC_SECRET_MARKER"
+    if bad == "old-process-horizon":
+        r["process_timeout_seconds"] = 1800
+    if bad == "old-task-horizon":
+        r["job_timeout_seconds"] = 1800
+    if bad == "old-window":
+        r["window_end"] = (
+            dev.parse_time(r["window_start"]) + timedelta(seconds=1800)
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
     p.write_bytes(v.canonical(r))
     monkeypatch.setattr(dev.sys, "platform", "linux")
 
@@ -217,7 +228,7 @@ class HTTP:
 
 @contextmanager
 def fake_wall(seconds, context):
-    assert 120 < seconds <= 1800
+    assert 120 < seconds <= 1500
     yield
 
 
@@ -251,6 +262,114 @@ def test_actual_execute_main_complete_chain_and_reentry_no_provider_replay(
     second = json.loads(capsys.readouterr().out)
     assert second["effect"] == "UNKNOWN_PRIOR_OPERATION"
     assert len([u for u, _ in http.posts if u.startswith(v.ENDPOINT)]) == 18
+
+
+@pytest.mark.parametrize("remaining", [121, 1400])
+def test_observed_token_actual_main_timer_precedes_auth_and_no_replay(
+    monkeypatch, tmp_path, capsys, remaining
+):
+    r, p, content, env, reply = inputs(monkeypatch, tmp_path)
+    stamp = dev.parse_time(r["window_start"]) + timedelta(seconds=1)
+    r["window_end"] = (stamp + timedelta(seconds=remaining)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    p.write_bytes(v.canonical(r))
+    attached = runner.attached_access
+    http = wire(monkeypatch, content, reply)
+    metadata = Session(
+        [
+            Response(text=runner.IDENTITY),
+            Response(
+                {"token_type": "Bearer", "expires_in": 1799, "access_token": "synthetic-token"}
+            ),
+        ]
+    )
+    walls = []
+
+    @contextmanager
+    def bounded(seconds, context):
+        assert not metadata.calls and not http.gets and not http.posts
+        walls.append(seconds)
+        yield
+
+    def authenticate():
+        assert walls == [remaining]  # The hard timer already covers authentication.
+        return attached(metadata)
+
+    monkeypatch.setattr(dev, "process_wall", bounded)
+    monkeypatch.setattr(runner, "attached_access", authenticate)
+    execute = dev.execute
+    monkeypatch.setattr(
+        dev,
+        "execute",
+        lambda runtime, environment, context: execute(
+            runtime, environment, context, clock=lambda: stamp
+        ),
+    )
+    args = ["execute", "--runtime", str(p), *approve(p)]
+    assert dev.main(args, environment=env) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["state"] == "COMPLETED_CANDIDATES_ONLY"
+    assert len(metadata.calls) == 2 and len(http.gets) == 10
+    assert len([u for u, _ in http.posts if u.startswith(v.ENDPOINT)]) == 18
+    assert len([u for u, _ in http.posts if "storage.googleapis.com" in u]) == 39
+    # A new invocation cannot reopen the spent operation or replay any model call.
+    monkeypatch.setattr(dev, "process_wall", fake_wall)
+    monkeypatch.setattr(
+        runner, "attached_access", lambda: runner.Access(runner.IDENTITY, "synthetic-token")
+    )
+    assert dev.main(["execute", "--runtime", str(p), *approve(p)], environment=env) == 1
+    again = json.loads(capsys.readouterr().out)
+    assert again["effect"] == "UNKNOWN_PRIOR_OPERATION"
+    assert len(metadata.calls) == 2
+    assert len([u for u, _ in http.posts if u.startswith(v.ENDPOINT)]) == 18
+
+
+@pytest.mark.parametrize("remaining", [-1, 0, 120])
+def test_near_or_expired_runtime_stops_before_metadata_or_intent(
+    monkeypatch, tmp_path, remaining
+):
+    r, _, _, env, _ = inputs(monkeypatch, tmp_path)
+    end = dev.parse_time(r["window_end"])
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("No auth, timer, archive or model work after window admission fails")
+
+    monkeypatch.setattr(dev.sys, "platform", "linux")
+    monkeypatch.setattr(dev, "process_wall", forbidden)
+    monkeypatch.setattr(runner, "attached_access", forbidden)
+    monkeypatch.setattr(runner.requests, "Session", forbidden)
+    with pytest.raises(runner.Stop, match="RUNTIME_WINDOW_INVALID"):
+        dev.execute(r, env, {}, clock=lambda: end - timedelta(seconds=remaining))
+
+
+@pytest.mark.parametrize("lifetime", [0, 1619, True, "1799"])
+def test_actual_main_short_token_cannot_read_inputs_or_spend_operation(
+    monkeypatch, tmp_path, capsys, lifetime
+):
+    _, p, content, env, reply = inputs(monkeypatch, tmp_path)
+    attached = runner.attached_access
+    http = wire(monkeypatch, content, reply)
+    metadata = Session(
+        [
+            Response(text=runner.IDENTITY),
+            Response(
+                {
+                    "token_type": "Bearer",
+                    "expires_in": lifetime,
+                    "access_token": "SYNTHETIC_SECRET_MARKER",
+                }
+            ),
+        ]
+    )
+    monkeypatch.setattr(runner, "attached_access", lambda: attached(metadata))
+    assert dev.main(["execute", "--runtime", str(p), *approve(p)], environment=env) == 1
+    raw = capsys.readouterr().out
+    result = json.loads(raw)
+    assert result["reason"] == "ATTACHED_TOKEN_UNVERIFIED"
+    assert result["stage"] == "attached_identity"
+    assert result["effect"] == "NO_VERTEX_SUBMISSION_THIS_INVOCATION"
+    assert result["rpc_submissions"] == result["paid_submissions"] == 0
+    assert len(metadata.calls) == 2 and not http.gets and not http.posts and not http.objects
+    assert "SYNTHETIC_SECRET_MARKER" not in raw
 
 
 @pytest.mark.parametrize(
@@ -287,15 +406,22 @@ def test_input_tampering_fails_before_operation_or_provider(monkeypatch, tmp_pat
 
 @pytest.mark.parametrize(
     "effect,write_broken",
-    [("SUBMISSION_POSSIBLE", False), ("RESPONSE_RECEIVED", False), ("RESPONSE_RECEIVED", True)],
+    [
+        ("SUBMISSION_POSSIBLE", False),
+        ("RESPONSE_RECEIVED", False),
+        ("RESPONSE_RECEIVED", True),
+        ("NO_VERTEX_SUBMISSION_THIS_INVOCATION", False),
+    ],
 )
 def test_real_process_deadline_cannot_be_caught_or_retry(effect, write_broken):
     context = {
         "operation_id": "synthetic-only",
-        "stage": "generateContent",
+        "stage": "attached_identity"
+        if effect == "NO_VERTEX_SUBMISSION_THIS_INVOCATION"
+        else "generateContent",
         "effect": effect,
-        "rpc_submissions": 2,
-        "paid_submissions": 1,
+        "rpc_submissions": 0 if effect == "NO_VERTEX_SUBMISSION_THIS_INVOCATION" else 2,
+        "paid_submissions": 0 if effect == "NO_VERTEX_SUBMISSION_THIS_INVOCATION" else 1,
         "known_response_count": int(effect == "RESPONSE_RECEIVED"),
         "unknown_submission_possible": effect == "SUBMISSION_POSSIBLE",
     }

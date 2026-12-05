@@ -187,12 +187,12 @@ metadata authentication is used. Linux/Python 3.12 and the locked PDF/HTTP/schem
 dependency versions are checked before authentication. The model plan, corpus,
 prompt/schema, independent identity holds and economic bounds remain unchanged.
 
-An explicit UTC window of at most 1,800 seconds is required. A POSIX process
+An explicit UTC window of at most 1,500 seconds is required. A POSIX process
 timer covers authentication, archive reads, all provider calls, journals and
 comparison persistence. At expiry it emits only the strongest observed safe
 context when stderr is usable and exits 124 with `os._exit`; the library cannot
 catch the deadline and continue. There is no cleanup I/O, retry or new intent
-after expiry. The proposed Cloud Run task timeout is also 1,800 seconds. An
+after expiry. The proposed Cloud Run task timeout is also 1,500 seconds. An
 external kill can prevent reporting; inspect the original ledger and retain
 UNKNOWN if its evidence cannot resolve the outcome.
 
@@ -218,3 +218,47 @@ The local candidate image is not a published registry artifact. Source merge,
 MAIN certification, image publication, dedicated job/identity/grants/input
 staging and the paid execution are still separate future stages. No scheduler,
 serving traffic, database or publication change is part of this comparison.
+
+## Token-lifetime correction, 5 December 2026
+
+The original benchmark stopped during attached authentication, before archive
+reservation or any Vertex call. A separate metadata-only diagnostic observed a
+valid attached identity and token shape with 1,799 seconds remaining. This
+reproduces rejection by the original 1,920-second guard; the original benchmark's
+token lifetime was not retained, so this is not a reconstruction of its response.
+
+The bounded worker now admits at least 1,620 seconds of token lifetime and limits
+the **entire** process, task and approved UTC window to 1,500 seconds. The shared
+constant ties token admission to the process cap plus the unchanged 120-second
+safety margin. The hard timer starts before metadata authentication and covers
+all archive reads, model requests, journals and comparison persistence. A shorter
+remaining UTC window shortens the timer further; authentication never extends it.
+The 1,800-second library batch ceiling remains an upper bound and cannot extend
+the worker's earlier hard exit. HTTP connect/read limits, identity/token shape
+checks, two metadata GETs, zero refreshes/retries and create-only history remain.
+
+This fixed shorter horizon is deliberately simpler than credential renewal. It
+does not promise that every batch finishes: short/expired tokens are rejected
+before archive access, and a slow batch stops under the existing inspect-only
+and no-replay rules. A hard exit preserves the strongest known effect where
+reporting is possible. It never resets an operation or authorizes another run.
+
+Changing the runner changes a source-authority member of the private model plan.
+Offline regeneration from the identical nine retained case payloads changes only
+`source_code_sha256.factsheet_vertex_run.py` and the derived plan fingerprint.
+The worker's new plan fingerprint is
+`d0f60fbf4869b18909b01cc75e7450b3ed7038177ccf056105194664624a8243`.
+Requests, corpus, model, prompt/schema, independent identity holds and economic
+bounds are unchanged. The historical plan, failed execution, diagnostic and ten
+staged inputs remain immutable. The spent operation cannot be reused. This
+source change provides no new runtime packet, window, cloud mutation or paid
+authority; any later execution needs separately reviewed current bindings and
+reconciliation of the original history.
+
+Provider-free regressions cover the observed 1,799-second response, the exact
+1,620-second boundary, expired/short/invalid credentials, wrong identity/token
+shape, rejection of the old 30-minute runtime/task/window, near-window admission,
+timer installation before authentication, actual CLI stage wiring and duplicate
+entry with no model replay. Real subprocess tests exercise the uncatchable timer
+during authentication, unknown submission and known response, including broken
+stderr. Synthetic responses establish wiring, not real model quality or spend.

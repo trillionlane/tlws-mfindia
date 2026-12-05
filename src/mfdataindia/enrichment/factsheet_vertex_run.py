@@ -20,6 +20,12 @@ from mfdataindia.review.policy import fingerprint
 
 IDENTITY = "tlws-mf-amc-reader-bench-dev@trillionlane-dev.iam.gserviceaccount.com"
 PREFIX = "amc-reader-vertex/s2/"
+# The DEV worker's hard timer starts before metadata authentication and covers
+# every archive/model call. Keep token admission tied to that shorter horizon,
+# with the original two-minute margin; never refresh or retry authentication.
+MAX_PROCESS_SECONDS = 1500
+TOKEN_SAFETY_MARGIN_SECONDS = 120
+MIN_TOKEN_LIFETIME_SECONDS = MAX_PROCESS_SECONDS + TOKEN_SAFETY_MARGIN_SECONDS
 
 
 REASONS = frozenset(
@@ -109,7 +115,7 @@ def attached_access(session=None):
         require(
             obj.get("token_type") == "Bearer"
             and type(obj.get("expires_in")) is int
-            and obj["expires_in"] >= 1920
+            and obj["expires_in"] >= MIN_TOKEN_LIFETIME_SECONDS
             and type(obj.get("access_token")) is str
             and 1 <= len(obj["access_token"]) <= 8192,
             "ATTACHED_TOKEN_UNVERIFIED",
