@@ -218,6 +218,39 @@ def test_grounded_manual_review_candidate_is_not_an_accepted_fact(monkeypatch):
     assert r["facts_accepted"] is False
 
 
+@pytest.mark.parametrize("layout", ["absl", "abakkus"])
+def test_real_retained_parser_miss_has_hand_checked_model_shaped_recovery(layout):
+    # These are actual retained original page texts, not a removed baseline
+    # claim, edited source, weakened parser or purported real provider response.
+    fixture = json.loads((FIXTURES / (layout + "-retained-parser-miss.json")).read_text())
+    req = reader.Request.model_validate_json(json.dumps(fixture["request"]))
+    pages = tuple(fixture["pages"])
+    for page in pages:
+        assert hashlib.sha256(page["text"].encode()).hexdigest() == page["text_hash"]
+    claims, reason = reader._default_claims(req, pages)
+    assert reason is None
+    assert all(f not in claims for f in fixture["parser_missed_fields"])
+    identity = reader.identity(req, None)
+    assert identity == fixture["expected_identity"]
+    case = {
+        "request_spec": fixture["request"],
+        "pages": list(pages),
+        "baseline": {"identity": identity},
+        "expected": fixture["expected"],
+    }
+    result = v.compare_reply(case, v.canonical(fixture["model_shaped_offline_reply"]))
+    recovered = {f["field"] for f in result["fields"] if f["reference_recovery_pending_review"]}
+    assert recovered == set(fixture["parser_missed_fields"])
+    assert all(
+        f["state"] == "GROUNDED_REVIEW_CANDIDATE" and f["reference_score"] == "MATCH"
+        for f in result["fields"]
+        if f["field"] in recovered
+    )
+    assert all(f["reference_score"] in {"MATCH", "EXPECTED_GAP"} for f in result["fields"])
+    assert result["identity"] == identity and result["identity"]["status"] == "held"
+    assert result["facts_accepted"] is False and result["publication"] == "NOT_ATTEMPTED"
+
+
 def pdf(pages=5):
     writer = PdfWriter()
     for n in range(pages):

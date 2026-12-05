@@ -1,7 +1,7 @@
 # AMC reader Sprint 2: zero-call comparison preparation
 
-This additive comparison prepares review candidates from retained SBI Flexicap,
-ABSL Large Cap and Abakkus Small Cap PDF pages. It does not activate a reader,
+This additive comparison prepares review candidates from retained SBI, ABSL and
+Abakkus PDF pages. It does not activate a reader,
 change an ingestion allocation, publish a fact, or authorize a paid run. The
 Sprint 1 reader, source policies and default entrypoints are unchanged.
 
@@ -20,11 +20,30 @@ numbered source text with a derived-page-to-original-page map. Catalogue bytes,
 issuer records, manual expected answers and credentials are excluded from model
 input. Source instructions are treated as untrusted document content.
 
-The proposed corpus has six editions (September references and historical August
-holdouts for three AMCs) and three wrong-target controls (scheme, Direct plan and
-month). The historical holdouts were already known to legacy parsers; they are
+The proposed corpus has six source cases (SBI Flexicap in September/August, ABSL
+Conglomerate in September and Large Cap in August, Abakkus Flexi Cap in September
+and Small Cap in August) and three wrong-target controls (scheme, Direct plan and
+month). The historical August cases were already known to legacy parsers; they are
 not a claim about unseen model training data. Wrong units, BER/TER substitution,
 missing evidence/data and schema corruption are additional provider-free controls.
+
+Two reference cases measure possible added coverage. Original PDF renders and
+unmodified page text independently support these real baseline misses:
+
+| Layout / original physical pages | Parser-missed reference | Why the unmodified baseline misses it |
+| --- | --- | --- |
+| ABSL Conglomerate, 56–57 | Benchmark: BSE Select Business Groups Index | `Benchmark Name` ends its line without the trailing space required by the anchor regex; value wraps over three following lines |
+| Abakkus Flexi Cap, 5–7 | Closing AUM: 7,843.87 INR crore; managers: Mr. Sanjay Doshi and Mr. Abhishek K S | Printed singular `Crore` fails the plural-only AUM regex; extracted experience/tenure text interrupts the manager block |
+
+The sanitized retained fixtures bind literal source text/hash/pages, manually
+checked reference values and model-shaped **offline** replies. Tests require the
+unchanged baseline to miss each field and the existing comparison to return a
+grounded review candidate matching that reference. Both identities stay held and
+facts stay unaccepted. These demonstrate measurable opportunities in two layouts,
+not actual Vertex recovery. The paid corpus still has nine generations/18 RPCs;
+only two September cases and their reference bindings changed. TER remains a gap;
+BER is never relabelled as TER, and AUM is not AAUM. No parser or runtime guard is
+weakened to create these misses.
 
 ## Proposed provider contract and bounds
 
