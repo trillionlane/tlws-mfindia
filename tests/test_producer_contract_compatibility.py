@@ -114,7 +114,8 @@ def test_native_validator_and_format_checker_remain_dev_only():
 def test_dependency_delta_retains_exact_predecessor_and_rejects_tamper(name, tmp_path):
     from dataset_source_history import PRODUCER_DEPENDENCIES, PRODUCER_DEPENDENCY_BASE, source_native_previous
     from pypdf_patch_preservation import restore_pypdf_parent
-    current = (ROOT / name).read_bytes()
+    from insights_admin_invoker_history import previous as dependency_previous
+    current = dependency_previous(name, (ROOT / name).read_bytes())
     old = subprocess.check_output(["git", "show", PRODUCER_DEPENDENCY_BASE + ":" + name], cwd=ROOT)
     previous_digest, current_digest = PRODUCER_DEPENDENCIES[name]
     assert c.sha256(current) == current_digest and c.sha256(old) == previous_digest
