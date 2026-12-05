@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from urllib.parse import unquote
 
 import pytest
 
@@ -27,7 +28,7 @@ def inputs(monkeypatch, tmp_path, *, complete=True):
     payloads["CALL_PLAN.private.json"] = v.canonical(plan)
     stamp = datetime.now(timezone.utc).replace(microsecond=0)
     runtime = {
-        "format": "amc-vertex-dev-runtime-v1",
+        "format": "amc-vertex-dev-runtime-v2",
         "operation_id": dev.OPERATION,
         "plan_sha256": plan["plan_sha256"],
         "source_commit": "a" * 40,
@@ -41,10 +42,10 @@ def inputs(monkeypatch, tmp_path, *, complete=True):
         "max_retries": 0,
         "process_timeout_seconds": 1500,
         "job_timeout_seconds": 1500,
-        "window_start": (stamp - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        "start_window_start": (stamp - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         if complete
         else None,
-        "window_end": (stamp + timedelta(seconds=1400)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        "start_window_end": (stamp + timedelta(seconds=3599)).strftime("%Y-%m-%dT%H:%M:%SZ")
         if complete
         else None,
         "model_budget_usd": "43",
@@ -94,7 +95,7 @@ def test_actual_preflight_pending_bindings_is_zero_call_with_real_environ(
     result = json.loads(capsys.readouterr().out)
     assert result["state"] == "LOCAL_PREFLIGHT_VALID_REMOTE_UNVERIFIED"
     assert "RELEASED_IMAGE_DIGEST" in result["pending_runtime_bindings"]
-    assert "ABSOLUTE_UTC_WINDOW" in result["pending_runtime_bindings"]
+    assert "ABSOLUTE_UTC_START_WINDOW" in result["pending_runtime_bindings"]
     assert result["rpc_submissions"] == 0 and result["paid_execution_authorized"] is False
     assert not list(tmp_path.rglob("operation.json"))
     assert os.environ.__class__.__name__ == "_Environ"
@@ -117,6 +118,17 @@ def test_actual_preflight_pending_bindings_is_zero_call_with_real_environ(
         "old-process-horizon",
         "old-task-horizon",
         "old-window",
+        "window-too-long",
+        "window-too-short",
+        "window-reversed",
+        "window-incomplete",
+        "window-date",
+        "window-zone",
+        "legacy-format",
+        "original-operation",
+        "original-job",
+        "original-plan",
+        "original-environment",
     ],
 )
 def test_invalid_runtime_stops_before_auth_or_storage(monkeypatch, tmp_path, capsys, bad):
@@ -130,7 +142,7 @@ def test_invalid_runtime_stops_before_auth_or_storage(monkeypatch, tmp_path, cap
     if bad == "wrapper":
         r["wrapper_sha256"] = "c" * 64
     if bad == "expiry":
-        r.update(window_start="2020-01-01T00:00:00Z", window_end="2020-01-01T00:29:00Z")
+        r.update(start_window_start="2020-01-01T00:00:00Z", start_window_end="2020-01-01T01:00:00Z")
     if bad == "retry":
         r["max_retries"] = 1
     if bad == "parallel":
@@ -146,9 +158,30 @@ def test_invalid_runtime_stops_before_auth_or_storage(monkeypatch, tmp_path, cap
     if bad == "old-task-horizon":
         r["job_timeout_seconds"] = 1800
     if bad == "old-window":
-        r["window_end"] = (
-            dev.parse_time(r["window_start"]) + timedelta(seconds=1800)
+        r["window_start"] = r.pop("start_window_start")
+        r["window_end"] = r.pop("start_window_end")
+    if bad in {"window-too-long", "window-too-short", "window-reversed"}:
+        r["start_window_end"] = (
+            dev.parse_time(r["start_window_start"])
+            + timedelta(seconds={"window-too-long": 3601, "window-too-short": 120, "window-reversed": -1}[bad])
         ).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if bad == "window-incomplete":
+        r["start_window_end"] = None
+    if bad == "window-date":
+        r["start_window_end"] = "2099-99-99T00:00:00Z"
+    if bad == "window-zone":
+        r["start_window_end"] = "2099-01-01T00:00:00+00:00"
+    if bad == "legacy-format":
+        r["format"] = "amc-vertex-dev-runtime-v1"
+    if bad == "original-operation":
+        r["operation_id"] = "op-amcreader-s2-20261205a"
+    if bad == "original-job":
+        r["job"] = "tlws-mf-amc-reader-s2-dev"
+    if bad == "original-plan":
+        r["plan_sha256"] = "d0f60fbf4869b18909b01cc75e7450b3ed7038177ccf056105194664624a8243"
+    if bad == "original-environment":
+        env["CLOUD_RUN_JOB"] = "tlws-mf-amc-reader-s2-dev"
+        env["CLOUD_RUN_EXECUTION"] = "tlws-mf-amc-reader-s2-dev-2twtn"
     p.write_bytes(v.canonical(r))
     monkeypatch.setattr(dev.sys, "platform", "linux")
 
@@ -163,7 +196,10 @@ def test_invalid_runtime_stops_before_auth_or_storage(monkeypatch, tmp_path, cap
     assert dev.main(args, environment=env) == 1
     out = capsys.readouterr().out
     assert "SYNTHETIC_SECRET_MARKER" not in out
-    assert json.loads(out)["rpc_submissions"] == 0
+    result = json.loads(out)
+    assert result["rpc_submissions"] == result["paid_submissions"] == 0
+    assert result["effect"] == "NO_VERTEX_SUBMISSION_THIS_INVOCATION"
+    assert not list(tmp_path.rglob("operation.json"))
 
 
 class HTTP:
@@ -228,7 +264,7 @@ class HTTP:
 
 @contextmanager
 def fake_wall(seconds, context):
-    assert 120 < seconds <= 1500
+    assert seconds == 1500
     yield
 
 
@@ -254,6 +290,14 @@ def test_actual_execute_main_complete_chain_and_reentry_no_provider_replay(
     provider = [u for u, _ in http.posts if u.startswith(v.ENDPOINT)]
     storage = [u for u, _ in http.posts if "storage.googleapis.com" in u]
     assert len(provider) == 18 and len(storage) == 39 and len(http.gets) == 10
+    assert dev.OPERATION == "op-amcreader-s2-20261205b"
+    assert dev.JOB == "tlws-mf-amc-reader-s2-dev-b"
+    prefix = runner.PREFIX + dev.OPERATION + "/"
+    assert all(unquote(u.rsplit("/", 1)[1]).startswith(prefix + "inputs/") for u, _ in http.gets)
+    assert all(
+        options["params"]["name"].startswith(prefix + "ledger/")
+        for u, options in http.posts if "storage.googleapis.com" in u
+    )
     assert result["paid_submissions"] == 9 and result["known_response_count"] == 9
     assert result["state"] == "COMPLETED_CANDIDATES_ONLY" and result["facts_accepted"] is False
     assert result["field_reference_scores"] == {"MATCH": 54}
@@ -264,14 +308,59 @@ def test_actual_execute_main_complete_chain_and_reentry_no_provider_replay(
     assert len([u for u, _ in http.posts if u.startswith(v.ENDPOINT)]) == 18
 
 
-@pytest.mark.parametrize("remaining", [121, 1400])
+def test_original_v1_operation_remains_rejected_even_with_recomputed_caller_hash(
+    monkeypatch, tmp_path, capsys
+):
+    r, p, _, env, _ = inputs(monkeypatch, tmp_path)
+    r.update(
+        format="amc-vertex-dev-runtime-v1",
+        operation_id="op-amcreader-s2-20261205a",
+        job="tlws-mf-amc-reader-s2-dev",
+        plan_sha256="d0f60fbf4869b18909b01cc75e7450b3ed7038177ccf056105194664624a8243",
+    )
+    r["window_start"] = r.pop("start_window_start")
+    r["window_end"] = r.pop("start_window_end")
+    p.write_bytes(v.canonical(r))
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("The consumed operation cannot authenticate or reopen history")
+
+    monkeypatch.setattr(runner, "attached_access", forbidden)
+    monkeypatch.setattr(runner.requests, "Session", forbidden)
+    assert dev.main(["execute", "--runtime", str(p), *approve(p)], environment=env) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["reason"] == "RUNTIME_SHAPE_INVALID"
+    assert result["rpc_submissions"] == result["paid_submissions"] == 0
+    assert not list(tmp_path.rglob("operation.json"))
+
+
+def test_original_model_plan_cannot_be_mixed_into_successor_inputs(
+    monkeypatch, tmp_path, capsys
+):
+    r, p, content, env, reply = inputs(monkeypatch, tmp_path)
+    current_plan = v.decode(content["CALL_PLAN.private.json"])
+    cases = [v.decode(content[c["id"] + ".private.json"]) for c in current_plan["cases"]]
+    old_plan = v.prepare_plan("op-amcreader-s2-20261205a", cases, runtime_identity=runner.IDENTITY)
+    content["CALL_PLAN.private.json"] = raw = v.canonical(old_plan)
+    row = next(x for x in r["inputs"] if x["filename"] == "CALL_PLAN.private.json")
+    row.update(bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+    p.write_bytes(v.canonical(r))
+    http = wire(monkeypatch, content, reply)
+    assert dev.main(["execute", "--runtime", str(p), *approve(p)], environment=env) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["reason"] == "INPUT_PLAN_INVALID"
+    assert not http.posts and not http.objects  # No intent, model call or comparison write.
+    assert result["rpc_submissions"] == result["paid_submissions"] == 0
+
+
+@pytest.mark.parametrize("remaining", [1, 121, 3600])
 def test_observed_token_actual_main_timer_precedes_auth_and_no_replay(
     monkeypatch, tmp_path, capsys, remaining
 ):
     r, p, content, env, reply = inputs(monkeypatch, tmp_path)
-    stamp = dev.parse_time(r["window_start"]) + timedelta(seconds=1)
-    r["window_end"] = (stamp + timedelta(seconds=remaining)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    p.write_bytes(v.canonical(r))
+    # Admission at the lower bound, mid-window or one second before its end
+    # still gets the same complete hard process horizon, never an extension.
+    stamp = dev.parse_time(r["start_window_end"]) - timedelta(seconds=remaining)
     attached = runner.attached_access
     http = wire(monkeypatch, content, reply)
     metadata = Session(
@@ -291,7 +380,7 @@ def test_observed_token_actual_main_timer_precedes_auth_and_no_replay(
         yield
 
     def authenticate():
-        assert walls == [remaining]  # The hard timer already covers authentication.
+        assert walls == [1500]  # The hard timer already covers authentication.
         return attached(metadata)
 
     monkeypatch.setattr(dev, "process_wall", bounded)
@@ -323,12 +412,12 @@ def test_observed_token_actual_main_timer_precedes_auth_and_no_replay(
     assert len([u for u, _ in http.posts if u.startswith(v.ENDPOINT)]) == 18
 
 
-@pytest.mark.parametrize("remaining", [-1, 0, 120])
-def test_near_or_expired_runtime_stops_before_metadata_or_intent(
-    monkeypatch, tmp_path, remaining
+@pytest.mark.parametrize("offset", [-3601, 0, 1])
+def test_before_or_expired_start_window_actual_main_has_zero_effects(
+    monkeypatch, tmp_path, capsys, offset
 ):
-    r, _, _, env, _ = inputs(monkeypatch, tmp_path)
-    end = dev.parse_time(r["window_end"])
+    r, p, _, env, _ = inputs(monkeypatch, tmp_path)
+    stamp = dev.parse_time(r["start_window_end"]) + timedelta(seconds=offset)
 
     def forbidden(*args, **kwargs):
         pytest.fail("No auth, timer, archive or model work after window admission fails")
@@ -337,8 +426,21 @@ def test_near_or_expired_runtime_stops_before_metadata_or_intent(
     monkeypatch.setattr(dev, "process_wall", forbidden)
     monkeypatch.setattr(runner, "attached_access", forbidden)
     monkeypatch.setattr(runner.requests, "Session", forbidden)
-    with pytest.raises(runner.Stop, match="RUNTIME_WINDOW_INVALID"):
-        dev.execute(r, env, {}, clock=lambda: end - timedelta(seconds=remaining))
+    execute = dev.execute
+    monkeypatch.setattr(
+        dev,
+        "execute",
+        lambda runtime, environment, context: execute(
+            runtime, environment, context, clock=lambda: stamp
+        ),
+    )
+    assert dev.main(["execute", "--runtime", str(p), *approve(p)], environment=env) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["reason"] == "RUNTIME_START_NOT_ADMITTED"
+    assert result["state"] == "LOCAL_VALIDATION_FAILED_NO_DISPATCH_THIS_INVOCATION"
+    assert result["effect"] == "NO_VERTEX_SUBMISSION_THIS_INVOCATION"
+    assert result["rpc_submissions"] == result["paid_submissions"] == 0
+    assert not list(tmp_path.rglob("operation.json"))
 
 
 @pytest.mark.parametrize("lifetime", [0, 1619, True, "1799"])

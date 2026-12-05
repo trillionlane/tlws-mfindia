@@ -184,17 +184,27 @@ zero task retries, the existing APP repository by immutable digest, a reviewed
 source commit and its actual installed wrapper hash. It rejects DSN, credential,
 password, secret, token and Cloud SDK environment overrides. Only attached-SA
 metadata authentication is used. Linux/Python 3.12 and the locked PDF/HTTP/schema
-dependency versions are checked before authentication. The model plan, corpus,
-prompt/schema, independent identity holds and economic bounds remain unchanged.
+dependency versions are checked before authentication. The corpus, requests,
+prompt/schema, independent identity holds and economic bounds remain unchanged;
+the current successor's operation/archive bindings and fingerprint are below.
 
-An explicit UTC window of at most 1,500 seconds is required. A POSIX process
-timer covers authentication, archive reads, all provider calls, journals and
+Runtime v2 requires `start_window_start` and `start_window_end`: an explicit UTC
+start-admission interval longer than 120 and at most 3,600 seconds. Admission is
+inclusive at its start and exclusive at its end. These timestamps must be set
+only after release/setup/preflight and review; no live window is supplied here.
+Once admitted, a separate fixed 1,500-second POSIX process timer covers
+authentication, archive reads, all provider calls, journals and
 comparison persistence. At expiry it emits only the strongest observed safe
 context when stderr is usable and exits 124 with `os._exit`; the library cannot
 catch the deadline and continue. There is no cleanup I/O, retry or new intent
 after expiry. The proposed Cloud Run task timeout is also 1,500 seconds. An
 external kill can prevent reporting; inspect the original ledger and retain
 UNKNOWN if its evidence cannot resolve the outcome.
+The latest possible completion is the start interval's end plus 1,500 seconds.
+Starting one second before the interval ends neither shortens nor extends that
+fixed process lifetime. A start outside the interval rejects before credentials,
+archive access or operation reservation. V1 `window_start`/`window_end` are not
+silently reinterpreted, and v1 runtime packets are rejected.
 
 Ten exact-generation archive GETs retrieve the plan and nine prepared cases.
 Only their already-reviewed selected-page requests go to Vertex. Up to 39
@@ -227,12 +237,14 @@ valid attached identity and token shape with 1,799 seconds remaining. This
 reproduces rejection by the original 1,920-second guard; the original benchmark's
 token lifetime was not retained, so this is not a reconstruction of its response.
 
-The bounded worker now admits at least 1,620 seconds of token lifetime and limits
-the **entire** process, task and approved UTC window to 1,500 seconds. The shared
+The token-only correction at `12c8d05` admitted at least 1,620 seconds of token
+lifetime and limited the **entire** process, task and v1 completion window to
+1,500 seconds. The current v2 successor retains the same process/task and token
+limits while separating the start interval described above. The shared
 constant ties token admission to the process cap plus the unchanged 120-second
 safety margin. The hard timer starts before metadata authentication and covers
-all archive reads, model requests, journals and comparison persistence. A shorter
-remaining UTC window shortens the timer further; authentication never extends it.
+all archive reads, model requests, journals and comparison persistence;
+authentication never extends it.
 The 1,800-second library batch ceiling remains an upper bound and cannot extend
 the worker's earlier hard exit. HTTP connect/read limits, identity/token shape
 checks, two metadata GETs, zero refreshes/retries and create-only history remain.
@@ -246,7 +258,7 @@ reporting is possible. It never resets an operation or authorizes another run.
 Changing the runner changes a source-authority member of the private model plan.
 Offline regeneration from the identical nine retained case payloads changes only
 `source_code_sha256.factsheet_vertex_run.py` and the derived plan fingerprint.
-The worker's new plan fingerprint is
+That token-only source's historical plan fingerprint is
 `d0f60fbf4869b18909b01cc75e7450b3ed7038177ccf056105194664624a8243`.
 Requests, corpus, model, prompt/schema, independent identity holds and economic
 bounds are unchanged. The historical plan, failed execution, diagnostic and ten
@@ -262,3 +274,38 @@ timer installation before authentication, actual CLI stage wiring and duplicate
 entry with no model replay. Real subprocess tests exercise the uncatchable timer
 during authentication, unknown submission and known response, including broken
 stderr. Synthetic responses establish wiring, not real model quality or spend.
+
+## One explicit successor, still source-only
+
+The current worker fixes `op-amcreader-s2-20261205b` and job
+`tlws-mf-amc-reader-s2-dev-b`, with runtime format
+`amc-vertex-dev-runtime-v2`. The original operation, job and v1 packet are denied;
+a caller recomputing a runtime hash cannot reopen them. A rehashed original
+model plan also cannot be mixed into successor inputs. No arbitrary operation,
+resource name, target, model or SQL interface is introduced, and no controller
+copy is added. Prior source and private evidence remain at their original commits
+and immutable files.
+
+The identical nine retained case files produce current plan fingerprint
+`cd2d92866b8d4bf17214d3e7c1f96f14e995a2f35a313c309a678ba711d389fa`.
+Compared with the token-only plan, only operation ID, operation/ledger archive
+prefixes and the derived fingerprint change. Requests, case hashes, model,
+identity holds and costs remain identical: nine generations and nine CountTokens,
+18 total RPCs, zero retries and the USD43 ceiling for the entire corpus.
+
+Input GETs and create-only ledger writes derive only from the fixed new prefix.
+The existing identity/predictor role can be reused. Future setup requires a
+separately reviewed new-prefix archive binding if absent, ten create-only input
+objects and an unarmed new job with the actual released source/image. Original
+inputs, expired job configuration and consumed execution/history stay untouched.
+There is no scheduler or runtime setup in this source change. Before any later
+single arm/RUN, freshly reconcile original effects and bind the actual immutable
+image, wrapper/plan/input hashes, numeric generations, exact job/identity/etag,
+UTC start interval and limits under separate explicit execution authority.
+
+Source regressions cover missing/malformed/reversed/oversized start intervals,
+early and expired starts, exact lower admission, one-second-before-end admission,
+fixed timer installation before authentication, old operation/plan/environment
+rejection and unchanged no-replay/ambiguous-outcome behavior. Synthetic transports
+prove mechanics and zero live effects, not provider quality or entitlement. This
+PR changes no cloud setup, paid execution, traffic, workflow or Sprint 3 scope.

@@ -1,7 +1,7 @@
 """One DEV comparison worker. Preflight is local-only; execution needs exact review.
 
 No scheduler, HTTP service, database, publication or implicit provider activation.
-The reviewed model plan stays unchanged; runtime bindings are a separate packet.
+The reviewed model requests stay unchanged; successor/runtime bindings are separate.
 """
 
 from __future__ import annotations
@@ -23,11 +23,12 @@ from urllib.parse import quote
 
 from mfdataindia.enrichment import factsheet_vertex as v, factsheet_vertex_run as runner
 
-PLAN_SHA = "d0f60fbf4869b18909b01cc75e7450b3ed7038177ccf056105194664624a8243"
-OPERATION = "op-amcreader-s2-20261205a"
-JOB = "tlws-mf-amc-reader-s2-dev"
+PLAN_SHA = "cd2d92866b8d4bf17214d3e7c1f96f14e995a2f35a313c309a678ba711d389fa"
+OPERATION = "op-amcreader-s2-20261205b"
+JOB = "tlws-mf-amc-reader-s2-dev-b"
 IMAGE_REPOSITORY = "asia-south1-docker.pkg.dev/trillionlane-dev/tlws-mf-data-dev/mfdataindia"
 MAX_PROCESS = runner.MAX_PROCESS_SECONDS
+MAX_START_WINDOW = 3600
 MAX_FILE = 8 * 1024 * 1024
 MAX_TOTAL = 32 * 1024 * 1024
 SHA = r"[0-9a-f]{64}"
@@ -46,8 +47,8 @@ KEYS = {
     "max_retries",
     "process_timeout_seconds",
     "job_timeout_seconds",
-    "window_start",
-    "window_end",
+    "start_window_start",
+    "start_window_end",
     "model_budget_usd",
     "inputs",
 }
@@ -74,6 +75,7 @@ CAUSES = {
     "RUNTIME_BINDING_INVALID",
     "RUNTIME_IMAGE_INVALID",
     "RUNTIME_WINDOW_INVALID",
+    "RUNTIME_START_NOT_ADMITTED",
     "RUNTIME_INPUTS_INVALID",
     "RUNTIME_APPROVAL_MISMATCH",
     "RUNTIME_ENVIRONMENT_INVALID",
@@ -103,13 +105,16 @@ def parse_time(value):
         isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", value),
         "RUNTIME_WINDOW_INVALID",
     )
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise runner.Stop("RUNTIME_WINDOW_INVALID") from None
 
 
 def validate_runtime(runtime, *, complete):
     require(isinstance(runtime, dict) and set(runtime) == KEYS, "RUNTIME_SHAPE_INVALID")
     require(
-        runtime["format"] == "amc-vertex-dev-runtime-v1"
+        runtime["format"] == "amc-vertex-dev-runtime-v2"
         and runtime["operation_id"] == OPERATION
         and runtime["plan_sha256"] == PLAN_SHA
         and runtime["runtime_identity"] == runner.IDENTITY
@@ -150,11 +155,12 @@ def validate_runtime(runtime, *, complete):
             and re.fullmatch(re.escape(IMAGE_REPOSITORY) + "@sha256:" + SHA, runtime["image"]),
             "RUNTIME_IMAGE_INVALID",
         )
-    if runtime["window_start"] is None and runtime["window_end"] is None:
-        pending.append("ABSOLUTE_UTC_WINDOW")
+    if runtime["start_window_start"] is None and runtime["start_window_end"] is None:
+        pending.append("ABSOLUTE_UTC_START_WINDOW")
     else:
-        start, end = parse_time(runtime["window_start"]), parse_time(runtime["window_end"])
-        require(120 < (end - start).total_seconds() <= MAX_PROCESS, "RUNTIME_WINDOW_INVALID")
+        start = parse_time(runtime["start_window_start"])
+        end = parse_time(runtime["start_window_end"])
+        require(120 < (end - start).total_seconds() <= MAX_START_WINDOW, "RUNTIME_WINDOW_INVALID")
     rows = runtime["inputs"]
     require(isinstance(rows, list) and len(rows) == 10, "RUNTIME_INPUTS_INVALID")
     names = set()
@@ -408,12 +414,13 @@ def execute(runtime, environment, context, *, clock=now):
         execution=environment["CLOUD_RUN_EXECUTION"],
     )
     stamp = clock()
-    remaining = (parse_time(runtime["window_end"]) - stamp).total_seconds()
     require(
-        parse_time(runtime["window_start"]) <= stamp and 120 < remaining <= MAX_PROCESS,
-        "RUNTIME_WINDOW_INVALID",
+        parse_time(runtime["start_window_start"]) <= stamp < parse_time(runtime["start_window_end"]),
+        "RUNTIME_START_NOT_ADMITTED",
     )
-    with process_wall(min(MAX_PROCESS, remaining), context):
+    # V2 admits one process start, not a completion deadline. Even a start just
+    # before the exclusive end gets only this fixed horizon, before auth begins.
+    with process_wall(MAX_PROCESS, context):
         context.update(stage="attached_identity")
         access = runner.attached_access()  # Never reached by preflight.
         storage = Storage(access)
