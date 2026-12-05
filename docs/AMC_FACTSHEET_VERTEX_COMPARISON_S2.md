@@ -111,10 +111,11 @@ Primary references, checked 5 December 2026:
 
 ## Future runtime and stop behavior
 
-The unwired `factsheet_vertex_run.execute_reviewed` seam is exercised with fake
-provider transports and real temporary journals only. There is no API, CLI,
-scheduler or job that activates it. Live transport requires a durable GCS ledger;
-ephemeral local history cannot authorize Cloud Run execution.
+The `factsheet_vertex_run.execute_reviewed` seam is exercised with fake provider
+transports and real temporary journals during preparation. The separate DEV
+worker below requires a reviewed runtime packet and explicit invocation; no API,
+scheduler or job is activated by adding its source. Live transport requires a
+durable GCS ledger; ephemeral history cannot authorize Cloud Run execution.
 
 Proposed attached identity:
 `tlws-mf-amc-reader-bench-dev@trillionlane-dev.iam.gserviceaccount.com`.
@@ -162,3 +163,58 @@ Provider-free tests establish mechanics only. They do not prove Vertex
 entitlement, real response version, model recovery quality, native PostgreSQL
 behavior, live ingestion or consumer acceptance. Required hosted CI, source/plan
 review, runtime setup and paid execution remain distinct gates.
+
+## Bounded DEV worker
+
+`python -m mfdataindia.enrichment.factsheet_vertex_dev` is the proposed APP-image
+entrypoint. `preflight --runtime runtime.private.json --local-plan-dir prepared`
+checks the exact approved model-plan hash and ten local input payload hashes.
+It initializes no credentials or HTTP sessions, spends no operation and reports
+all missing image/generation/window bindings as unverified. It cannot certify
+cloud access or authorize payment. The original preparation CLI is unchanged.
+
+`execute --approved-runtime-sha256 <reviewed-runtime-hash>` requires a complete
+runtime packet, either `--runtime` or the snapshotted environment variable
+`MFDATA_VERTEX_RUNTIME_JSON`. The hash binds exact bytes; its presence is not
+itself a human approval. A separately authorized operator must configure and
+invoke the one reviewed job after source, release, setup and paid decisions.
+
+The worker fixes DEV, Asia South 1, the dedicated identity, one task/parallelism,
+zero task retries, the existing APP repository by immutable digest, a reviewed
+source commit and its actual installed wrapper hash. It rejects DSN, credential,
+password, secret, token and Cloud SDK environment overrides. Only attached-SA
+metadata authentication is used. Linux/Python 3.12 and the locked PDF/HTTP/schema
+dependency versions are checked before authentication. The model plan, corpus,
+prompt/schema, independent identity holds and economic bounds remain unchanged.
+
+An explicit UTC window of at most 1,800 seconds is required. A POSIX process
+timer covers authentication, archive reads, all provider calls, journals and
+comparison persistence. At expiry it emits only the strongest observed safe
+context when stderr is usable and exits 124 with `os._exit`; the library cannot
+catch the deadline and continue. There is no cleanup I/O, retry or new intent
+after expiry. The proposed Cloud Run task timeout is also 1,800 seconds. An
+external kill can prevent reporting; inspect the original ledger and retain
+UNKNOWN if its evidence cannot resolve the outcome.
+
+Ten exact-generation archive GETs retrieve the plan and nine prepared cases.
+Only their already-reviewed selected-page requests go to Vertex. Up to 39
+create-only ledger POSTs cover the 38 successful engine records plus one compact
+comparison summary. On an engine failure the comparison is skipped and its
+single stop record stays within 39. Unknown calls or create outcomes are never
+retried. Raw model responses remain private; logs contain bounded statuses,
+counters and bindings, never quotes or arbitrary provider/exception text.
+
+Environment image/source declarations are consistency checks, not independent
+Cloud Run attestations. Before paid dispatch, the operator must freshly read
+the actual job definition and bind its image digest, OCI source label, identity,
+configuration and argument/env hash to the final runtime packet. The wrapper's
+own installed source hash and the frozen model plan are checked inside the
+container. A changed released image or merged SHA requires a matching reviewed
+runtime packet; no unverified `latest` tag or placeholder generation can execute.
+
+Use the existing normal review/Verify and `prepare-image` release mechanisms;
+no new release workflow is introduced. Local image smokes use `--network=none`.
+The local candidate image is not a published registry artifact. Source merge,
+MAIN certification, image publication, dedicated job/identity/grants/input
+staging and the paid execution are still separate future stages. No scheduler,
+serving traffic, database or publication change is part of this comparison.
