@@ -1,0 +1,145 @@
+# AMC reader Sprint 2: zero-call comparison preparation
+
+This additive comparison prepares review candidates from retained SBI Flexicap,
+ABSL Large Cap and Abakkus Small Cap PDF pages. It does not activate a reader,
+change an ingestion allocation, publish a fact, or authorize a paid run. The
+Sprint 1 reader, source policies and default entrypoints are unchanged.
+
+`scripts/prepare_amc_vertex_benchmark.py` has preparation only, with no execution
+flag. It validates retained source/catalogue/issuer bytes through Sprint 1,
+serializes at most four explicitly selected physical pages in an isolated PDF
+worker, and emits create-only private case files, a deterministic run plan and a
+zero-call receipt. No credential lookup, metadata request, Vertex/CountTokens
+call, remote journal or database connection occurs. Failure produces a fixed
+value-free diagnostic and nonzero exit; existing outputs are never overwritten.
+
+The private manifest binds each original SHA-256, retained catalogue version and
+hash, identity original where available, physical pages, manual field references
+and expected identity status/reason. Requests include selected PDF pages and
+numbered source text with a derived-page-to-original-page map. Catalogue bytes,
+issuer records, manual expected answers and credentials are excluded from model
+input. Source instructions are treated as untrusted document content.
+
+The proposed corpus has six editions (September references and historical August
+holdouts for three AMCs) and three wrong-target controls (scheme, Direct plan and
+month). The historical holdouts were already known to legacy parsers; they are
+not a claim about unseen model training data. Wrong units, BER/TER substitution,
+missing evidence/data and schema corruption are additional provider-free controls.
+
+## Proposed provider contract and bounds
+
+The only model resource is
+`projects/trillionlane-dev/locations/global/publishers/google/models/gemini-3.5-flash-lite`,
+at `https://aiplatform.googleapis.com/v1/`. Only `countTokens` and `generateContent`
+are supported. The response `modelVersion` must match that exact model ID; a
+different version stops the operation. This pins the vendor model identifier,
+not immutable vendor weights. No model/region fallback, redirect, grounding,
+tools, cached-content creation or SDK retry is enabled.
+
+| Bound | Proposed value |
+| --- | --- |
+| Corpus | 9 cases; at most 4 pages per call, actual 2 or 3 |
+| Vertex RPCs | 9 CountTokens + 9 generations = 18, within hard cap 24 |
+| Output | 8,192 tokens including thinking and visible output; MINIMAL thinking |
+| Input estimate guard | Stop before generation if CountTokens exceeds 32,768 |
+| Batch admission window | 1,800 seconds, checked before each submission; stop when too little time remains |
+| HTTP timeouts | 5-second connect; 30-second CountTokens / 90-second generation read timeout |
+| Payload/response | 24 MiB request, 256 KiB response, 128 KiB selected page text |
+| PDF | Existing 16 MiB/400-page original, 45-second parent / 30-second CPU worker limits; at most four serialized pages |
+| Retries/refresh | Zero RPC/storage retries, zero redirects and zero token refresh after initial acquisition |
+
+HTTP timeouts are connect/read limits, not a measured real-provider wall-clock
+guarantee. No new submission is allowed once the batch window is exhausted. A
+separate reviewed runtime must enforce its overall process deadline. A future
+paid approval must also pin an absolute UTC window, immutable image, reviewed
+source and exact run-plan hash. Those bindings are unverified in preparation.
+
+## Evidence and economics
+
+Six required fields use a constrained response schema plus strict local parsing:
+closing AUM, BER, TER, primary benchmark, managers and scheme risk. Quotes, source
+hashes, physical pages, line spans, explicit units and dates are checked against
+the retained source through Sprint 1 validation. Model values must agree with
+independent parser semantics to be corroborated. A grounded value without those
+semantics is a `GROUNDED_REVIEW_CANDIDATE`, requiring independent review; a manual
+reference match alone does not accept a fact. Model output never supplies an
+identity verdict. ABSL and Abakkus remain held without their issuer bridges.
+Report field recovery, identity and consumer acceptance separately.
+
+The frozen price profile uses global standard USD0.30/million input and
+USD2.50/million output including thinking. If estimated input stays at 32,768
+and all 8,192 output tokens are used, nine generations cost **USD0.2727936**
+under those assumptions. This is a conditional planning estimate, not guaranteed
+billing: multimodal CountTokens estimates can differ from actual usage.
+
+The deliberately conservative model reserve assumes the full documented
+1,048,576-token context plus 8,192 output tokens for every generation, pricing
+**every token at USD4.50/million** (the published global Priority output rate,
+higher than the proposed standard rates). Nine calls reserve USD42.799104,
+rounded to **USD43**. No credits or cached-token discounts are assumed. Taxes,
+FX, runner and archive costs are separate. CountTokens is documented no-charge,
+but is still a separately authorized provider request. Actual paid spend and all
+Vertex requests in preparation are zero. Pricing must be refreshed before a
+later paid decision; a local hash is not an approval.
+
+Primary references, checked 5 December 2026:
+
+- [Model ID and context](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-5-flash-lite)
+- [Global standard and Priority pricing](https://cloud.google.com/model-garden/pricing)
+- [CountTokens estimates and pricing](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/capabilities/get-token-count)
+- [Output limit includes thinking](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/capabilities/content-generation-parameters)
+- [Structured response schema](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/capabilities/control-generated-output)
+
+## Future runtime and stop behavior
+
+The unwired `factsheet_vertex_run.execute_reviewed` seam is exercised with fake
+provider transports and real temporary journals only. There is no API, CLI,
+scheduler or job that activates it. Live transport requires a durable GCS ledger;
+ephemeral local history cannot authorize Cloud Run execution.
+
+Proposed attached identity:
+`tlws-mf-amc-reader-bench-dev@trillionlane-dev.iam.gserviceaccount.com`.
+It is absent in the read-only preparation inventory. The existing predictor
+custom-role definition contains only `aiplatform.endpoints.predict`; it may be
+reused for a separately approved binding to the new identity. Its current
+TrillionAI principal has unrelated privileges and is not borrowed. IAM predict
+permission itself is broader than one publisher; the transport additionally
+restricts one reviewed endpoint/model. No key, user-credential or impersonation
+fallback exists. No database or secret access is required.
+
+The existing private archive would need only object get/create permissions under
+the exact reviewed operation prefix `amc-reader-vertex/s2/<operation-id>/`.
+No bucket-wide listing, delete or overwrite is proposed. Runtime identity,
+bindings, input uploads, immutable job image and process deadline are separate
+setup decisions, and remain unapplied. Setup approval would not authorize paid
+inference. The private review packet records the exact proposed bindings.
+
+One create-only `operation.json` spends the operation before any model request.
+Each CountTokens/generation intent must persist before its call. For nine cases,
+successful execution uses 38 journal creates (operation + 36 intents/responses +
+completion); one best-effort stop receipt makes the maximum 39. These storage
+requests and the two initial metadata requests are separate from the 18 Vertex
+RPCs; input staging/reads require their own reviewed bounds. Only selected page
+bundles are sent to the model. Raw responses remain in the private ledger.
+
+| Observation | Outcome / permitted next action |
+| --- | --- |
+| Local validation fails before reservation | Correct local input; no Vertex submission in this invocation |
+| Existing, partial or unconfirmed operation record | Prior effects unknown; inspect original history only |
+| Intent persistence fails | No next call; preserve existing records; inspect only |
+| Call response is absent/transport outcome uncertain | Submission possible; stop whole batch; no replay |
+| Response received, later journal/validation fails | Retain known response/effect and counters; stop; no replay |
+| All replies captured and validated | Candidates only; independent review, no fact publication |
+
+Diagnostic journal failure never replaces the strongest in-memory submission
+knowledge. Arbitrary exceptions/provider responses are not diagnostic reason
+codes. A missing/corrupt journal is not permission to rerun, reset an operation,
+change identity, create alternate history or assume no cost/effect. Read-only
+inspection of original provider/storage evidence is required after uncertainty;
+if evidence cannot resolve it, retain UNKNOWN. The preparation CLI never creates
+this remote operation history or spends the proposed operation.
+
+Provider-free tests establish mechanics only. They do not prove Vertex
+entitlement, real response version, model recovery quality, native PostgreSQL
+behavior, live ingestion or consumer acceptance. Required hosted CI, source/plan
+review, runtime setup and paid execution remain distinct gates.
