@@ -23,14 +23,29 @@ header or raw provider/request/response body is retained. Read, parse, cleanup o
 stop-receipt failure cannot turn the original rejection/possible submission into
 no submission. Retries and authentication refresh remain zero.
 
-This is not a new runtime allocation. The fixed consumed operation/job/plan
-constants are deliberately unchanged. New wire payloads and source hashes need a
-fresh, independently reviewed corpus plan and explicit worker allocation before
-a later release/run decision; do not blindly refresh the consumed plan. Historical
-attempts and ledgers remain immutable. A future first SBI case must be the first
-of the same nine corpus cases, not an extra probe that gets generated again.
-No source activation, publication, database, IAM, scheduler or paid action is
-authorized by this candidate.
+The combined successor source reuses the same wrapper with explicit C bindings:
+`op-amcreader-s2-20261206c`, `tlws-mf-amc-reader-s2-dev-c`, and plan fingerprint
+`43f3131d01ffa6f7528b36bb32bb08b358886fdf17c3edece550730fff5a9a11`.
+The reviewed nine-case corpus and order are unchanged; only the provider schema
+and dependent request/source fingerprints change. A/B runtimes and plans remain
+rejected, including caller-rehashed or mixed input combinations. Their consumed
+jobs and immutable ledger history must never be reset or replayed.
+
+This source binding is not live setup or execution. Publish no intermediate
+image that still pins consumed B. A later image must contain the reviewed
+combined source and C constants. Exact merged source/image digests, ten actual
+input generations, scoped prefix access, Ready unarmed job and an absolute UTC
+window must pass their separate evidence/review gates before one arm and RUN.
+No window or image digest is invented here.
+
+The first existing `sbi-2026-09` case is first within the same nine-case corpus,
+not an extra paid probe to repeat. Existing transport/token/model/usage/finish/
+JSON/strict-schema failures stop before case two. A valid but withheld field
+comparison is still recorded, not silently accepted or a newly invented quality
+stop. Preserve the 9+9 submissions, USD43 total model reserve, 1,500-second hard
+process/task cap, zero retries and existing source/identity holds. No fact,
+database, traffic, source-acquisition or schedule change is part of this source
+candidate. The schema simplification remains unverified against the provider.
 
 References checked 6 December 2026:
 
