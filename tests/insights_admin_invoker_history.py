@@ -36,7 +36,8 @@ FILES = {
 
 # Two exact current dependency files only. Preserve every historical pin and
 # recipe, then let the existing predecessor chain run. Never runtime authority.
-FILELOCK_BASE = "504139d9466976ea34f82c86c45626dc3a1d5a38"
+# Keep the reference on MAIN ancestry; squash merges discard PR-only parents.
+FILELOCK_BASE = "dd6e71c606089b94a4d0ebb95464c760bbf8cc98"
 FILELOCK_FILES = {
     "uv.lock": (
         "8e301cf64125793fc4644aca548c824c4bab94f82262aba79752688f83697343",

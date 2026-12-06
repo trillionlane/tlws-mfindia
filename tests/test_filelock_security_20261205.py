@@ -2,6 +2,7 @@
 
 from importlib.metadata import version
 import hashlib
+import importlib.util
 from pathlib import Path
 import subprocess
 import sys
@@ -10,7 +11,7 @@ import tomllib
 from filelock import FileLock
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE = "504139d9466976ea34f82c86c45626dc3a1d5a38"
+BASE = "dd6e71c606089b94a4d0ebb95464c760bbf8cc98"
 
 
 def test_only_filelock_distribution_changes_and_all_other_pins_are_preserved():
@@ -61,6 +62,51 @@ def test_dependency_history_is_exact_finite_and_never_accepts_tampered_bytes(tmp
             assert previous(name, raw) is raw
     assert previous(str(tmp_path / "uv.lock"), b"unlisted") == b"unlisted"
     assert previous("README.md", b"unlisted") == b"unlisted"
+
+
+def test_dependency_history_survives_squash_without_pr_objects(tmp_path):
+    # Local Git objects only. A PR checkout can contain commits that a normal
+    # squash merge does not retain, even when both checkouts fetch full history.
+    main_parent = "dd6e71c606089b94a4d0ebb95464c760bbf8cc98"
+    pr_only = "504139d9466976ea34f82c86c45626dc3a1d5a38"
+    repo = tmp_path / "main-only"
+
+    def git(*args, input=None):
+        return subprocess.check_output(
+            ["git", "-C", str(repo), *args], input=input, timeout=15
+        )
+
+    subprocess.run(["git", "init", "--quiet", str(repo)], check=True, timeout=15)
+    git("fetch", "--quiet", "--no-tags", "--depth=1", str(ROOT), main_parent)
+    git("fetch", "--quiet", "--no-tags", "--depth=1", str(ROOT), "HEAD")
+    tree = git("rev-parse", "FETCH_HEAD^{tree}").decode().strip()
+    squash = git(
+        "-c", "user.name=Synthetic history fixture",
+        "-c", "user.email=history@example.invalid",
+        "-c", "commit.gpgsign=false",
+        "commit-tree", tree, "-p", main_parent,
+        input=b"Synthetic squash, no publication or runtime authority\n",
+    ).decode().strip()
+    git("update-ref", "HEAD", squash)
+    assert git("rev-parse", "HEAD^{tree}").decode().strip() == tree
+    assert git("show", "-s", "--format=%P", "HEAD").decode().strip() == main_parent
+    assert subprocess.run(
+        ["git", "-C", str(repo), "cat-file", "-e", pr_only + "^{commit}"],
+        capture_output=True, timeout=15,
+    ).returncode != 0
+
+    spec = importlib.util.spec_from_file_location(
+        "isolated_filelock_history", ROOT / "tests/insights_admin_invoker_history.py"
+    )
+    history = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(history)
+    history.ROOT = repo
+    for name, (current_hash, old_hash) in history.FILELOCK_FILES.items():
+        current = (ROOT / name).read_bytes()
+        assert hashlib.sha256(current).hexdigest() == current_hash
+        restored = history.previous(name, current)
+        assert hashlib.sha256(restored).hexdigest() == old_hash
+        assert restored == git("show", main_parent + ":" + name)
 
 
 def test_native_lock_excludes_another_process_and_can_be_reacquired(tmp_path):
