@@ -593,6 +593,84 @@ def test_attached_identity_only_and_no_token_lookup_after_wrong_identity():
     assert len(s.calls) == 2 and all(not k[1]["allow_redirects"] for k in s.calls)
 
 
+def test_observed_1799_second_token_is_valid_for_bounded_worker():
+    s = Session(
+        [
+            Response(text=run.IDENTITY),
+            Response(
+                {
+                    "token_type": "Bearer",
+                    "expires_in": 1799,
+                    "access_token": "SYNTHETIC_SECRET_MARKER",
+                }
+            ),
+        ]
+    )
+    access = run.attached_access(s)
+    assert access.email == run.IDENTITY
+    assert "SYNTHETIC_SECRET_MARKER" not in repr(access)
+    assert len(s.calls) == 2
+
+
+@pytest.mark.parametrize("lifetime", [1620, 1799, 3600])
+def test_token_admission_retains_two_minute_margin_over_entire_process(lifetime):
+    from mfdataindia.enrichment import factsheet_vertex_dev as dev
+
+    assert dev.MAX_PROCESS == run.MAX_PROCESS_SECONDS == 1500
+    assert run.TOKEN_SAFETY_MARGIN_SECONDS == 120
+    assert run.MIN_TOKEN_LIFETIME_SECONDS == dev.MAX_PROCESS + 120
+    s = Session(
+        [
+            Response(text=run.IDENTITY),
+            Response({"token_type": "Bearer", "expires_in": lifetime, "access_token": "safe"}),
+        ]
+    )
+    assert run.attached_access(s).email == run.IDENTITY
+    assert len(s.calls) == 2
+
+
+@pytest.mark.parametrize("lifetime", [-1, 0, 1, 120, 1500, 1619, True, False, 1799.0, "1799", None])
+def test_short_expired_or_invalid_token_stops_without_refresh(lifetime):
+    s = Session(
+        [
+            Response(text=run.IDENTITY),
+            Response(
+                {
+                    "token_type": "Bearer",
+                    "expires_in": lifetime,
+                    "access_token": "SYNTHETIC_SECRET_MARKER",
+                }
+            ),
+        ]
+    )
+    with pytest.raises(run.Stop, match="ATTACHED_TOKEN_UNVERIFIED") as error:
+        run.attached_access(s)
+    assert len(s.calls) == 2
+    assert "SYNTHETIC_SECRET_MARKER" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"expires_in": "missing"},
+        {"token_type": "bearer"},
+        {"token_type": None},
+        {"access_token": ""},
+        {"access_token": "x" * 8193},
+        {"access_token": True},
+    ],
+)
+def test_other_token_shape_guards_remain_strict(change):
+    value = {"token_type": "Bearer", "expires_in": 1799, "access_token": "safe"}
+    value.update(change)
+    if value["expires_in"] == "missing":
+        del value["expires_in"]
+    s = Session([Response(text=run.IDENTITY), Response(value)])
+    with pytest.raises(run.Stop, match="ATTACHED_TOKEN_UNVERIFIED"):
+        run.attached_access(s)
+    assert len(s.calls) == 2
+
+
 def test_real_transport_boundary_fixed_origin_no_retries_no_redirects():
     s = Session([Response({"totalTokens": 3})])
     t = run.VertexHTTP(run.Access(run.IDENTITY, "synthetic-token"), session=s)

@@ -30,7 +30,7 @@ def new_modules():
 
 def test_exact_security_patch_versions_and_both_distribution_artifact_hashes():
     assert version("pypdf") == "6.21.4"
-    assert version("filelock") == "4.2.1"
+    assert version("filelock") == "4.3.3"
     lock = tomllib.loads((ROOT / "uv.lock").read_text())
     expected = {
         "pypdf": (
@@ -39,9 +39,9 @@ def test_exact_security_patch_versions_and_both_distribution_artifact_hashes():
             "c8817e3f888d47a087872ded69812c1ef30cacb871d6e053e0c00bbaf0bc2163",
         ),
         "filelock": (
-            "4.2.1",
-            "7be2662e9e826b9bba28afc0f843a123280d799a2ea44bb5d35ccec67905ae44",
-            "c4c937ccac2a813cee448e662a56366cfb374c0f8702e75f295c412cc1c5d5a3",
+            "4.3.3",
+            "a03c1dac54ffe24bd0e8478b37aa19d8f89186a9ccc90e2acac88ad809deb3b3",
+            "91d2427a74e2a5e78a1c94fc348dc8803b5f3f64dc5d6e6bab10bad29278650f",
         ),
     }
     for name, (wanted, wheel, source) in expected.items():
@@ -160,7 +160,7 @@ def test_new_uti_engine_seals_every_retained_security_ancestor(monkeypatch, modu
 def test_filelock_mutual_exclusion_timeout_and_reacquisition(tmp_path):
     from filelock import FileLock, Timeout
 
-    assert version("filelock") == "4.2.1"
+    assert version("filelock") == "4.3.3"
     first, second = FileLock(tmp_path / "synthetic.lock"), FileLock(tmp_path / "synthetic.lock")
     with first:
         with pytest.raises(Timeout):

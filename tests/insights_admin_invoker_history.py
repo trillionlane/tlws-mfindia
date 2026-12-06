@@ -34,6 +34,20 @@ FILES = {
     ),
 }
 
+# Two exact current dependency files only. Preserve every historical pin and
+# recipe, then let the existing predecessor chain run. Never runtime authority.
+FILELOCK_BASE = "504139d9466976ea34f82c86c45626dc3a1d5a38"
+FILELOCK_FILES = {
+    "uv.lock": (
+        "8e301cf64125793fc4644aca548c824c4bab94f82262aba79752688f83697343",
+        "2d043415e945fbdfcad39660232f61b445f468d6dde8a7b23feb3e17515d5101",
+    ),
+    "tests/test_dependency_security_20261024.py": (
+        "91dbe9f321c5e69121d9117038c132ca828f6bcb5d83edd8be911fbd713739fe",
+        "1e7dc2e2679c745587ca738b7a5b75af7440f4488f0726ad29e5a0cac4f589c3",
+    ),
+}
+
 
 @lru_cache(maxsize=len(FILES))
 def _original_bytes(name):
@@ -41,6 +55,10 @@ def _original_bytes(name):
 
 
 def previous(name, data):
+    dependency = FILELOCK_FILES.get(name)
+    if dependency is not None and hashlib.sha256(data).hexdigest() == dependency[0]:
+        data = subprocess.check_output(["git", "show", f"{FILELOCK_BASE}:{name}"], cwd=ROOT)
+        assert hashlib.sha256(data).hexdigest() == dependency[1], name
     hashes = FILES.get(name)
     if hashes is None or hashlib.sha256(data).hexdigest() != hashes[0]:
         return data
