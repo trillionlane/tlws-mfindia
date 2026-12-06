@@ -33,11 +33,12 @@ workflow, release control or AMC token-correction source changes.
 
 The current security tests pin both new artifact hashes. The existing finite
 test-history helper admits only the exact new lockfile and updated installed-pin
-test hashes, restores their verified `504139d` predecessor bytes, then applies the
+test hashes, restores their verified predecessor bytes from stable MAIN ancestor
+`dd6e71c606089b94a4d0ebb95464c760bbf8cc98`, then applies the
 unchanged historical recipes. The historical PDF-only test and its assertions are
 unchanged. The producer-dependency history test applies this same explicit inverse
 before its old assertions. Tampered and unlisted bytes are never restored.
-A separate raw current-lock comparison against `504139d` proves all packages and
+A separate raw current-lock comparison against that same MAIN ancestor proves all packages and
 metadata except filelock remain identical, including the project declaration.
 No historical hash is refreshed or general byte normalizer added.
 Offline CacheControl round trips and cross-process lock exclusion/reacquisition
@@ -49,3 +50,20 @@ the replacement PR192 head is pushed once for ordinary full Verify. Updated-head
 PostgreSQL, contracts, audit, credentials, images and admission remain required
 before any normal merge/release. No audit ignores, skips, limit increases, paid
 call, benchmark replay, deployment or Sprint 3 activation is part of this repair.
+
+## MAIN squash-history correction, 6 December
+
+MAIN Verify [47606483446/1](https://github.com/trillionlane/tlws-mfindia/actions/runs/47606483446)
+failed 26 historical preservation checks after PR192 was squash-merged. The
+helper referenced intermediate PR commit `504139d`, which was present in the PR
+history but absent from the MAIN-only checkout. Full-history checkout does not
+make an unmerged PR parent part of MAIN ancestry.
+
+Both historical files at `dd6e71c` are byte-identical to their `504139d` versions
+and match the existing pinned hashes. Only the helper's reference and the
+matching security-test baseline change; current and historical dependency pins,
+byte hashes, restoration conditions and tamper rejection stay intact. The new
+local Git regression preserves the candidate tree in a synthetic squash commit
+on the stable MAIN parent, excludes PR-only objects, and exercises the real
+restoration helper. Existing tests still exercise normal repository history.
+No workflow, runtime, lockfile, release gate or cloud configuration changes.
