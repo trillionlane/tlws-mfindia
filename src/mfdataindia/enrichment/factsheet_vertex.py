@@ -115,7 +115,11 @@ def decode(raw):
 
 
 def schema():
-    """Provider Schema subset; strict independent validation remains authoritative."""
+    """Provider shape only; cardinality stays in strict independent validation.
+
+    Nested array bounds can increase provider decoder complexity. Their removal
+    is a compatibility candidate, not a diagnosis of a particular HTTP 400.
+    """
     span = {
         "type": "OBJECT",
         "properties": {
@@ -132,7 +136,7 @@ def schema():
             "field": {"type": "STRING", "enum": list(reader.FIELDS)},
             "status": {"type": "STRING", "enum": ["candidate", "unavailable", "conflict"]},
             "value": {"type": "STRING", "nullable": True},
-            "names": {"type": "ARRAY", "items": {"type": "STRING"}, "maxItems": 15},
+            "names": {"type": "ARRAY", "items": {"type": "STRING"}},
             "raw_value": {"type": "STRING", "nullable": True},
             "unit": {
                 "type": "STRING",
@@ -145,7 +149,7 @@ def schema():
                 "enum": ["MISSING", "AMBIGUOUS", "TARGET_MISMATCH", "UNSUPPORTED"],
                 "nullable": True,
             },
-            "evidence": {"type": "ARRAY", "items": span, "maxItems": 8},
+            "evidence": {"type": "ARRAY", "items": span},
         },
         "required": [
             "field",
@@ -161,7 +165,7 @@ def schema():
     }
     return {
         "type": "OBJECT",
-        "properties": {"fields": {"type": "ARRAY", "items": field, "minItems": 6, "maxItems": 6}},
+        "properties": {"fields": {"type": "ARRAY", "items": field}},
         "required": ["fields"],
     }
 

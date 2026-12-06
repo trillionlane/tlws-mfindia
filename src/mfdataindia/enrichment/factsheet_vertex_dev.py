@@ -1,7 +1,7 @@
 """One DEV comparison worker. Preflight is local-only; execution needs exact review.
 
 No scheduler, HTTP service, database, publication or implicit provider activation.
-The reviewed model requests stay unchanged; successor/runtime bindings are separate.
+Model requests and successor/runtime bindings require separate exact review.
 """
 
 from __future__ import annotations
@@ -65,6 +65,7 @@ PUBLIC_KEYS = {
     "known_response_count",
     "unknown_submission_possible",
     "diagnostic_persistence_failed",
+    "provider_diagnostic",
     "source_commit",
     "image",
     "execution",

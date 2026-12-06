@@ -26,6 +26,33 @@ PREFIX = "amc-reader-vertex/s2/"
 MAX_PROCESS_SECONDS = 1500
 TOKEN_SAFETY_MARGIN_SECONDS = 120
 MIN_TOKEN_LIFETIME_SECONDS = MAX_PROCESS_SECONDS + TOKEN_SAFETY_MARGIN_SECONDS
+MAX_ERROR_RESPONSE_BYTES = 16384
+PROVIDER_STATUSES = frozenset(
+    {
+        "INVALID_ARGUMENT",
+        "UNAUTHENTICATED",
+        "PERMISSION_DENIED",
+        "NOT_FOUND",
+        "RESOURCE_EXHAUSTED",
+        "DEADLINE_EXCEEDED",
+        "INTERNAL",
+        "UNAVAILABLE",
+    }
+)
+# Exact known request fields only. Never copy arbitrary provider paths/messages.
+PROVIDER_FIELDS = {
+    alias: canonical
+    for canonical, alias in (
+        ("generationConfig.responseSchema", "generation_config.response_schema"),
+        ("generationConfig.responseMimeType", "generation_config.response_mime_type"),
+        ("generationConfig.maxOutputTokens", "generation_config.max_output_tokens"),
+        (
+            "generationConfig.thinkingConfig.thinkingLevel",
+            "generation_config.thinking_config.thinking_level",
+        ),
+    )
+    for alias in (alias, canonical)
+}
 
 
 REASONS = frozenset(
@@ -70,6 +97,73 @@ REASONS = frozenset(
 
 class Stop(ValueError):
     """Fixed value-free reason only."""
+
+
+def provider_diagnostic(response):
+    """Bound the one error read; diagnostics never replace its original HTTP cause."""
+    diagnostic = {
+        "http_status": response.status_code
+        if type(response.status_code) is int and 100 <= response.status_code <= 599
+        else None,
+        "provider_status": None,
+        "field_paths": [],
+        "body_state": "UNAVAILABLE",
+    }
+    try:
+        raw = response.raw.read(MAX_ERROR_RESPONSE_BYTES + 1, decode_content=True)
+        if len(raw) > MAX_ERROR_RESPONSE_BYTES:
+            return {**diagnostic, "body_state": "OVERSIZE"}
+        diagnostic["body_state"] = "INVALID_JSON"
+        payload = v.decode(raw)
+        diagnostic["body_state"] = "INVALID_SHAPE"
+        if not isinstance(payload, dict) or not isinstance(payload.get("error"), dict):
+            return diagnostic
+        error = payload["error"]
+        diagnostic["body_state"] = "PARSED"
+        if isinstance(error.get("status"), str) and error["status"] in PROVIDER_STATUSES:
+            diagnostic["provider_status"] = error["status"]
+        details = error.get("details", [])
+        if not isinstance(details, list):
+            return diagnostic
+        for detail in details[:8]:
+            if (
+                not isinstance(detail, dict)
+                or detail.get("@type") != "type.googleapis.com/google.rpc.BadRequest"
+            ):
+                continue
+            violations = detail.get("fieldViolations", [])
+            if not isinstance(violations, list):
+                continue
+            for violation in violations[:8]:
+                field = violation.get("field") if isinstance(violation, dict) else None
+                if isinstance(field, str) and field in PROVIDER_FIELDS:
+                    diagnostic["field_paths"].append(PROVIDER_FIELDS[field])
+        diagnostic["field_paths"] = sorted(set(diagnostic["field_paths"]))
+    except BaseException:
+        pass  # Keep the original value-free status even if reading/parsing fails.
+    return diagnostic
+
+
+class ProviderStop(Stop):
+    def __init__(self, reason, diagnostic):
+        super().__init__(reason)
+        # Immutable safe projection; never retain the response or token object.
+        self._diagnostic = (
+            diagnostic["http_status"],
+            diagnostic["provider_status"],
+            tuple(diagnostic["field_paths"]),
+            diagnostic["body_state"],
+        )
+
+    @property
+    def diagnostic(self):
+        status, provider_status, fields, body_state = self._diagnostic
+        return {
+            "http_status": status,
+            "provider_status": provider_status,
+            "field_paths": list(fields),
+            "body_state": body_state,
+        }
 
 
 def require(condition, reason):
@@ -143,6 +237,7 @@ class VertexHTTP:
         raw = v.canonical(body)
         require(len(raw) <= v.MAX_REQUEST, "REQUEST_BYTE_BOUND")
         timeout = 30 if method == "countTokens" else 90
+        failure = None
         try:
             with self.session.post(
                 v.ENDPOINT + ":" + method,
@@ -163,21 +258,25 @@ class VertexHTTP:
                     408: "PROVIDER_DEADLINE",
                     429: "QUOTA_REJECTED",
                 }
-                require(
-                    response.status_code == 200,
-                    code.get(
+                if response.status_code != 200:
+                    reason = code.get(
                         response.status_code,
                         "REDIRECT_REJECTED"
                         if 300 <= response.status_code < 400
                         else "PROVIDER_FAILED",
-                    ),
-                )
+                    )
+                    failure = ProviderStop(reason, provider_diagnostic(response))
+                    raise failure
                 content = response.raw.read(v.MAX_RESPONSE + 1, decode_content=True)
                 require(len(content) <= v.MAX_RESPONSE, "RESPONSE_BYTE_BOUND")
                 return v.decode(content)
         except Stop:
+            if failure is not None:
+                raise failure from None
             raise
         except BaseException:
+            if failure is not None:
+                raise failure from None  # Response cleanup cannot erase a known rejection.
             raise Stop("TRANSPORT_OUTCOME_UNKNOWN") from None
 
 
@@ -379,6 +478,8 @@ def execute_reviewed(
             if isinstance(error, Stop) and str(error) in REASONS
             else "LOCAL_OR_LEDGER_FAILURE"
         )
+        if isinstance(error, ProviderStop):
+            result["provider_diagnostic"] = error.diagnostic
         if result["rpc_submissions"]:
             result["state"] = (
                 "SUBMISSION_UNKNOWN_STOP"
