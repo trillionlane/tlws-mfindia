@@ -1,11 +1,13 @@
 """Trusted read-only composition for explicit custom sustainability screens."""
 from time import perf_counter
+from typing import Annotated
 
-from fastapi import Depends, HTTPException, Path, Request
+from fastapi import Depends, HTTPException, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 import psycopg
 
+from mfdataindia.api import fund_roster
 from mfdataindia.api.app import _REQUEST_METRICS
 from mfdataindia.datasets.policy import DatasetError
 from . import exposure_app, values_policy as policy, values_reads as reads, values_schemas as schemas
@@ -25,7 +27,7 @@ def create_app(dsn=None):
         if request.query_params:
             raise HTTPException(422, detail='INVALID_VALUES_QUERY')
 
-    def run(callback):
+    def run(callback, *, unavailable='VALUES_READ_UNAVAILABLE'):
         metrics = _REQUEST_METRICS.get()
         waiting = perf_counter()
         try:
@@ -50,7 +52,7 @@ def create_app(dsn=None):
                 'VALUES_EVIDENCE_DIFFERS', 'EXPOSURE_READ_MODEL_DIFFERS',
             }
             status = 422 if reason == 'INVALID_VALUES_QUERY' else 404 if reason == 'EXPOSURE_FUND_NOT_FOUND' else 503
-            raise HTTPException(status, detail=reason if reason in allowed else 'VALUES_READ_UNAVAILABLE') from None
+            raise HTTPException(status, detail=reason if reason in allowed else unavailable) from None
         except DatasetError as error:
             reason = str(error)
             allowed = {
@@ -58,9 +60,9 @@ def create_app(dsn=None):
                 'DATASET_READER_IDENTITY_UNSAFE', 'DATASET_READ_PROFILE_UNSAFE',
                 'DATASET_INSTALLED_READER_PROFILE_UNSAFE', 'DATASET_RELATION_CHANGED',
             }
-            raise HTTPException(503, detail=reason if reason in allowed else 'VALUES_READ_UNAVAILABLE') from None
+            raise HTTPException(503, detail=reason if reason in allowed else unavailable) from None
         except (psycopg.Error, ValueError, TypeError):
-            raise HTTPException(503, detail='VALUES_READ_UNAVAILABLE') from None
+            raise HTTPException(503, detail=unavailable) from None
 
     errors = {status: {'model': schemas.ValuesError} for status in (404, 422, 503)}
 
@@ -73,5 +75,16 @@ def create_app(dsn=None):
              responses=errors, dependencies=[Depends(parameters)])
     def summary(code: int = Path(gt=0, lt=2**31)):
         return run(lambda conn: reads.summary(conn, code))
+
+    @app.get(
+        fund_roster.PATH,
+        response_model=fund_roster.FundRosterPage,
+        responses={status: {'model': fund_roster.FundRosterError} for status in (404, 409, 503)},
+    )
+    def fund_roster_page(query: Annotated[fund_roster.FundRosterQuery, Query()]):
+        if query.after_code is not None and query.expected_revision is None:
+            raise HTTPException(422, detail='FUND_ROSTER_EXPECTED_REVISION_REQUIRED')
+        return run(lambda conn: fund_roster.read_page(conn, query),
+                   unavailable='FUND_ROSTER_READ_UNAVAILABLE')
 
     return app
