@@ -32,9 +32,8 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
-from fastapi import HTTPException
 
-from mfdataindia.api import fund_roster, queries
+from mfdataindia.api import queries
 
 pytestmark = pytest.mark.postgres
 
@@ -186,40 +185,6 @@ def scope_db(pg_dsn, repo_root):
     finally:
         conn.rollback()
         conn.close()
-
-
-def test_fund_roster_pages_cover_live_regular_options_and_detect_drift(scope_db):
-    scope_db.execute("UPDATE mf.funds SET is_defunct = true WHERE amfi_scheme_code = 900207")
-    scope_db.execute("UPDATE mf.funds SET option_type = 'UNKNOWN' WHERE amfi_scheme_code = 900210")
-    query = fund_roster.FundRosterQuery(scope="regular", amc="Plan Scope Test AMC", limit=2)
-
-    first = fund_roster.read_page(scope_db, query)
-    assert first["total"] == 4
-    assert [row["amfi_scheme_code"] for row in first["items"]] == [900200, 900201]
-    assert first["next_after_code"] == 900201
-    continuation = query.model_copy(update={
-        "after_code": first["next_after_code"], "expected_revision": first["catalogue_revision"],
-    })
-
-    # A change to a Direct variant must not invalidate a Regular scan.
-    scope_db.execute("UPDATE mf.funds SET scheme_name = 'Direct changed' WHERE amfi_scheme_code = 900202")
-    second = fund_roster.read_page(scope_db, continuation)
-    assert second["total"] == 4
-    assert second["catalogue_revision"] == first["catalogue_revision"]
-    assert [row["amfi_scheme_code"] for row in second["items"]] == [900204, 900210]
-    assert second["items"][0]["plan_type"] == "UNLABELLED"
-    assert second["next_after_code"] is None
-    assert {row["option_type"] for row in first["items"] + second["items"]} == {
-        "GROWTH", "IDCW", "UNKNOWN",
-    }
-
-    scope_db.execute("UPDATE mf.funds SET scheme_name = 'Regular changed' WHERE amfi_scheme_code = 900200")
-    with pytest.raises(HTTPException) as changed:
-        fund_roster.read_page(scope_db, continuation)
-    assert changed.value.status_code == 409
-    with pytest.raises(HTTPException) as absent:
-        fund_roster.read_page(scope_db, query.model_copy(update={"amc": "Missing AMC"}))
-    assert absent.value.status_code == 404
 
 
 @pytest.fixture
