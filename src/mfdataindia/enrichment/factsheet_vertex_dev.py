@@ -1,7 +1,7 @@
 """One DEV comparison worker. Preflight is local-only; execution needs exact review.
 
 No scheduler, HTTP service, database, publication or implicit provider activation.
-The reviewed model requests stay unchanged; successor/runtime bindings are separate.
+Model requests and successor/runtime bindings require separate exact review.
 """
 
 from __future__ import annotations
@@ -23,9 +23,9 @@ from urllib.parse import quote
 
 from mfdataindia.enrichment import factsheet_vertex as v, factsheet_vertex_run as runner
 
-PLAN_SHA = "cd2d92866b8d4bf17214d3e7c1f96f14e995a2f35a313c309a678ba711d389fa"
-OPERATION = "op-amcreader-s2-20261205b"
-JOB = "tlws-mf-amc-reader-s2-dev-b"
+PLAN_SHA = "43f3131d01ffa6f7528b36bb32bb08b358886fdf17c3edece550730fff5a9a11"
+OPERATION = "op-amcreader-s2-20261206c"
+JOB = "tlws-mf-amc-reader-s2-dev-c"
 IMAGE_REPOSITORY = "asia-south1-docker.pkg.dev/trillionlane-dev/tlws-mf-data-dev/mfdataindia"
 MAX_PROCESS = runner.MAX_PROCESS_SECONDS
 MAX_START_WINDOW = 3600
@@ -65,6 +65,7 @@ PUBLIC_KEYS = {
     "known_response_count",
     "unknown_submission_possible",
     "diagnostic_persistence_failed",
+    "provider_diagnostic",
     "source_commit",
     "image",
     "execution",

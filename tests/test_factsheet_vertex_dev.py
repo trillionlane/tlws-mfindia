@@ -290,8 +290,8 @@ def test_actual_execute_main_complete_chain_and_reentry_no_provider_replay(
     provider = [u for u, _ in http.posts if u.startswith(v.ENDPOINT)]
     storage = [u for u, _ in http.posts if "storage.googleapis.com" in u]
     assert len(provider) == 18 and len(storage) == 39 and len(http.gets) == 10
-    assert dev.OPERATION == "op-amcreader-s2-20261205b"
-    assert dev.JOB == "tlws-mf-amc-reader-s2-dev-b"
+    assert dev.OPERATION == "op-amcreader-s2-20261206c"
+    assert dev.JOB == "tlws-mf-amc-reader-s2-dev-c"
     prefix = runner.PREFIX + dev.OPERATION + "/"
     assert all(unquote(u.rsplit("/", 1)[1]).startswith(prefix + "inputs/") for u, _ in http.gets)
     assert all(
@@ -306,6 +306,36 @@ def test_actual_execute_main_complete_chain_and_reentry_no_provider_replay(
     second = json.loads(capsys.readouterr().out)
     assert second["effect"] == "UNKNOWN_PRIOR_OPERATION"
     assert len([u for u, _ in http.posts if u.startswith(v.ENDPOINT)]) == 18
+
+
+@pytest.mark.parametrize("mix", ["operation", "job", "plan", "all"])
+def test_consumed_b_runtime_is_rejected_before_credentials_or_storage(
+    monkeypatch, tmp_path, capsys, mix
+):
+    r, p, _, env, _ = inputs(monkeypatch, tmp_path)
+    old = {
+        "operation_id": "op-amcreader-s2-20261205b",
+        "job": "tlws-mf-amc-reader-s2-dev-b",
+        "plan_sha256": "cd2d92866b8d4bf17214d3e7c1f96f14e995a2f35a313c309a678ba711d389fa",
+    }
+    keys = (
+        list(old)
+        if mix == "all"
+        else [{"operation": "operation_id", "job": "job", "plan": "plan_sha256"}[mix]]
+    )
+    r.update({key: old[key] for key in keys})
+    p.write_bytes(v.canonical(r))
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Consumed or mixed B cannot authenticate or reopen history")
+
+    monkeypatch.setattr(runner, "attached_access", forbidden)
+    monkeypatch.setattr(runner.requests, "Session", forbidden)
+    assert dev.main(["execute", "--runtime", str(p), *approve(p)], environment=env) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["reason"] == "RUNTIME_BINDING_INVALID"
+    assert result["rpc_submissions"] == result["paid_submissions"] == 0
+    assert not list(tmp_path.rglob("operation.json"))
 
 
 def test_original_v1_operation_remains_rejected_even_with_recomputed_caller_hash(
@@ -334,13 +364,14 @@ def test_original_v1_operation_remains_rejected_even_with_recomputed_caller_hash
     assert not list(tmp_path.rglob("operation.json"))
 
 
+@pytest.mark.parametrize("consumed", ["op-amcreader-s2-20261205a", "op-amcreader-s2-20261205b"])
 def test_original_model_plan_cannot_be_mixed_into_successor_inputs(
-    monkeypatch, tmp_path, capsys
+    monkeypatch, tmp_path, capsys, consumed
 ):
     r, p, content, env, reply = inputs(monkeypatch, tmp_path)
     current_plan = v.decode(content["CALL_PLAN.private.json"])
     cases = [v.decode(content[c["id"] + ".private.json"]) for c in current_plan["cases"]]
-    old_plan = v.prepare_plan("op-amcreader-s2-20261205a", cases, runtime_identity=runner.IDENTITY)
+    old_plan = v.prepare_plan(consumed, cases, runtime_identity=runner.IDENTITY)
     content["CALL_PLAN.private.json"] = raw = v.canonical(old_plan)
     row = next(x for x in r["inputs"] if x["filename"] == "CALL_PLAN.private.json")
     row.update(bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())

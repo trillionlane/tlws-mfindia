@@ -1,5 +1,59 @@
 # AMC reader Sprint 2: zero-call comparison preparation
 
+## 6 December HTTP 400 remediation candidate
+
+The first generation in the one-shot DEV comparison returned HTTP 400 after
+CountTokens succeeded. The deployed transport did not retain the error body;
+existing audit evidence did not recover its detailed complaint. Schema complexity
+is a hypothesis, not a confirmed diagnosis. `MINIMAL` is documented as supported.
+
+This source candidate removes only four provider-side cardinality constraints:
+the six-element array's `minItems`/`maxItems`, names' `maxItems=15`, and evidence's
+`maxItems=8`. Types, property names, required properties, enums, nullable values,
+prompt, model and token limits remain unchanged. `ModelReply`, `ModelField`,
+`SourceSpan` and the independent source/identity comparison still enforce the
+exact six distinct fields, names/span bounds, types, units, dates and grounding.
+Provider acceptance and useful model output remain unverified.
+
+Non-200 responses get one bounded read of at most 16,384 bytes plus a one-byte
+oversize witness. The existing receipt and public outcome can carry only numeric
+HTTP status, a fixed provider-status enum, exact allowlisted request-field paths
+and a fixed parse-state enum. No free-form message, description, arbitrary path,
+header or raw provider/request/response body is retained. Read, parse, cleanup or
+stop-receipt failure cannot turn the original rejection/possible submission into
+no submission. Retries and authentication refresh remain zero.
+
+The combined successor source reuses the same wrapper with explicit C bindings:
+`op-amcreader-s2-20261206c`, `tlws-mf-amc-reader-s2-dev-c`, and plan fingerprint
+`43f3131d01ffa6f7528b36bb32bb08b358886fdf17c3edece550730fff5a9a11`.
+The reviewed nine-case corpus and order are unchanged; only the provider schema
+and dependent request/source fingerprints change. A/B runtimes and plans remain
+rejected, including caller-rehashed or mixed input combinations. Their consumed
+jobs and immutable ledger history must never be reset or replayed.
+
+This source binding is not live setup or execution. Publish no intermediate
+image that still pins consumed B. A later image must contain the reviewed
+combined source and C constants. Exact merged source/image digests, ten actual
+input generations, scoped prefix access, Ready unarmed job and an absolute UTC
+window must pass their separate evidence/review gates before one arm and RUN.
+No window or image digest is invented here.
+
+The first existing `sbi-2026-09` case is first within the same nine-case corpus,
+not an extra paid probe to repeat. Existing transport/token/model/usage/finish/
+JSON/strict-schema failures stop before case two. A valid but withheld field
+comparison is still recorded, not silently accepted or a newly invented quality
+stop. Preserve the 9+9 submissions, USD43 total model reserve, 1,500-second hard
+process/task cap, zero retries and existing source/identity holds. No fact,
+database, traffic, source-acquisition or schedule change is part of this source
+candidate. The schema simplification remains unverified against the provider.
+
+References checked 6 December 2026:
+
+- [Structured-output complexity and supported constraints](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/capabilities/control-generated-output)
+- [Flash-Lite model and supported thinking level](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-5-flash-lite)
+
+The earlier preparation and release records below retain their historical scope.
+
 This additive comparison prepares review candidates from retained SBI, ABSL and
 Abakkus PDF pages. It does not activate a reader,
 change an ingestion allocation, publish a fact, or authorize a paid run. The
