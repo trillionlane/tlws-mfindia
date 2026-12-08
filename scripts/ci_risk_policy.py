@@ -10,7 +10,7 @@ import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-MODES = frozenset({'docs', 'targeted', 'full'})
+MODES = frozenset({'docs', 'targeted', 'routine', 'full'})
 WEB = frozenset('src/mfdataindia/web/' + name for name in (
     'index.html', 'fund.html', 'compare.html', 'style.css', 'index.js', 'fund.js',
     'compare.js', 'compare-cart.js', 'theme.js',
@@ -117,8 +117,9 @@ def environment_plan(environ=os.environ, *, root=ROOT):
     event_path = Path(environ['GITHUB_EVENT_PATH'])
     if event_path.stat().st_size > 4 * 1024 * 1024:
         raise ValueError('oversize GitHub event')
-    return plan(environ['GITHUB_EVENT_NAME'], json.loads(event_path.read_text()),
-                environ['GITHUB_SHA'], root=root)
+    from ci_routine_policy import routine_plan
+    return routine_plan(environ['GITHUB_EVENT_NAME'], json.loads(event_path.read_text()),
+                        environ['GITHUB_SHA'], root=root)
 
 
 def verify_plan(value, environ=os.environ):
@@ -132,6 +133,9 @@ def verify_plan(value, environ=os.environ):
 def required_ids(job, mode, inventory):
     if mode not in MODES or job not in {'tests', 'verify'}:
         raise ValueError('invalid CI route')
+    if mode == 'routine':
+        return {row['id']: 'full' in row['modes'] and not (job == 'tests' and row['id'] == 'original_6')
+                for row in inventory[job]}
     return {row['id']: mode in row['modes'] for row in inventory[job]}
 
 

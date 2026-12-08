@@ -28,6 +28,7 @@ WORKFLOW_NAME = "Verify"
 WORKFLOW_PATH = ".github/workflows/verify.yml"
 ARTIFACT_PREFIX = "release-admission"
 PACKET_FORMAT = "tlws-mfdata-release-admission-v1"
+ROUTINE_PACKET_FORMAT = "tlws-mfdata-release-admission-v2"
 CORE_JOBS = {
     "plan": "Plan CI coverage",
     "tests": "PostgreSQL tests, contracts, and audit",
@@ -124,13 +125,22 @@ def build_packet(plan, context, job_results, *, plan_valid=True, plan_error=None
     ref = context.get("ref")
     mode = plan.get("mode")
     source_verified = not blockers
+    routine = mode == "routine" and plan.get("version") == 2
+    if routine:
+        from ci_routine_policy import validate_release_plan
+        if event == 'push':
+            try:
+                validate_release_plan(plan, candidate)
+            except ValueError:
+                blockers.append('routine release plan is invalid')
+                source_verified = False
     release_candidate = bool(source_verified and event == "push" and ref == "refs/heads/main"
-                             and mode == "full" and plan.get("base") is None
+                             and ((mode == "full" and plan.get("base") is None) or routine)
                              and plan["checkout"] == candidate)
     if source_verified and not release_candidate:
         scope = f"SOURCE_VERIFIED_{str(mode).upper()}"
     elif release_candidate:
-        scope = "MAIN_RELEASE_CANDIDATE_FULL"
+        scope = "MAIN_RELEASE_CANDIDATE_ROUTINE" if routine else "MAIN_RELEASE_CANDIDATE_FULL"
     else:
         scope = "REJECTED"
 
@@ -159,7 +169,7 @@ def build_packet(plan, context, job_results, *, plan_valid=True, plan_error=None
         scope = "REJECTED"
 
     packet = {
-        "format": PACKET_FORMAT,
+        "format": ROUTINE_PACKET_FORMAT if routine else PACKET_FORMAT,
         "repository": {"name": context.get("repository"), "id": context.get("repository_id")},
         "workflow": {
             "name": context.get("workflow"),
@@ -340,7 +350,7 @@ def _packet_from_archive(raw):
 
 
 def validate_packet(packet, *, run_id, run_attempt, candidate_sha):
-    if not isinstance(packet, dict) or packet.get("format") != PACKET_FORMAT:
+    if not isinstance(packet, dict) or packet.get("format") not in {PACKET_FORMAT, ROUTINE_PACKET_FORMAT}:
         raise AdmissionError("unsupported release-admission packet")
     signature = packet.get("packet_sha256")
     unsigned = {key: value for key, value in packet.items() if key != "packet_sha256"}
@@ -362,17 +372,26 @@ def validate_packet(packet, *, run_id, run_attempt, candidate_sha):
     plan = packet.get("ci_plan")
     if not isinstance(plan, dict) or digest(plan) != packet.get("ci_plan_binding"):
         raise AdmissionError("packet CI plan binding mismatch")
-    if plan != {"version": 1, "event": "push", "checkout": candidate_sha,
-                "head": candidate_sha, "base": None, "paths": [], "mode": "full"}:
+    routine = packet['format'] == ROUTINE_PACKET_FORMAT
+    if routine:
+        from ci_routine_policy import validate_release_plan
+        try:
+            validate_release_plan(plan, candidate_sha)
+        except ValueError as exc:
+            raise AdmissionError('release requires a valid automatic routine main plan') from exc
+    elif plan != {"version": 1, "event": "push", "checkout": candidate_sha,
+                  "head": candidate_sha, "base": None, "paths": [], "mode": "full"}:
         raise AdmissionError("release requires the complete automatic main-push plan")
     if packet.get("event") != "push" or packet.get("ref") != "refs/heads/main":
         raise AdmissionError("release requires automatic main verification")
     if packet.get("expected_checks") != list(CORE_JOBS.values()) \
             or packet.get("observed_checks") != {name: "success" for name in CORE_JOBS.values()}:
         raise AdmissionError("packet check aggregation is incomplete")
-    if packet.get("accepted_exclusions") != [] or packet.get("blocking_reasons") != []:
+    exclusions = accepted_exclusions(plan) if routine else []
+    if packet.get("accepted_exclusions") != exclusions or packet.get("blocking_reasons") != []:
         raise AdmissionError("release packet contains exclusions or blockers")
-    if packet.get("verification_scope") != "MAIN_RELEASE_CANDIDATE_FULL" \
+    scope = "MAIN_RELEASE_CANDIDATE_ROUTINE" if routine else "MAIN_RELEASE_CANDIDATE_FULL"
+    if packet.get("verification_scope") != scope \
             or packet.get("source_verified") is not True \
             or packet.get("release_candidate_eligible") is not True:
         raise AdmissionError("packet is not a main release candidate")
@@ -811,7 +830,6 @@ def consume(api, *, repository, run_id, run_attempt, candidate_sha):
                 or job.get("status") != "completed" or job.get("conclusion") != "success":
             raise AdmissionError(f"required job {job.get('name')} is stale, partial or unsuccessful")
     core = [job for job in jobs if job.get("name") in set(CORE_JOBS.values())]
-    _policy().require_full_policy_jobs(core)
 
     artifact_name = f"{ARTIFACT_PREFIX}-{run_id}-{run_attempt}"
     artifact_doc = api.json(f"repos/{encoded_repo}/actions/runs/{run_id}/artifacts?per_page=100")
@@ -837,6 +855,11 @@ def consume(api, *, repository, run_id, run_attempt, candidate_sha):
                           "designated archive bytes differ")
     packet = _packet_from_archive(archive)
     validate_packet(packet, run_id=run_id, run_attempt=run_attempt, candidate_sha=tested_sha)
+    if packet['format'] == ROUTINE_PACKET_FORMAT:
+        from ci_routine_policy import require_routine_jobs
+        require_routine_jobs(core)
+    else:
+        _policy().require_full_policy_jobs(core)
     exception, checked = (_dev_once_evidence(api, encoded_repo, candidate_sha, run, attempt,
                                             jobs, matches[0], packet) if dev_once else ({}, None))
 

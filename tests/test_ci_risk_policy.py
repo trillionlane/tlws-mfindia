@@ -289,7 +289,9 @@ def test_actual_workflow_preserves_names_full_sequence_and_main_policy_without_p
         assert by_id['policy']['run'] == 'python scripts/ci_risk_policy.py validate'
         for row in MANIFEST[key]:
             step = by_id[row['id']]
-            if row['modes'] == ['full']:
+            if key == 'tests' and row['id'] == 'original_5':
+                assert step['if'] == "${{ needs.plan.outputs.mode == 'full' || needs.plan.outputs.mode == 'routine' }}"
+            elif row['modes'] == ['full']:
                 assert step['if'] == "${{ needs.plan.outputs.mode == 'full' }}"
             elif row['modes'] == ['targeted', 'full']:
                 assert step['if'] == "${{ needs.plan.outputs.mode != 'docs' }}"

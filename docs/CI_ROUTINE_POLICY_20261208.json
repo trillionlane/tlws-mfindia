@@ -1,0 +1,59 @@
+{
+  "format": "mfdata-ci-routine-policy-review-v1",
+  "base": "a1d31f3a70a4a0d8d43b921451010a7f92fd6da3",
+  "purpose": "Avoid the full PostgreSQL remainder for bounded routine source changes while preserving focused native tests, all units, relevant native modules, image/contract/audit gates and exact-run release admission.",
+  "existing_run": {
+    "id": 48088653272,
+    "mutation": "NONE; terminal evidence retained separately"
+  },
+  "modes": {
+    "docs": "Existing prose-only PR policy unchanged.",
+    "targeted": "Existing fixed web-only PR policy unchanged.",
+    "routine": "Version-2 source-bound plan. All non-PostgreSQL tests, existing early focused native partition, baseline PostgreSQL integration module and statically affected native test modules. Full remainder is explicitly excluded.",
+    "full": "Existing full two-part collection unchanged; no skip injection or suite reduction."
+  },
+  "full_required": [
+    "Manual workflow_dispatch always requests FULL.",
+    "Unknown/unsupported paths, missing source history, a push spanning more than the direct first-parent main transition, deletions, type changes, symlinks, executable files or gitlinks.",
+    "25 or more changed files, 1000 or more added-plus-removed lines, binary/unreadable change statistics.",
+    "Any workflow, CI/release/operator script, dependency lock/manifest, image/build, migration/SQL, contract or configuration change.",
+    "Any store, review/auth/privilege, ingestion, job, analytics or NSE source namespace change.",
+    "Source files with policy/schema/allocation/privilege/security/publication/installer/source-version/source-revision/identity/controller/operation/publisher/profile boundaries, package initializer or store module changes.",
+    "Changed Python code without a statically mapped test module, or unreadable/unparseable import graph.",
+    "Shared RO-01 role/installation fixture test changes; dynamic runtime source changes. The selector is a conservative file/import policy, not a proof of arbitrary Python runtime dependency semantics; reviewers can require explicit FULL for a breaking change beyond these static rules."
+  ],
+  "routine_selection": {
+    "eligible": "Bounded regular non-executable feature Python files or test modules, prose and the existing reviewed web assets, subject to all FULL-required exclusions.",
+    "dependencies": "Transitive static imports, relative imports and exact literal module/file references over tracked source/tests; never execute candidate code to build the graph. Every dynamic loader test module remains selected itself; non-test dynamic helpers retain dependent modules. Ordinary consumers are selected when actual changed source or fixtures reach them, not because an unrelated test in an imported fixture file uses dynamic loading.",
+    "focused": "Existing run_ci_tests.py focused partition remains first. The routine remainder verifies exactly the same complete collection inventory before excluding unrelated native cases.",
+    "units": "All non-postgres tests remain selected, including policy, authorization, preservation and source-binding regressions.",
+    "native": "All tests in every affected module plus the baseline native module, excluding only the already successful focused node IDs.",
+    "receipt": "Create-only receipt records source plan binding, complete inventory, selected IDs, excluded native IDs and full_native_acceptance=false. Failure or missing collection creates no success receipt."
+  },
+  "required_gates": [
+    "Plan CI coverage",
+    "PostgreSQL tests, contracts, and audit",
+    "Test, audit, and build",
+    "Release admission"
+  ],
+  "required_noncollection_checks": "All current lint, versioned contracts, read-only tool checks, dependency audit, credential scan, production and restore/tools images and packaged entrypoint checks remain mandatory for routine source changes.",
+  "admission": {
+    "historical": "V1 FULL packets and their sole reduced-check skip retain their exact prior meaning and validation.",
+    "routine": "V2 packet names MAIN_RELEASE_CANDIDATE_ROUTINE, binds candidate/base/checkout/change inventory/test modules and permits exactly the full-remainder exclusion. The consumer verifies the exact successful attempt/job/artifact/source/current-main bindings and every required job step.",
+    "claims": "Routine release eligibility is an explicit reviewed policy change; it is not complete native-suite evidence, deployed state, permission enablement or consumer acceptance.",
+    "failures": "A missing/failed focused, routine, audit, image, contract or cleanup step rejects admission. No continue-on-error, force success or gate-variable workaround."
+  },
+  "historical_source": "Only the four exact current workflow/policy/admission/current-policy-test files are restored to the pinned main parent in a finite test-only inverse. Unknown bytes still flow to the existing strict predecessor assertions. No historical hash or assertion is overwritten.",
+  "measurement": "Retain existing MAIN run phase durations separately. Use real collected node IDs to report routine unit/native selections and excluded full work. Selection-only fixtures prove routing, not native database compatibility or a hosted wall-clock SLA. First actual eligible routine hosted duration must be reported honestly rather than inferred from node counts.",
+  "excluded_effects": [
+    "current Verify mutation",
+    "deployment",
+    "schema installation",
+    "paid provider calls",
+    "data publication",
+    "IAM",
+    "schedule changes",
+    "AMFI identifier correction",
+    "NSE changes"
+  ]
+}

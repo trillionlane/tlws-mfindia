@@ -56,6 +56,8 @@ def _original_bytes(name):
 
 
 def previous(name, data):
+    from ci_routine_history import previous as routine_previous
+    data = routine_previous(name, data)
     dependency = FILELOCK_FILES.get(name)
     if dependency is not None and hashlib.sha256(data).hexdigest() == dependency[0]:
         data = subprocess.check_output(["git", "show", f"{FILELOCK_BASE}:{name}"], cwd=ROOT)
