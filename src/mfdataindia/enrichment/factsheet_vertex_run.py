@@ -57,6 +57,7 @@ PROVIDER_FIELDS = {
 
 REASONS = frozenset(
     {
+        "PROFILE_FORBIDDEN",
         "ATTACHED_IDENTITY_MISMATCH",
         "ATTACHED_TOKEN_UNAVAILABLE",
         "ATTACHED_TOKEN_UNVERIFIED",
@@ -224,10 +225,23 @@ def attached_access(session=None):
             session.close()
 
 
+def reviewed_profile(name):
+    """Literal source allowlist, not caller-selected URLs/models or dynamic imports."""
+    if name == "legacy":
+        return v
+    if name == "hdfc-pro-review-v1":
+        from mfdataindia.enrichment import hdfc_review_vertex
+
+        return hdfc_review_vertex
+    raise Stop("PROFILE_FORBIDDEN")
+
+
 class VertexHTTP:
-    def __init__(self, access, *, session=None):
+    def __init__(self, access, *, session=None, profile="legacy"):
         require(access.email == IDENTITY, "ATTACHED_IDENTITY_MISMATCH")
         self.access = access
+        self.profile_name = profile
+        self.profile = reviewed_profile(profile)
         self.session = session or requests.Session()
         self.session.trust_env = False
         self.session.mount("https://", requests.adapters.HTTPAdapter(max_retries=0))
@@ -240,7 +254,7 @@ class VertexHTTP:
         failure = None
         try:
             with self.session.post(
-                v.ENDPOINT + ":" + method,
+                self.profile.ENDPOINT + ":" + method,
                 data=raw,
                 headers={
                     "Authorization": "Bearer " + self.access.token,
@@ -304,10 +318,17 @@ class FileLedger:
 class GCSLedger:
     """Future immutable history in the existing archive, exact operation prefix only."""
 
-    def __init__(self, operation_id, access, *, session=None):
+    def __init__(self, operation_id, access, *, session=None, profile="legacy"):
         require(access.email == IDENTITY, "ATTACHED_IDENTITY_MISMATCH")
-        require(v.re.fullmatch(r"op-amcreader-s2-[0-9]{8}[a-z]", operation_id), "OPERATION_INVALID")
-        self.prefix = PREFIX + operation_id + "/ledger/"
+        reviewed_profile(profile)
+        pattern, prefix = (
+            (r"op-amcreader-s2-[0-9]{8}[a-z]", PREFIX) if profile == "legacy"
+            else (r"op-hdfc-pro-review-[0-9]{8}[a-z]", "hdfc-review-pro/v1/")
+        )
+        require(v.re.fullmatch(pattern, operation_id), "OPERATION_INVALID")
+        self.profile_name = profile
+        self.operation_id = operation_id
+        self.prefix = prefix + operation_id + "/ledger/"
         self.access = access
         self.session = session or requests.Session()
         self.session.trust_env = False
@@ -352,7 +373,8 @@ class GCSLedger:
 
 
 def execute_reviewed(
-    plan, cases, *, approved_plan_sha256, transport, ledger, monotonic=time.monotonic
+    plan, cases, *, approved_plan_sha256, transport, ledger, monotonic=time.monotonic,
+    profile="legacy",
 ):
     """Library seam only. No CLI/HTTP/job activates it in preparation or Sprint 1."""
     result = {
@@ -372,21 +394,31 @@ def execute_reviewed(
     }
     started = monotonic()
     try:
+        contract = reviewed_profile(profile)
         require(
             plan.get("plan_sha256")
             == approved_plan_sha256
             == fingerprint({k: val for k, val in plan.items() if k != "plan_sha256"}),
             "PLAN_BINDING_DIFFERS",
         )
-        regenerated = v.prepare_plan(
+        regenerated = contract.prepare_plan(
             plan["operation_id"], cases, runtime_identity=plan["runtime_identity"]
         )
         require(regenerated == plan, "PLAN_SOURCE_OR_PAYLOAD_DRIFT")
+        if profile != "legacy":
+            contract.validate_start(plan)
+            result["plan_sha256"] = approved_plan_sha256
         require(
             not isinstance(transport, VertexHTTP) or type(ledger) is GCSLedger,
             "LIVE_DURABLE_LEDGER_REQUIRED",
         )
-        require(plan["maximum_vertex_rpcs"] <= v.MAX_RPC, "RPC_BUDGET_DIFFERS")
+        if isinstance(transport, VertexHTTP):
+            require(
+                transport.profile_name == ledger.profile_name == profile
+                and ledger.operation_id == plan["operation_id"],
+                "PROFILE_FORBIDDEN",
+            )
+        require(plan["maximum_vertex_rpcs"] <= contract.MAX_RPC, "RPC_BUDGET_DIFFERS")
         result.update(
             stage="reservation", effect="UNKNOWN_PRIOR_OPERATION", disposition="INSPECT_ONLY"
         )
@@ -439,11 +471,11 @@ def execute_reviewed(
                 if method == "countTokens":
                     tokens = response.get("totalTokens")
                     require(
-                        type(tokens) is int and 0 < tokens <= v.MAX_COUNT_ESTIMATE,
+                        type(tokens) is int and 0 < tokens <= contract.MAX_COUNT_ESTIMATE,
                         "COUNT_ESTIMATE_OVER_BOUND",
                     )
                 else:
-                    require(response.get("modelVersion") == v.MODEL, "MODEL_VERSION_MISMATCH")
+                    require(response.get("modelVersion") == contract.MODEL, "MODEL_VERSION_MISMATCH")
                     usage = response.get("usageMetadata", {})
                     prompt, output, thinking = (
                         usage.get("promptTokenCount"),
@@ -452,8 +484,8 @@ def execute_reviewed(
                     )
                     require(
                         all(type(n) is int and n >= 0 for n in (prompt, output, thinking))
-                        and prompt <= v.MAX_CONTEXT
-                        and output + thinking <= v.MAX_OUTPUT,
+                        and prompt <= contract.MAX_CONTEXT
+                        and output + thinking <= contract.MAX_OUTPUT,
                         "USAGE_BOUND_UNVERIFIED",
                     )
                     candidates = response.get("candidates", [])
@@ -468,9 +500,16 @@ def execute_reviewed(
                         and isinstance(parts[0].get("text"), str),
                         "MODEL_TEXT_SCHEMA_UNVERIFIED",
                     )
-                    result["results"].append(v.compare_reply(case, parts[0]["text"].encode()))
+                    result["results"].append(contract.compare_reply(case, parts[0]["text"].encode()))
+                    if profile != "legacy":
+                        result["model_usage"] = {
+                            "prompt_tokens": prompt, "output_tokens": output,
+                            "thinking_tokens": thinking,
+                        }
             result.update(state="RESPONSE_CAPTURED_PENDING_REVIEW", effect="RESPONSE_RECEIVED")
         result.update(state="COMPLETED_CANDIDATES_ONLY", disposition="NO_REPLAY_REVIEW_ONLY")
+        if profile != "legacy":
+            result["elapsed_seconds"] = format(monotonic() - started, ".6f")
         ledger.create("completed.json", {k: val for k, val in result.items() if k != "results"})
     except BaseException as error:
         result["reason"] = (
