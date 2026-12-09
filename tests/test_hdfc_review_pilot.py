@@ -407,7 +407,7 @@ def test_historical_migrations_byte_identical():
         assert hashlib.sha256((ROOT / "sql/optional" / name).read_bytes()).hexdigest() == expected
 
 
-@pytest.mark.parametrize("fault", ["commit", "rollback", "cleanup", "readback"])
+@pytest.mark.parametrize("fault", ["commit", "rollback", "cleanup", "readback", "report-clock"])
 def test_staging_failure_and_cleanup_keep_strongest_effect(prepared, tmp_path, monkeypatch, fault):
     from types import SimpleNamespace
     from psycopg.pq import TransactionStatus
@@ -444,7 +444,12 @@ def test_staging_failure_and_cleanup_keep_strongest_effect(prepared, tmp_path, m
         }
 
     monkeypatch.setattr(store, "_append_and_readback", append)
-    result = store.stage(Connection, prepared, outcome)
+    def clock():
+        if fault == "report-clock" and "COMMIT" in calls:
+            raise OSError("SYNTHETIC_SECRET_MARKER")
+        return 0
+
+    result = store.stage(Connection, prepared, outcome, monotonic=clock)
     assert (
         result["effect"]
         == {
@@ -452,6 +457,7 @@ def test_staging_failure_and_cleanup_keep_strongest_effect(prepared, tmp_path, m
             "rollback": "UNKNOWN",
             "cleanup": "COMMITTED_DRAFT_VERIFIED",
             "readback": "ROLLBACK_CONFIRMED",
+        "report-clock": "COMMITTED_DRAFT_VERIFIED",
         }[fault]
     )
     assert calls.count("COMMIT") <= 1 and calls.count("ROLLBACK") <= 1
@@ -459,6 +465,9 @@ def test_staging_failure_and_cleanup_keep_strongest_effect(prepared, tmp_path, m
         assert "ROLLBACK" not in calls
     if fault == "cleanup":
         assert result["state"] == "STAGED_REPORT_PENDING" and result["cleanup_failed"]
+    if fault == "report-clock":
+        assert result["state"] == "STAGED_REPORT_PENDING"
+        assert result["reporting_failed"] and result["timing_failed"]
     assert result["paid_effect"] == "RESPONSE_RECEIVED"
     assert "SYNTHETIC_SECRET_MARKER" not in json.dumps(result)
 

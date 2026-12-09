@@ -118,12 +118,16 @@ def stage(connect, case, outcome, *, monotonic=time.monotonic):
         "stage": "validation",
         "effect": "NO_STAGING_THIS_INVOCATION",
         "disposition": "CORRECT_LOCAL_CANDIDATE",
-        "paid_effect": outcome.get("effect", "UNKNOWN"),
+        "paid_effect": outcome.get("effect")
+        if outcome.get("effect")
+        in {"RESPONSE_RECEIVED", "SUBMISSION_POSSIBLE", "NO_VERTEX_SUBMISSION_THIS_INVOCATION"}
+        else "UNKNOWN",
         "publication": "NOT_ATTEMPTED",
     }
     conn = None
     transaction_started = False
     commit_started = False
+    transaction_started_at = None
     started = monotonic()
     try:
         source, document = batch_document(case, outcome)
@@ -134,13 +138,16 @@ def stage(connect, case, outcome, *, monotonic=time.monotonic):
             raise ValueError("HDFC_IDLE_AUTOCOMMIT_CONNECTION_REQUIRED")
         verify_writer(conn)
         result.update(stage="transaction", effect="STAGING_UNCONFIRMED", disposition="INSPECT_ONLY")
+        transaction_started_at = monotonic()
         conn.execute("BEGIN")
         transaction_started = True
         conn.execute("SET LOCAL statement_timeout='5s'")
         conn.execute("SET LOCAL transaction_timeout='15s'")
         conn.execute("SET LOCAL lock_timeout='5s'")
         details = _append_and_readback(conn, source, document)
-        result["transaction_elapsed_before_commit_seconds"] = format(monotonic() - started, ".6f")
+        result["transaction_elapsed_before_commit_seconds"] = format(
+            monotonic() - transaction_started_at, ".6f"
+        )
         result["stage"] = "commit"
         commit_started = True
         conn.execute("COMMIT")
@@ -152,9 +159,12 @@ def stage(connect, case, outcome, *, monotonic=time.monotonic):
             disposition="REPORT_ONLY_NO_REPLAY",
             stage="complete",
         )
+        result["transaction_elapsed_seconds"] = format(monotonic() - transaction_started_at, ".6f")
     except BaseException:
         result["reason"] = "HDFC_STAGING_FAILED"
-        if commit_started:
+        if result["effect"] == "COMMITTED_DRAFT_VERIFIED":
+            result["reporting_failed"] = True
+        elif commit_started:
             result.update(state="COMMIT_UNKNOWN", effect="UNKNOWN", disposition="INSPECT_ONLY")
         elif transaction_started:
             try:
@@ -180,5 +190,8 @@ def stage(connect, case, outcome, *, monotonic=time.monotonic):
                 conn.close()
             except BaseException:
                 result["cleanup_failed"] = True
-    result["elapsed_seconds"] = format(monotonic() - started, ".6f")
+    try:
+        result["elapsed_seconds"] = format(monotonic() - started, ".6f")
+    except BaseException:
+        result["timing_failed"] = True
     return result

@@ -336,6 +336,13 @@ def owner_report(batch_id, document):
         "HDFC first-batch review — UNREVIEWED",
         f"Batch: {batch_id}",
         f"Source: {document['source_id']}",
+        "Original provenance: " + json.dumps(document["manifest"]["original"], sort_keys=True),
+        "Runtime/source/image binding: " + json.dumps(document["runtime"], sort_keys=True),
+        "Catalogue: "
+        + json.dumps(
+            {k: document["manifest"][k] for k in ("catalogue_version", "catalogue_sha256")},
+            sort_keys=True,
+        ),
         f"Model: {document['model']}; request: {document['request_sha256']}",
         f"Selected pages: {document['selected_pages']}",
         "Printed span agreement is not a semantic acceptance or a canonical fact.",

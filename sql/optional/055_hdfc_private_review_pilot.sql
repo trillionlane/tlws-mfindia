@@ -21,7 +21,7 @@ LOCK TABLE mf_hdfc.hdfc_factsheet, mf_hdfc.hdfc_factsheet_reconciliation
 
 -- Validate existing rows BEFORE removing precisely the helper-dependent checks.
 -- An unexpected prior constraint or bad seal aborts the entire migration.
-DO $$ DECLARE item record; found integer := 0; BEGIN
+DO $$ DECLARE item record; seals_removed integer := 0; BEGIN
     IF EXISTS (SELECT 1 FROM mf_hdfc.hdfc_factsheet WHERE draft_id IS DISTINCT FROM
         encode(sha256(convert_to(mf_review.canonical_json(draft),'UTF8')),'hex'))
     OR EXISTS (SELECT 1 FROM mf_hdfc.hdfc_factsheet_reconciliation
@@ -34,10 +34,10 @@ DO $$ DECLARE item record; found integer := 0; BEGIN
                         'mf_hdfc.hdfc_factsheet_reconciliation'::regclass)
         AND pg_get_constraintdef(oid) LIKE '%mf_review.canonical_json(%'
     LOOP
-        found := found + 1;
+        seals_removed := seals_removed + 1;
         EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I',item.target,item.conname);
     END LOOP;
-    IF found <> 2 THEN RAISE EXCEPTION 'HDFC predecessor seal constraints differ'; END IF;
+    IF seals_removed <> 2 THEN RAISE EXCEPTION 'HDFC predecessor seal constraints differ'; END IF;
 END $$;
 
 CREATE TABLE mf_hdfc.source_documents (

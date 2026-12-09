@@ -463,10 +463,13 @@ def execute_reviewed(
                 if method == "generateContent":
                     result["paid_submissions"] += 1
                 result.update(effect="SUBMISSION_POSSIBLE", unknown_submission_possible=True)
+                rpc_started = monotonic() if profile != "legacy" else None
                 response = transport.call(method, case["vertex_request"])
                 result.update(effect="RESPONSE_RECEIVED", unknown_submission_possible=False)
                 if method == "generateContent":
                     result["known_response_count"] += 1
+                if profile != "legacy":
+                    result.setdefault("phase_seconds", {})[method] = format(monotonic() - rpc_started, ".6f")
                 ledger.create(cid + "-" + method.lower() + "-response.json", response)
                 if method == "countTokens":
                     tokens = response.get("totalTokens")
