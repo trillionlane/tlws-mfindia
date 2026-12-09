@@ -10,6 +10,7 @@ from pathlib import Path
 import tempfile
 
 from pypdf import PdfWriter
+from pypdf.generic import DictionaryObject, NameObject, DecodedStreamObject
 
 from mfdataindia.enrichment.factsheet_vertex import canonical
 from prepare_hdfc_review_pilot import main
@@ -17,7 +18,20 @@ from prepare_hdfc_review_pilot import main
 
 def smoke():
     writer = PdfWriter()
-    writer.add_blank_page(width=100, height=100)
+    page = writer.add_blank_page(width=200, height=200)
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)})}
+    )
+    content = DecodedStreamObject()
+    content.set_data(b"BT /F1 10 Tf 10 180 Td (31 October 2026) Tj ET")
+    page[NameObject("/Contents")] = writer._add_object(content)
     stream = io.BytesIO()
     writer.write(stream)
     pdf = stream.getvalue()
@@ -36,6 +50,9 @@ def smoke():
     )
     manifest = {
         "format": "hdfc-pro-first-batch-v1",
+        "edition_evidence": [
+            {"page": 1, "first_line": 1, "last_line": 1, "quote": "31 October 2026"}
+        ],
         "original": {
             "format": "hdfc-original-reference-v1",
             "sha256": digest,

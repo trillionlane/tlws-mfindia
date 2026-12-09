@@ -98,6 +98,7 @@ class Reference(Frozen):
 class Manifest(Frozen):
     format: Literal["hdfc-pro-first-batch-v1"] = "hdfc-pro-first-batch-v1"
     original: Original
+    edition_evidence: tuple[Span, ...] = Field(min_length=1, max_length=4)
     catalogue_version: StrictInt = Field(gt=0)
     catalogue_sha256: Hash
     selected_pages: tuple[StrictInt, ...] = Field(min_length=1, max_length=4)
@@ -219,6 +220,16 @@ def verify_inputs(manifest, content, catalogue_content, reference_content):
             raise ValueError("HDFC_ORIGINAL_PAGE_COUNT_DIFFERS")
         pages.extend(extracted["pages"])
     pages.sort(key=lambda p: p["page"])
+    edition_text = " ".join(" ".join(e.quote.split()).casefold() for e in spec.edition_evidence)
+    printed_dates = (
+        source.reporting_date.isoformat(),
+        source.reporting_date.strftime("%d %B %Y").casefold(),
+        source.reporting_date.strftime("%d %b %Y").casefold(),
+    )
+    if any(not span_valid(e, pages) for e in spec.edition_evidence) or not any(
+        day in edition_text for day in printed_dates
+    ):
+        raise ValueError("HDFC_PRINTED_EDITION_EVIDENCE_REQUIRED")
     for subject in spec.subjects:
         if any(not span_valid(e, pages) for e in subject.identity_evidence):
             raise ValueError("HDFC_IDENTITY_SPAN_DIFFERS")

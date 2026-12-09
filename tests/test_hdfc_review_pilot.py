@@ -23,11 +23,11 @@ ROOT = Path(__file__).resolve().parents[1]
 OP = "op-hdfc-pro-review-20261209a"
 
 
-def fixture_inputs():
+def fixture_inputs(edition_text="31 October 2026"):
     writer = PdfWriter()
     text = [
         "HDFC Synthetic Fund Regular GROWTH INF179K01608",
-        "Closing AUM 123.45 INR crore as of 31 October 2026",
+        "Closing AUM 123.45 INR crore as of " + edition_text,
         "Regular BER 1.27 percent. Not TER.",
     ]
     for _ in range(5):
@@ -91,6 +91,7 @@ def fixture_inputs():
     reference_raw = vertex.canonical(reference)
     manifest = {
         "format": "hdfc-pro-first-batch-v1",
+        "edition_evidence": [evidence],
         "original": {
             "format": "hdfc-original-reference-v1",
             "sha256": sha,
@@ -399,6 +400,11 @@ def test_duplicate_json_members_and_claim_limits():
         pilot.load(pilot.Reply, {"claims": [], "publish": True})
 
 
+def test_historical_pdf_cannot_be_relabelled_october_even_with_recomputed_hashes():
+    with pytest.raises(ValueError, match="PRINTED_EDITION"):
+        profile.prepare_case(*fixture_inputs(edition_text="30 September 2026"))
+
+
 def test_historical_migrations_byte_identical():
     for name, expected in {
         "023_verified_fund_review.sql": "16e18cd8092fc12baa0216687ece92124f82953abb1b61b500128951e8dce0b6",
@@ -444,6 +450,7 @@ def test_staging_failure_and_cleanup_keep_strongest_effect(prepared, tmp_path, m
         }
 
     monkeypatch.setattr(store, "_append_and_readback", append)
+
     def clock():
         if fault == "report-clock" and "COMMIT" in calls:
             raise OSError("SYNTHETIC_SECRET_MARKER")
@@ -457,7 +464,7 @@ def test_staging_failure_and_cleanup_keep_strongest_effect(prepared, tmp_path, m
             "rollback": "UNKNOWN",
             "cleanup": "COMMITTED_DRAFT_VERIFIED",
             "readback": "ROLLBACK_CONFIRMED",
-        "report-clock": "COMMITTED_DRAFT_VERIFIED",
+            "report-clock": "COMMITTED_DRAFT_VERIFIED",
         }[fault]
     )
     assert calls.count("COMMIT") <= 1 and calls.count("ROLLBACK") <= 1
