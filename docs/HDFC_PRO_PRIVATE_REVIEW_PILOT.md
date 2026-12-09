@@ -158,3 +158,25 @@ Local Docker is unavailable. Native results and full hosted checks are pending
 until the exact PR head runs; no live least-privilege or October extraction proof
 is claimed from local tests. Existing full CI retains legacy startup, generator
 publication/replay, contracts, credential scanning, dependency audit and both images.
+
+### Retained failed-head evidence and correction
+
+Verify `48237071984` at `61db262c81e8ddb46995ed141930b0394dda7ec3` failed:
+66 failures, 7,664 passes, 51 skips, 33 deselections and two fixture errors in the
+remainder phase; release admission correctly failed. The fixture called
+`profiles.reconcile` on an idle connection: `autocommit=False` and a connection
+context alone do not start a transaction. The correction explicitly enters
+`owner.transaction()`; the production INTRANS/owner guard is unchanged.
+
+All 66 preservation failures came from adding the HDFC smoke command to the
+byte-bound historical workflow. The correction restores `verify.yml` exactly to
+the pinned main bytes, with no preservation-fixture/baseline edits or CI policy
+change. The standalone HDFC smoke remains available for exact-image rollout
+preflight and local checks. The prior-head image job `148095926389` succeeded,
+including two HDFC packaged smoke passes; those are prior-head evidence only.
+The new head still requires ordinary full hosted verification and independent
+review. No live pilot action or extra retry is authorized by this correction.
+Locally, the 66 preservation failures were reproduced before correction. With the
+workflow restored, those cases plus the focused HDFC/legacy selection passed:
+265 passed and ten PostgreSQL cases skipped without a test DSN. This local result
+does not establish the corrected fixture's native database behavior.

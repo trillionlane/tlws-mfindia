@@ -72,7 +72,10 @@ def installed(predecessor):
         "draft_id": fingerprint(historical),
     }
     with connect(ro01_db, autocommit=False) as owner:
-        profiles.reconcile(owner, profiles.BROAD)
+        # A connection context does not BEGIN until its first statement. The
+        # supported installer checks INTRANS before issuing any SQL itself.
+        with owner.transaction():
+            profiles.reconcile(owner, profiles.BROAD)
     with connect(ro01_db) as owner:
         before = state(owner)
         checks_before = predecessor_checks(owner)
