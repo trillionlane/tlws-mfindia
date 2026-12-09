@@ -272,6 +272,11 @@ def prepare_plan(operation_id, cases, *, runtime_identity):
             name: hashlib.sha256((Path(__file__).parent / name).read_bytes()).hexdigest()
             for name in (
                 "hdfc_review_vertex.py",
+                "hdfc_review_dev.py",
+                "hdfc_review_operator.py",
+                "hdfc_review_source.py",
+                "amc_register.py",
+                "hdfc_directory_candidate.py",
                 "hdfc_review_pilot.py",
                 "factsheet_vertex_run.py",
                 "factsheet_vertex.py",

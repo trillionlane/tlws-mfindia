@@ -10,9 +10,10 @@ from collections import Counter
 from datetime import date, datetime
 import hashlib
 import json
+import re
 from typing import Annotated, Literal
 
-from pydantic import Field, StrictInt, model_validator
+from pydantic import Field, StrictInt, model_validator, field_validator
 
 from mfdataindia.enrichment import factsheet_vertex as vertex, monthly_pdf
 from mfdataindia.enrichment.factsheet_reader import Frozen, SHA
@@ -39,7 +40,19 @@ class Original(Frozen):
     byte_length: StrictInt = Field(gt=0, le=16 * 1024 * 1024)
     reporting_date: date
     physical_page_count: StrictInt = Field(ge=1, le=400)
-    source_url: str = Field(pattern=r"^https://files\.hdfcfund\.com/[^?#]+\.pdf$")
+    source_url: str = Field(max_length=2048)
+
+    @field_validator("source_url")
+    @classmethod
+    def allocated_source_url(cls, value):
+        from mfdataindia.enrichment.hdfc_directory_candidate import HDFC_OCTOBER_OWNER_TARGET
+
+        if value != HDFC_OCTOBER_OWNER_TARGET and not re.fullmatch(
+            r"https://files\.hdfcfund\.com/[^?#]+\.pdf", value
+        ):
+            raise ValueError("HDFC_ORIGINAL_SOURCE_URL_DIFFERS")
+        return value
+
     archive_uri: str = Field(
         pattern=r"^gs://tlws_mf_data_source/official-monthly-facts/hdfc-flexi-cap/[^?#]+$"
     )

@@ -329,3 +329,47 @@ def test_native_maximum_bounded_batch_and_late_readback_rollback(
             ).fetchall()
             == source_before
         )
+
+
+@pytest.mark.parametrize("ro01_db", ["core"], indirect=True)
+def test_native_operator_entrypoint_private_commit_and_report(
+    installed, prepared, tmp_path, capsys, monkeypatch
+):
+    from mfdataindia.enrichment import hdfc_review_operator as operator
+    from test_hdfc_review_operations import retained, operator_args
+
+    bundle = retained(prepared, tmp_path)
+    history = tmp_path / "operator-history"
+    history.mkdir(mode=0o700)
+    environment = {
+        "MFDATA_HDFC_STAGE_DSN": "host=/cloudsql/trillionlane-dev:asia-south1:tlws-mf-data-dev dbname=mfdataindia user=mfdata_verified_generator password=synthetic"
+    }
+    # Only transport is redirected; the real CLI target guard and real direct
+    # generator SQL/transaction/reader boundaries still execute.
+    monkeypatch.setattr(
+        operator, "open_writer", lambda dsn: connect(installed, "mfdata_verified_generator")
+    )
+    assert operator.main(operator_args(bundle, history), environment=environment) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["effect"] == "COMMITTED_DRAFT_VERIFIED"
+    assert receipt["state"] == "PRIVATE_OWNER_REPORT_WRITTEN"
+    assert (history / "OWNER_REPORT.private.md").is_file()
+    with connect(installed, "mfdata_verified_generator") as conn:
+        row = conn.execute(
+            "SELECT recorded_by::text AS actor,document FROM mf_hdfc.extraction_batches WHERE batch_id=%s",
+            (receipt["batch_id"],),
+        ).fetchone()
+        assert row["actor"] == "mfdata_verified_generator"
+        assert fingerprint(row["document"]) == receipt["batch_id"]
+    # Operator re-entry stops before a second connection/submission. The library
+    # still has separately tested idempotent append/readback, never blind replay.
+    assert operator.main(operator_args(bundle, history), environment=environment) == 1
+    capsys.readouterr()
+    with connect(installed) as owner:
+        assert (
+            owner.execute("SELECT count(*) AS n FROM mf_hdfc.extraction_batches").fetchone()["n"]
+            == 1
+        )
+    with connect(installed, "mfdata_verified_reader") as reader:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            reader.execute("SELECT * FROM mf_hdfc.extraction_batches")
