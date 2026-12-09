@@ -6,6 +6,7 @@ from pathlib import Path
 import time
 
 import psycopg
+from psycopg import sql
 import pytest
 from psycopg.types.json import Jsonb
 
@@ -37,10 +38,29 @@ def state(conn):
     }
 
 
+def predecessor_checks(conn):
+    return conn.execute("""SELECT c.oid,t.relname,c.conname,c.convalidated,
+        pg_get_constraintdef(c.oid,false) AS definition,
+        EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_constraint'::regclass
+            AND d.objid=c.oid AND d.refclassid='pg_proc'::regclass
+            AND d.refobjid='mf_review.canonical_json(jsonb)'::regprocedure) AS helper_dependent
+        FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid
+        WHERE c.contype='c' AND c.conrelid IN (
+            'mf_hdfc.hdfc_factsheet'::regclass,
+            'mf_hdfc.hdfc_factsheet_reconciliation'::regclass)
+        ORDER BY c.oid""").fetchall()
+
+
 @pytest.fixture
-def installed(ro01_db):
+def predecessor(ro01_db):
     with PostgresStore(ro01_db, use_copy=False) as db:
         db.apply_migrations(ROOT / "sql/optional", files=("054_hdfc_factsheet_staging.sql",))
+    return ro01_db
+
+
+@pytest.fixture
+def installed(predecessor):
+    ro01_db = predecessor
     historical = {
         "format": "hdfc-factsheet-draft-v1",
         "identity": {"code": 101762},
@@ -55,6 +75,11 @@ def installed(ro01_db):
         profiles.reconcile(owner, profiles.BROAD)
     with connect(ro01_db) as owner:
         before = state(owner)
+        checks_before = predecessor_checks(owner)
+        assert sorted(c["relname"] for c in checks_before if c["helper_dependent"]) == [
+            "hdfc_factsheet",
+            "hdfc_factsheet_reconciliation",
+        ]
         owner.execute(
             "INSERT INTO mf_hdfc.hdfc_factsheet(draft_id,amfi_scheme_code,reporting_date,source_sha256,draft) VALUES(%s,101762,'2026-09-30',%s,%s)",
             (fingerprint(historical), "a" * 64, Jsonb(historical)),
@@ -73,6 +98,20 @@ def installed(ro01_db):
         db.apply_migrations(ROOT / "sql/optional", files=(MIGRATION,))
     with connect(ro01_db) as owner:
         assert state(owner) == before
+        # Exactly the two 054 hash seals were removed. All other CHECK objects
+        # (OIDs, definitions and validation states) are retained byte-for-byte.
+        assert predecessor_checks(owner) == [c for c in checks_before if not c["helper_dependent"]]
+        assert {
+            r["tgname"]
+            for r in owner.execute("""SELECT tgname FROM pg_trigger
+            WHERE NOT tgisinternal AND tgrelid IN ('mf_hdfc.hdfc_factsheet'::regclass,
+                'mf_hdfc.hdfc_factsheet_reconciliation'::regclass)""")
+        } >= {
+            "hdfc_factsheet_sealed",
+            "hdfc_reconciliation_sealed",
+            "hdfc_factsheet_immutable",
+            "hdfc_factsheet_reconciliation_immutable",
+        }
         assert (
             owner.execute("SELECT to_jsonb(t) AS row FROM mf_hdfc.hdfc_factsheet t").fetchall()
             == old_rows
@@ -89,6 +128,81 @@ def installed(ro01_db):
     yield ro01_db
     with connect(ro01_db) as owner:
         assert state(owner) == before
+
+
+@pytest.mark.parametrize("ro01_db", ["core"], indirect=True)
+@pytest.mark.parametrize(
+    "drift",
+    [
+        "replaced_with_stronger_guard",
+        "extra_validated_helper",
+        "extra_unvalidated_seal",
+        "expected_seal_unvalidated",
+        "two_helpers_on_one_table",
+        "missing_seal",
+        "helper_name_in_literal_only",
+    ],
+)
+def test_native_migration_rejects_predecessor_drift_without_dropping_constraints(
+    predecessor, drift
+):
+    with connect(predecessor) as owner:
+        original = next(
+            c
+            for c in predecessor_checks(owner)
+            if c["helper_dependent"] and c["relname"] == "hdfc_factsheet"
+        )
+        if drift not in {"extra_validated_helper", "extra_unvalidated_seal"}:
+            owner.execute(
+                sql.SQL("ALTER TABLE mf_hdfc.hdfc_factsheet DROP CONSTRAINT {}").format(
+                    sql.Identifier(original["conname"])
+                )
+            )
+        if drift == "replaced_with_stronger_guard":
+            # The old substring/count gate would remove this additional invariant.
+            owner.execute("""ALTER TABLE mf_hdfc.hdfc_factsheet ADD CONSTRAINT altered_seal
+                CHECK(draft_id=encode(sha256(convert_to(mf_review.canonical_json(draft),'UTF8')),'hex')
+                      AND amfi_scheme_code=101762)""")
+        elif drift == "extra_validated_helper":
+            owner.execute("""ALTER TABLE mf_hdfc.hdfc_factsheet ADD CONSTRAINT extra_helper
+                CHECK(mf_review.canonical_json(draft)<>'null')""")
+        elif drift == "extra_unvalidated_seal":
+            # NOT VALID still checks new inserts; leaving this behind retains
+            # the forbidden caller-side helper dependency after installation.
+            owner.execute("""ALTER TABLE mf_hdfc.hdfc_factsheet ADD CONSTRAINT extra_seal
+                CHECK(draft_id=encode(sha256(convert_to(mf_review.canonical_json(draft),'UTF8')),'hex'))
+                NOT VALID""")
+        elif drift == "expected_seal_unvalidated":
+            owner.execute(
+                sql.SQL("ALTER TABLE mf_hdfc.hdfc_factsheet ADD CONSTRAINT {} {} NOT VALID").format(
+                    sql.Identifier(original["conname"]), sql.SQL(original["definition"])
+                )
+            )
+        elif drift == "two_helpers_on_one_table":
+            owner.execute("""ALTER TABLE mf_hdfc.hdfc_factsheet_reconciliation ADD CONSTRAINT extra_helper
+                CHECK(mf_review.canonical_json(report)<>'null')""")
+        elif drift == "helper_name_in_literal_only":
+            # Textual mentions do not establish an actual function dependency.
+            owner.execute("""ALTER TABLE mf_hdfc.hdfc_factsheet ADD CONSTRAINT misleading_literal
+                CHECK('mf_review.canonical_json('<>'')""")
+        before = state(owner)
+        checks_before = predecessor_checks(owner)
+        search_path_before = owner.execute("SHOW search_path").fetchone()
+        with pytest.raises(
+            psycopg.errors.RaiseException, match="predecessor seal constraints differ"
+        ):
+            owner.execute((ROOT / "sql/optional" / MIGRATION).read_text())
+        owner.execute("ROLLBACK")
+        assert predecessor_checks(owner) == checks_before
+        assert state(owner) == before
+        assert owner.execute("SHOW search_path").fetchone() == search_path_before
+        assert owner.execute("""SELECT to_regclass('mf_hdfc.source_documents') AS original,
+            to_regclass('mf_hdfc.extraction_batches') AS batch,
+            to_regprocedure('mf_hdfc.seal_private_review()') AS seal""").fetchone() == {
+            "original": None,
+            "batch": None,
+            "seal": None,
+        }
 
 
 @pytest.mark.parametrize("ro01_db", ["core"], indirect=True)

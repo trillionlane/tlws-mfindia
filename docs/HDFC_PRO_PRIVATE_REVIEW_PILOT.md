@@ -91,6 +91,16 @@ checks with a fixed-table `SECURITY DEFINER` BEFORE INSERT trigger. Other
 constraints and append-only triggers remain. Files 023/054 and their checksums,
 and all `mf_review` ACLs, stay unchanged. No general helper EXECUTE is granted.
 
+Before either drop, the migration fixes its transaction-local search path and
+uses the helper's actual dependency OID to inspect both tables' CHECK constraints.
+It requires exactly one local, validated constraint per table with the complete
+054 seal definition. Stronger/replaced expressions, extra validated or `NOT VALID`
+helper checks, missing seals and two helper checks on one table all stop before
+DDL. A textual mention of the helper is not a function dependency. Native drift
+regressions require rollback to preserve every predecessor constraint and prevent
+creation of the pilot tables/function; successful installation preserves all
+non-seal CHECK objects as well as historical rows and ACLs.
+
 Two new append-only tables reference the existing archive and store one sealed
 source-native review batch. The direct existing generator gets schema USAGE,
 SELECT, and exact INSERT columns excluding `recorded_by`/`recorded_at` defaults.
