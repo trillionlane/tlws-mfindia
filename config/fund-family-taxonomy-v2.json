@@ -1,0 +1,891 @@
+{
+  "entries": [
+    {
+      "broad_family": "equity",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "ELSS",
+      "scheme_type": "CLOSE_ENDED",
+      "source_scheme_type": "Close Ended Schemes"
+    },
+    {
+      "broad_family": null,
+      "collections": [],
+      "mapping_status": "unmapped",
+      "scheme_category": "Growth",
+      "scheme_type": "CLOSE_ENDED",
+      "source_scheme_type": "Close Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Income",
+      "scheme_type": "CLOSE_ENDED",
+      "source_scheme_type": "Close Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Income/Debt Oriented Schemes - Fixed Term Plan",
+      "scheme_type": "CLOSE_ENDED",
+      "source_scheme_type": "Close Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Income/Debt Oriented Schemes - Other Debt Scheme",
+      "scheme_type": "CLOSE_ENDED",
+      "source_scheme_type": "Close Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Income",
+      "scheme_type": "INTERVAL",
+      "source_scheme_type": "Interval Fund Schemes"
+    },
+    {
+      "broad_family": "solution_oriented",
+      "collections": [
+        "childrens_funds"
+      ],
+      "mapping_status": "mapped",
+      "scheme_category": "Children’s Fund - Childrens' Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Debt Scheme - Banking and PSU Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Debt Scheme - Corporate Bond Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Debt Scheme - Credit Risk Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Debt Scheme - Dynamic Bond",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Debt Scheme - Gilt Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Debt Scheme - Liquid Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Debt Scheme - Long Duration Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Debt Scheme - Low Duration Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Debt Scheme - Medium Duration Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Debt Scheme - Medium to Long Duration Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Debt Scheme - Money Market Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Debt Scheme - Overnight Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Debt Scheme - Short Duration Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Debt Scheme - Ultra Short Duration Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "equity",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Equity Scheme - Contra Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "equity",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Equity Scheme - Dividend Yield Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "equity",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Equity Scheme - ELSS",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "equity",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Equity Scheme - Flexi Cap Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "equity",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Equity Scheme - Focused Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "equity",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Equity Scheme - Large & Mid Cap Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "equity",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Equity Scheme - Large Cap Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "equity",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Equity Scheme - Mid Cap Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "equity",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Equity Scheme - Multi Cap Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "equity",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Equity Scheme - Sectoral/ Thematic",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "equity",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Equity Scheme - Small Cap Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "equity",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Equity Scheme - Value Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "equity",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Equity Schemes - Contra Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "equity",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Equity Schemes - Dividend Yield Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "equity",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Equity Schemes - ELSS- Tax Saver Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "equity",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Equity Schemes - Flexi Cap Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "equity",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Equity Schemes - Focused Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "equity",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Equity Schemes - Large & Mid Cap Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "equity",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Equity Schemes - Large Cap Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "equity",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Equity Schemes - Mid Cap Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "equity",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Equity Schemes - Multi Cap Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "equity",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Equity Schemes - Sectoral Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "equity",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Equity Schemes - Small Cap Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "equity",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Equity Schemes - Thematic Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "equity",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Equity Schemes - Value Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "etf",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Exchange Traded Funds (ETFs) - Debt ETF",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "etf",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Exchange Traded Funds (ETFs) - ETFs investing overseas",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "etf",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Exchange Traded Funds (ETFs) - Equity ETF",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "etf",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Exchange Traded Funds (ETFs) - Gold ETF",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "etf",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Exchange Traded Funds (ETFs) - Hybrid ETF",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "etf",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Exchange Traded Funds (ETFs) - Other ETF",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "etf",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Exchange Traded Funds (ETFs) - Silver ETF",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "fund_of_funds",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic)",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Gilt",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": null,
+      "collections": [],
+      "mapping_status": "unmapped",
+      "scheme_category": "Growth",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "hybrid",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Hybrid Scheme - Aggressive Hybrid Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "hybrid",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Hybrid Scheme - Arbitrage Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "hybrid",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Hybrid Scheme - Balanced Hybrid Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "hybrid",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Hybrid Scheme - Conservative Hybrid Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "hybrid",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Hybrid Scheme - Dynamic Asset Allocation or Balanced Advantage",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "hybrid",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Hybrid Scheme - Equity Savings",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "hybrid",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Hybrid Scheme - Multi Asset Allocation",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "hybrid",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Hybrid Schemes - Aggressive Hybrid Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "hybrid",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Hybrid Schemes - Arbitrage Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "hybrid",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Hybrid Schemes - Balanced Advantage Fund/ Dynamic Asset Allocation",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "hybrid",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Hybrid Schemes - Balanced Hybrid Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "hybrid",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Hybrid Schemes - Conservative Hybrid Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "hybrid",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Hybrid Schemes - Equity Savings Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "hybrid",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Hybrid Schemes - Multi Asset Allocation Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Income",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Income/Debt Oriented Schemes - 10-year Constant Maturity Gilt Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Income/Debt Oriented Schemes - Banking and PSU Debt Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Income/Debt Oriented Schemes - Corporate Bond Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Income/Debt Oriented Schemes - Credit Risk Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Income/Debt Oriented Schemes - Dynamic Term Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Income/Debt Oriented Schemes - Floating Interest Rates Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Income/Debt Oriented Schemes - Gilt Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Income/Debt Oriented Schemes - Liquid Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Income/Debt Oriented Schemes - Long Term Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Income/Debt Oriented Schemes - Medium Term Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Income/Debt Oriented Schemes - Medium to Long Term Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Income/Debt Oriented Schemes - Money Market Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Income/Debt Oriented Schemes - Overnight Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Income/Debt Oriented Schemes - Sectoral Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Income/Debt Oriented Schemes - Short Term Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Income/Debt Oriented Schemes - Ultra Short Term Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "debt",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Income/Debt Oriented Schemes - Ultra Short to Short Term Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "index",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Index Funds - Debt Funds",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "index",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Index Funds - Equity Funds",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "index",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Index Funds - Hybrid Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "life_cycle",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Life Cycle Funds - Life Cycle Fund with Maturity of 10 Years",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "life_cycle",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Life Cycle Funds - Life Cycle Fund with Maturity of 15 Years",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "life_cycle",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Life Cycle Funds - Life Cycle Fund with Maturity of 30 Years",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "life_cycle",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Life Cycle Funds - Life Cycle Fund with Maturity of 5 Years",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "fund_of_funds",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Other Scheme - FoF Domestic",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "fund_of_funds",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Other Scheme - FoF Overseas",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "etf",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Other Scheme - Gold ETF",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "index",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Other Scheme - Index Funds",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "etf",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Other Scheme - Other  ETFs",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "fund_of_funds",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Overseas Fund of Funds - Fund of Funds investing overseas",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "solution_oriented",
+      "collections": [
+        "childrens_funds"
+      ],
+      "mapping_status": "mapped",
+      "scheme_category": "Solution Oriented Scheme - Children’s Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "solution_oriented",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Solution Oriented Scheme - Retirement Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    },
+    {
+      "broad_family": "solution_oriented",
+      "collections": [],
+      "mapping_status": "mapped",
+      "scheme_category": "Solution Oriented Schemes ** - Retirement Fund",
+      "scheme_type": "OPEN_ENDED",
+      "source_scheme_type": "Open Ended Schemes"
+    }
+  ],
+  "format": "mfdata-family-taxonomy-v2",
+  "labels": {
+    "debt": "Debt",
+    "equity": "Equity",
+    "etf": "ETF",
+    "fund_of_funds": "Fund of Funds",
+    "hybrid": "Hybrid",
+    "index": "Index",
+    "life_cycle": "Life Cycle",
+    "solution_oriented": "Solution Oriented"
+  },
+  "mapping_version": "fund-lounge-amfi-2026-12-10-v1",
+  "provenance": {
+    "capture_manifest_sha256": "be7fbf078d5e8ec28ff9698ed97a274d656ed1829a8b6ed69b1ce4894bad75d5",
+    "entries_changed_on_source_rebind": 0,
+    "manifest_recorded_download_time": "2026-12-10T02:00:49",
+    "manifest_timestamp_timezone": null,
+    "previous_source_metadata": {
+      "bytes": 1536018,
+      "distinct_category_labels": 101,
+      "distinct_scheme_type_category_pairs": 104,
+      "latest_observed_nav_date": "2026-12-09",
+      "mfdata_parser_main_sha": "a3eea8a9e9161a0b77ee580bc3d06c5adccb7295",
+      "publisher": "Association of Mutual Funds in India",
+      "quarantined_rows": 0,
+      "retrieved_on": "2026-12-10",
+      "sha256": "ebd1bb87e18bb3f5e240f299ca741c53197cbdadaad7f283c9500ff2ad70c8bd",
+      "url": "https://portal.amfiindia.com/spages/NAVAll.txt",
+      "variant_rows": 14502
+    },
+    "proposal_sha256": "1fd8ae0653f7711652f0f777785f5547f7275359606aa4767fa26cfb62dfd0e5",
+    "rebound_proposal_sha256": "9e50a84c791ac18260ad8278e0b8158cf988f9ef02e8ee10b0d5625e86449f76"
+  },
+  "source": {
+    "bytes": 1536030,
+    "distinct_category_labels": 101,
+    "distinct_scheme_type_category_pairs": 104,
+    "latest_observed_nav_date": "2026-12-09",
+    "mfdata_parser_main_sha": "a3eea8a9e9161a0b77ee580bc3d06c5adccb7295",
+    "publisher": "Association of Mutual Funds in India",
+    "quarantined_rows": 0,
+    "retrieved_on": "2026-12-10",
+    "sha256": "d0725f25f8653326268dcf1b559ba1c43b850505f229dfdf8c7746d635de00c4",
+    "url": "https://portal.amfiindia.com/spages/NAVAll.txt",
+    "variant_rows": 14502
+  },
+  "source_to_stored_scheme_type": {
+    "Close Ended Schemes": "CLOSE_ENDED",
+    "Interval Fund Schemes": "INTERVAL",
+    "Open Ended Schemes": "OPEN_ENDED"
+  }
+}

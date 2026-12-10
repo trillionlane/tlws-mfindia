@@ -1,0 +1,279 @@
+"""Real migrated disposable PostgreSQL, direct read-only role and actual API.
+
+No shared DEV, source downloads, production credentials or permission changes.
+"""
+
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+import psycopg
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+from psycopg.rows import dict_row
+import pytest
+
+from mfdataindia.api import family_discovery as f, queries
+from mfdataindia.load.fund_family import tlws_mf_id
+from mfdataindia.nse.read_app import create_enabled_app
+from test_nav_family_continuity_postgres import nav_store as nav_store
+from test_plan_scope import _insert_fixture
+
+pytestmark = pytest.mark.postgres
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture
+def population(nav_store):
+    store = nav_store
+    owner = store.connect()
+    _insert_fixture(owner.cursor())
+    owner.execute(
+        "INSERT INTO mf.amcs(amc_id,amfi_amc_name,normalised_name) OVERRIDING SYSTEM VALUE VALUES(900003,'Second Test AMC','second test amc')"
+    )
+    owner.execute(
+        "INSERT INTO mf.fund_family(tlws_mf_id,group_key,base_scheme_name,slug) VALUES(%s,'PLANSCOPE-G1','Plan Scope Test Fund','fl03-plan-scope')",
+        (tlws_mf_id("PLANSCOPE-G1"),),
+    )
+    extra = {}
+
+    def add(
+        index,
+        category,
+        *,
+        amc=900002,
+        scheme_type="OPEN_ENDED",
+        regular_option="GROWTH",
+        direct_growth=False,
+    ):
+        group = "FL03-" + str(index)
+        code = 910000 + index * 2
+        owner.execute(
+            "INSERT INTO mf.fund_family(tlws_mf_id,group_key,base_scheme_name,slug) VALUES(%s,%s,'Tied Fund',%s)",
+            (tlws_mf_id(group), group, "fl03-" + str(index)),
+        )
+        owner.execute(
+            """INSERT INTO mf.funds(amfi_scheme_code,scheme_name,scheme_name_norm,amc_id,
+           scheme_type,scheme_category,plan_type,plan_source,option_type,is_etf)
+           VALUES(%s,'Tied Fund','TIED FUND',%s,%s,%s,'REGULAR','COLUMN',%s,%s)""",
+            (code, amc, scheme_type, category, regular_option, "ETF" in category),
+        )
+        owner.execute(
+            "INSERT INTO mf.fund_variants(amfi_scheme_code,group_key,base_scheme_name) VALUES(%s,%s,'Tied Fund')",
+            (code, group),
+        )
+        owner.execute(
+            "INSERT INTO mf.nav_history(amfi_scheme_code,nav_date,nav) VALUES(%s,'2026-12-09',%s)",
+            (code, index + 1),
+        )
+        owner.execute(
+            "INSERT INTO mf.fund_facts(amfi_scheme_code,aum,expense_ratio,return_5year) VALUES(%s,%s,1.0,12.0)",
+            (code, index + 1),
+        )
+        if direct_growth:
+            owner.execute(
+                """INSERT INTO mf.funds(amfi_scheme_code,scheme_name,scheme_name_norm,amc_id,
+                scheme_type,scheme_category,plan_type,plan_source,option_type)
+                VALUES(%s,'Tied Fund Direct','TIED FUND DIRECT',%s,%s,%s,'DIRECT','COLUMN','GROWTH')""",
+                (code + 1, amc, scheme_type, category),
+            )
+            owner.execute(
+                "INSERT INTO mf.fund_variants(amfi_scheme_code,group_key,base_scheme_name) VALUES(%s,%s,'Tied Fund')",
+                (code + 1, group),
+            )
+        extra[index] = (code, tlws_mf_id(group))
+
+    add(1, "Equity Scheme - Large Cap Fund", regular_option="IDCW", direct_growth=True)
+    add(2, "Other Scheme - Index Funds")
+    add(3, "Other Scheme - Gold ETF")
+    add(4, "Solution Oriented Scheme - Children’s Fund")
+    add(5, "Solution Oriented Scheme - Retirement Fund")
+    add(6, "Life Cycle Funds - Life Cycle Fund with Maturity of 30 Years")
+    add(7, "New Unseen Category")
+    add(8, "")
+    add(9, "Growth", scheme_type="CLOSE_ENDED")
+    add(10, "Equity Scheme - Large Cap Fund", amc=900003)
+    for i in range(11, 63):
+        add(i, "Equity Scheme - Large Cap Fund")
+    add(63, "Children’s Fund - Childrens' Fund")
+    owner.execute("""INSERT INTO mf.funds(amfi_scheme_code,scheme_name,scheme_name_norm,amc_id,
+        scheme_type,scheme_category,plan_type,plan_source,option_type,is_defunct)
+        VALUES(915000,'Tied Fund Defunct Growth','TIED FUND DEFUNCT GROWTH',900002,
+        'OPEN_ENDED','Equity Scheme - Large Cap Fund','REGULAR','COLUMN','GROWTH',true)""")
+    owner.execute(
+        "INSERT INTO mf.fund_variants(amfi_scheme_code,group_key,base_scheme_name) VALUES(915000,'FL03-1','Tied Fund')"
+    )
+    store.refresh_dataset_summary("FL03_SYNTHETIC")
+    store.apply_migrations(ROOT / "sql/optional", files=("046_fund_family_continuity.sql",))
+    name = "fl03_reader_" + uuid4().hex[:12]
+    password = "verified-local-fixture-only"
+    owner.execute(
+        sql.SQL(
+            "CREATE ROLE {} LOGIN PASSWORD {} NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+        ).format(sql.Identifier(name), sql.Literal(password))
+    )
+    owner.execute(
+        sql.SQL("GRANT USAGE ON SCHEMA mf,mf_identity TO {}").format(sql.Identifier(name))
+    )
+    owner.execute(
+        sql.SQL(
+            "GRANT SELECT ON mf.funds,mf.amcs,mf.fund_family,mf.fund_variants,mf.dataset_summary,mf.nav_history,mf.current_fund_facts,mf_identity.variant_families TO {}"
+        ).format(sql.Identifier(name))
+    )
+    reader = psycopg.connect(
+        make_conninfo(store.dsn, user=name, password=password),
+        autocommit=True,
+        row_factory=dict_row,
+        options="-c default_transaction_read_only=on",
+    )
+    try:
+        yield owner, reader, extra
+    finally:
+        reader.close()
+        owner.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(name)))
+        owner.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(name)))
+
+
+def read(reader, **args):
+    with reader.transaction():
+        reader.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        return f.read_page(reader, f.FamilyDiscoveryQuery(**args))
+
+
+def preserved(owner):
+    return owner.execute("""SELECT jsonb_build_array(
+        (SELECT jsonb_agg(to_jsonb(t) ORDER BY amfi_scheme_code) FROM mf.funds t),
+        (SELECT jsonb_agg(to_jsonb(t) ORDER BY tlws_mf_id) FROM mf.fund_family t),
+        (SELECT jsonb_agg(to_jsonb(t) ORDER BY amfi_scheme_code) FROM mf_identity.variant_families t),
+        (SELECT jsonb_agg(to_jsonb(t) ORDER BY amfi_scheme_code,nav_date) FROM mf.nav_history t),
+        (SELECT jsonb_agg(to_jsonb(t) ORDER BY amfi_scheme_code) FROM mf.fund_facts t)) AS value""").fetchone()[
+        "value"
+    ]
+
+
+def test_native_full_family_filter_page_contract_and_private_readonly_api(population):
+    owner, reader, extra = population
+    before = preserved(owner)
+    first = read(reader)
+    results = list(first["results"])
+    page = 2
+    while len(results) < first["total"]:
+        part = read(reader, page=page, expected_revision=first["catalogue_revision"])
+        assert (
+            part["total"] == first["total"]
+            and part["catalogue_revision"] == first["catalogue_revision"]
+        )
+        results += part["results"]
+        page += 1
+    assert first["total"] == len(extra) + 1 == len({r["tlws_mf_id"] for r in results})
+    assert first["broad_family_counts"]["unmapped"] == 3
+    assert sum(first["broad_family_counts"].values()) == first["total"]
+    assert not read(reader, page=page)["results"]
+    assert [r["amfi_scheme_code"] for r in results if r["scheme_name"] == "Tied Fund"] == sorted(
+        r["amfi_scheme_code"] for r in results if r["scheme_name"] == "Tied Fund"
+    )
+    assert read(reader, q="900202")["total"] == 0  # Direct exact code cannot leak.
+    assert read(reader, q="900205")["total"] == 0  # genuinely unknown plan.
+    assert read(reader, q="900208")["total"] == 0  # legacy UNLABELLED ETF excluded.
+    inferred = read(reader, q="900204")["results"][0]
+    assert inferred["plan_type"] == "UNLABELLED" and inferred["plan_source"] == "NAME"
+    assert read(reader, q="900210")["total"] == 1  # explicit Regular ETF preserved.
+    assert read(reader, q="PS0TEST0000A")["results"][0]["amfi_scheme_code"] == 900200
+    growth = read(reader, option="GROWTH")
+    assert growth["total"] == first["total"] - 1  # IDCW family cannot borrow Direct Growth.
+    assert all(r["option_type"] == "GROWTH" for r in growth["results"])
+    assert read(reader, q="915000")["total"] == 0
+    assert read(reader, q="915000", live=False)["total"] == 1
+    assert read(reader, option="GROWTH", live=False)["total"] == first["total"]
+    matched_idcw = read(reader, q=str(extra[1][0]))["results"][0]
+    assert matched_idcw["option_type"] == "IDCW" and matched_idcw["variant_count"] == 1
+    assert read(reader, q=str(extra[1][0]), option="GROWTH")["total"] == 0
+    assert (
+        read(
+            reader,
+            amc="Second Test AMC",
+            category="Equity Scheme - Large Cap Fund",
+            broad_family="equity",
+            option="GROWTH",
+        )["total"]
+        == 1
+    )
+    index = read(reader, broad_family="index")
+    etf = read(reader, broad_family="etf")
+    assert {r["tlws_mf_id"] for r in index["results"]} == {extra[2][1]}
+    assert {r["tlws_mf_id"] for r in etf["results"]} == {extra[3][1]}
+    child = read(reader, collection="childrens_funds")
+    assert child["total"] == 2
+    child_ids = {row["tlws_mf_id"] for row in child["results"]}
+    assert child_ids == {extra[4][1], extra[63][1]}
+    assert all(extra[i][1] not in child_ids for i in (5, 6))
+    amc = read(reader, amc="Second Test AMC")
+    assert amc["total"] == 1
+    incompatible = read(reader, category="Equity Scheme - Large Cap Fund", broad_family="debt")
+    assert incompatible["total"] == 0 and incompatible["broad_family_counts"]["equity"] > 0
+    assert read(reader, amc="No Such AMC")["total"] == 0
+    for i in (7, 8, 9):
+        item = read(reader, q=str(extra[i][0]))["results"][0]
+        assert item["mapping_status"] == "unmapped" and item["broad_family"] is None
+    for sort in ("nav", "aum", "expense", "return_5y"):
+        response = read(reader, sort=sort)
+        assert response["total"] == first["total"]
+        assert len({r["tlws_mf_id"] for r in response["results"]}) == len(response["results"])
+        values = [r["sort_value"] for r in response["results"] if r["sort_value"] is not None]
+        assert values == sorted(values, reverse=sort != "expense")
+    # Actual private composition and actual SQL, replacing only pool transport.
+    app = create_enabled_app("offline")
+    app.state.db_pool = SimpleNamespace(connection=lambda: nullcontext(reader))
+    response = TestClient(app).get(f.PATH, params={"broad_family": "index"})
+    assert response.status_code == 200 and response.json()["total"] == 1
+    assert response.json()["results"][0]["tlws_mf_id"] == extra[2][1]
+    assert response.headers["cache-control"] == "no-store"
+    assert reader.execute("SHOW transaction_read_only").fetchone()["transaction_read_only"] == "on"
+    flags = reader.execute(
+        "SELECT rolsuper,rolcreatedb,rolcreaterole,rolbypassrls FROM pg_roles WHERE rolname=current_user"
+    ).fetchone()
+    assert not any(flags.values())
+    for statement in (
+        "UPDATE mf.funds SET scheme_name=scheme_name",
+        "CREATE TABLE mf.fl03_forbidden(i int)",
+    ):
+        with pytest.raises(
+            (psycopg.errors.InsufficientPrivilege, psycopg.errors.ReadOnlySqlTransaction)
+        ):
+            reader.execute(statement)
+    assert preserved(owner) == before
+    # Existing v1 route/query remains available, independently of V2 membership.
+    with reader.transaction():
+        reader.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        assert queries.list_fund_families(reader, per_page=1)["total"] > 0
+
+
+def test_native_identity_drift_and_catalogue_revision_are_not_silently_repaired(population):
+    owner, reader, extra = population
+    first = read(reader)
+    code, family = extra[2]
+    owner.execute("DELETE FROM mf_identity.variant_families WHERE amfi_scheme_code=%s", (code,))
+    with pytest.raises(HTTPException) as missing:
+        read(reader)
+    assert missing.value.status_code == 503
+    owner.execute("INSERT INTO mf_identity.variant_families VALUES(%s,%s)", (code, family))
+    owner.execute(
+        "UPDATE mf_identity.variant_families SET family_id=%s WHERE amfi_scheme_code=%s",
+        (extra[10][1], code),
+    )
+    with pytest.raises(HTTPException) as ambiguous:
+        read(reader)
+    assert ambiguous.value.status_code == 503  # one durable ID spans two AMCs.
+    owner.execute(
+        "UPDATE mf_identity.variant_families SET family_id=%s WHERE amfi_scheme_code=%s",
+        (family, code),
+    )
+    owner.execute(
+        "UPDATE mf.funds SET scheme_name=scheme_name||' revised' WHERE amfi_scheme_code=%s", (code,)
+    )
+    with pytest.raises(HTTPException) as changed:
+        read(reader, expected_revision=first["catalogue_revision"])
+    assert changed.value.status_code == 409
