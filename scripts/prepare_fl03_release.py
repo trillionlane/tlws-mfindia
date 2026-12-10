@@ -211,20 +211,7 @@ def validate_runtime(template):
     )
 
 
-def prepare(snapshot, baseline_sha256, admission, image):
-    require(fingerprint(snapshot) == baseline_sha256, "FL03_BASELINE_BINDING_DIFFERS")
-    validate_snapshot(snapshot)
-    require(
-        admission.get("release_admitted") is True
-        and admission.get("candidate_sha") == SOURCE
-        and admission.get("run_id") == VERIFY_RUN
-        and admission.get("run_attempt") == 1
-        and admission.get("verification_scope") == "MAIN_RELEASE_CANDIDATE_FULL"
-        and admission.get("permission_enabled") is False
-        and admission.get("deployment_performed") is False
-        and re.fullmatch(r"[0-9a-f]{64}", admission.get("packet_sha256", "")),
-        "FL03_MAIN_ADMISSION_REQUIRED",
-    )
+def validate_image(image):
     require(
         image.get("source_sha") == SOURCE and image.get("registry") == REGISTRY,
         "FL03_IMAGE_SOURCE_DIFFERS",
@@ -252,6 +239,24 @@ def prepare(snapshot, baseline_sha256, admission, image):
         and expected["labels"].get("org.opencontainers.image.revision") == SOURCE,
         "FL03_IMAGE_BINDING_UNSTABLE",
     )
+    return deepcopy(expected)
+
+
+def prepare(snapshot, baseline_sha256, admission, image):
+    require(fingerprint(snapshot) == baseline_sha256, "FL03_BASELINE_BINDING_DIFFERS")
+    validate_snapshot(snapshot)
+    require(
+        admission.get("release_admitted") is True
+        and admission.get("candidate_sha") == SOURCE
+        and admission.get("run_id") == VERIFY_RUN
+        and admission.get("run_attempt") == 1
+        and admission.get("verification_scope") == "MAIN_RELEASE_CANDIDATE_FULL"
+        and admission.get("permission_enabled") is False
+        and admission.get("deployment_performed") is False
+        and re.fullmatch(r"[0-9a-f]{64}", admission.get("packet_sha256", "")),
+        "FL03_MAIN_ADMISSION_REQUIRED",
+    )
+    expected = validate_image(image)
     service = snapshot["service"]
     require(
         all(CANDIDATE != x[0] for x in allocations(service["traffic"])),
@@ -304,8 +309,8 @@ def assert_before(baseline, observed):
         require(baseline[key] == observed[key], "FL03_PRESERVATION_DIFFERS")
 
 
-def assert_after(baseline, observed, plan):
-    template = validate_plan(baseline, plan)
+def assert_after(baseline, observed, plan, image):
+    template = validate_plan(baseline, plan, image)
     expected = deepcopy(baseline["service"])
     expected["template"] = template
     require(
@@ -355,7 +360,7 @@ def assert_after(baseline, observed, plan):
         require(baseline[key] == observed[key], "FL03_PRESERVATION_DIFFERS")
 
 
-def validate_plan(baseline, plan):
+def validate_plan(baseline, plan, image):
     validate_snapshot(baseline)
     require(
         plan["authority"] == "NONE_SOURCE_REVIEW_ONLY"
@@ -367,17 +372,18 @@ def validate_plan(baseline, plan):
         and plan["job_execution"] is False,
         "FL03_PLAN_BINDING_DIFFERS",
     )
+    # Re-read the independently retained resolver evidence, not digest fields
+    # reconstructed from this mutable plan. Hash equality binds every original
+    # observation; structural validation rechecks source, time and stability.
     require(
-        all(
-            digest(plan["image"][k])
-            for k in ("manifest_digest", "platform_digest", "config_digest")
-        )
-        and plan["image"]["labels"]["org.opencontainers.image.revision"] == SOURCE,
-        "FL03_IMAGE_SOURCE_DIFFERS",
+        fingerprint(image) == plan["image_binding_sha256"],
+        "FL03_IMAGE_EVIDENCE_BINDING_DIFFERS",
     )
+    expected_image = validate_image(image)
+    require(plan["image"] == expected_image, "FL03_PLAN_IMAGE_DIFFERS")
     template = deepcopy(baseline["service"]["template"])
     template["revision"] = CANDIDATE
-    template["containers"][0]["image"] = REGISTRY + "@" + plan["image"]["manifest_digest"]
+    template["containers"][0]["image"] = REGISTRY + "@" + expected_image["manifest_digest"]
     for env in template["containers"][0]["env"]:
         if env["name"] == "DEPLOYMENT_GIT_SHA":
             env["value"] = SOURCE
@@ -397,9 +403,9 @@ def validate_plan(baseline, plan):
     return template
 
 
-def assert_routed(service, baseline, plan):
+def assert_routed(service, baseline, plan, image):
     # A healthy no-traffic candidate cannot be certified by probing the old URL.
-    template = validate_plan(baseline, plan)
+    template = validate_plan(baseline, plan, image)
     target = [(x[0], x[2]) for x in allocations(service["trafficStatuses"]) if x[2]]
     require(target == [(CANDIDATE, 100)], "FL03_CANDIDATE_HTTP_ROUTE_UNAVAILABLE")
     require(
@@ -425,10 +431,12 @@ def main(argv=None):
         p.add_argument("--observed", required=True)
         if action == "assert-after":
             p.add_argument("--plan", required=True)
+            p.add_argument("--image", required=True)
     p = sub.add_parser("assert-routed")
     p.add_argument("--service", required=True)
     p.add_argument("--baseline", required=True)
     p.add_argument("--plan", required=True)
+    p.add_argument("--image", required=True)
     args = parser.parse_args(argv)
     try:
         if args.action == "prepare":
@@ -444,9 +452,13 @@ def main(argv=None):
         elif args.action == "assert-before":
             assert_before(read(args.baseline), read(args.observed))
         elif args.action == "assert-after":
-            assert_after(read(args.baseline), read(args.observed), read(args.plan))
+            assert_after(
+                read(args.baseline), read(args.observed), read(args.plan), read(args.image)
+            )
         else:
-            assert_routed(read(args.service), read(args.baseline), read(args.plan))
+            assert_routed(
+                read(args.service), read(args.baseline), read(args.plan), read(args.image)
+            )
         print(json.dumps({"state": "CHECKED_SOURCE_REVIEW_ONLY", "action": args.action}))
         return 0
     except ReleaseError as error:

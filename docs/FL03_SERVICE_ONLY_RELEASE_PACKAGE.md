@@ -81,10 +81,19 @@ python scripts/capture_fl03_release_readonly.py --database-evidence "$PRIVATE/db
 python scripts/prepare_fl03_release.py assert-before --baseline "$PRIVATE/baseline.json" --observed "$PRIVATE/preflight.json"
 # Only after a separately reviewed/authorized stage performed elsewhere:
 python scripts/capture_fl03_release_readonly.py --database-evidence "$PRIVATE/db-after.json" --output "$PRIVATE/after.json"
-python scripts/prepare_fl03_release.py assert-after --baseline "$PRIVATE/baseline.json" --observed "$PRIVATE/after.json" --plan "$PRIVATE/stage-plan.json"
+python scripts/prepare_fl03_release.py assert-after --baseline "$PRIVATE/baseline.json" --observed "$PRIVATE/after.json" --plan "$PRIVATE/stage-plan.json" --image "$PRIVATE/image-binding.json"
 ```
 
-`assert-after` reconstructs the only allowed template from the baseline and pins;
+Both `assert-after` and `assert-routed` require the original independently retained
+`image-binding.json`. They recompute its canonical SHA-256 against the plan's
+recorded `image_binding_sha256`, revalidate both ordered UTC observations and
+exact source, and require every planned manifest/platform/config digest and label
+to equal that original evidence. Do not replace the reviewed evidence or its
+separately retained hash when checking a persisted plan. Hashes do not authenticate
+an attacker-replaced plan plus replacement evidence; independent review of the
+original inputs remains required.
+
+`assert-after` reconstructs the only allowed template from the baseline and evidence;
 it does not trust a tampered plan to redefine preservation. It checks Ready,
 actual candidate revision runtime/image, complete service configuration, traffic,
 IAM, jobs, schedules and the externally observed DB receipt. Output metadata
@@ -110,7 +119,7 @@ traffic. Architecture must separately resolve the routing/activation scope.
 For a later separately authorized, freshly observed routed candidate, run:
 
 ```sh
-python scripts/prepare_fl03_release.py assert-routed --baseline "$PRIVATE/baseline.json" --plan "$PRIVATE/stage-plan.json" --service "$PRIVATE/routed-service.json"
+python scripts/prepare_fl03_release.py assert-routed --baseline "$PRIVATE/baseline.json" --plan "$PRIVATE/stage-plan.json" --image "$PRIVATE/image-binding.json" --service "$PRIVATE/routed-service.json"
 ```
 
 This intentionally fails for the unchanged-traffic stage. After actual routing
@@ -147,3 +156,15 @@ quality. Native PR202 tests supply the same-variant and denial semantics.
   operation and revision before further action; never resubmit from this plan.
 - Code review/CI, MAIN certification, immutable artifact, stage readiness, HTTP
   acceptance and consumer adoption remain separate evidence gates.
+
+
+## Superseded review evidence
+
+Independent review marked head `d6b3a3a8d8833e63c7fd7e97a671fc4441620da2`
+CHANGES REQUIRED: after-stage checks accepted a substituted manifest while
+retaining the original image-binding hash. The failure was reproduced offline.
+The correction requires original resolver evidence for both assertion paths and
+adds deliberate manifest/platform/config/label substitutions, changed observation
+and binding hash, unstable/source-invalid evidence, CLI and valid platform-readback
+regressions. The old head's green CI does not approve that defect or qualify this
+corrected head; fresh exact-head Verify and independent review are required.

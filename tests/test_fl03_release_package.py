@@ -171,7 +171,7 @@ def test_prepare_is_offline_deterministic_and_preserves_traffic(inputs, monkeypa
     assert plan["authority"] == "NONE_SOURCE_REVIEW_ONLY"
     assert plan["candidate_tag"] is None and not plan["job_execution"]
     p.assert_before(b, deepcopy(b))
-    p.assert_after(*staged(inputs))
+    p.assert_after(*staged(inputs), inputs[2])
 
 
 @pytest.mark.parametrize(
@@ -236,7 +236,7 @@ def test_before_and_after_external_contexts_cannot_drift(inputs, key):
     b, observed, plan = staged(inputs)
     observed[key] = {"changed": "SYNTHETIC_SECRET_MARKER"}
     with pytest.raises(p.ReleaseError, match="PRESERVATION"):
-        p.assert_after(b, observed, plan)
+        p.assert_after(b, observed, plan, inputs[2])
     before = deepcopy(b)
     before[key] = observed[key]
     with pytest.raises((p.ReleaseError, KeyError, TypeError)):
@@ -256,18 +256,18 @@ def test_after_assertion_rejects_tampered_plan_or_service(inputs, change):
     else:
         observed["service"]["traffic"][0]["tag"] = "new-tag"
     with pytest.raises(p.ReleaseError):
-        p.assert_after(b, observed, plan)
+        p.assert_after(b, observed, plan, inputs[2])
 
 
 def test_no_traffic_candidate_cannot_be_smoked_at_old_url(inputs):
     b, observed, plan = staged(inputs)
     with pytest.raises(p.ReleaseError, match="HTTP_ROUTE_UNAVAILABLE"):
-        p.assert_routed(observed["service"], b, plan)
+        p.assert_routed(observed["service"], b, plan, inputs[2])
     observed["service"]["traffic"] = [{"type": p.REVISION, "revision": p.CANDIDATE, "percent": 100}]
     observed["service"]["trafficStatuses"] = deepcopy(observed["service"]["traffic"])
-    p.assert_routed(observed["service"], b, plan)
+    p.assert_routed(observed["service"], b, plan, inputs[2])
     with pytest.raises(p.ReleaseError, match="CONFIGURATION"):
-        p.assert_after(b, observed, plan)
+        p.assert_after(b, observed, plan, inputs[2])
 
 
 def test_cli_create_only_and_errors_value_free(inputs, tmp_path, capsys):
@@ -454,3 +454,71 @@ def test_readonly_capture_uses_closed_get_inventory_and_rejects_partial_lists(in
 
     with pytest.raises(p.ReleaseError, match="PAGINATION_REQUIRED"):
         c.capture(partial, b["database"])
+
+
+@pytest.mark.parametrize("field", ["manifest_digest", "platform_digest", "config_digest", "labels"])
+def test_assertions_bind_all_plan_image_fields_to_original_evidence(inputs, field):
+    b, observed, plan = staged(inputs)
+    original_hash = plan["image_binding_sha256"]
+    if field == "labels":
+        plan["image"][field]["fixture-label"] = "substituted"
+    else:
+        plan["image"][field] = "sha256:" + "e" * 64
+    if field == "manifest_digest":
+        for template in (
+            plan["request_for_future_review"]["body"]["template"],
+            observed["service"]["template"],
+            observed["candidate_revision"],
+        ):
+            template["containers"][0]["image"] = p.REGISTRY + "@" + plan["image"][field]
+    elif field == "platform_digest":
+        observed["candidate_revision"]["containers"][0]["image"] = (
+            p.REGISTRY + "@" + plan["image"][field]
+        )
+    assert plan["image_binding_sha256"] == original_hash
+    with pytest.raises(p.ReleaseError, match="PLAN_IMAGE_DIFFERS"):
+        p.assert_after(b, observed, plan, inputs[2])
+    with pytest.raises(p.ReleaseError, match="PLAN_IMAGE_DIFFERS"):
+        p.assert_routed(observed["service"], b, plan, inputs[2])
+
+
+@pytest.mark.parametrize("change", ["observation", "hash", "unstable", "source"])
+def test_original_image_evidence_is_required_and_revalidated(inputs, change):
+    b, observed, plan = staged(inputs)
+    image = deepcopy(inputs[2])
+    if change == "hash":
+        plan["image_binding_sha256"] = "e" * 64
+    elif change == "observation":
+        image["observations"][0]["observed_at"] = "2026-12-10T00:59:00+00:00"
+    elif change == "unstable":
+        image["observations"][1]["config_digest"] = "sha256:" + "e" * 64
+        plan["image_binding_sha256"] = p.fingerprint(image)
+    else:
+        image["source_sha"] = "e" * 40
+        plan["image_binding_sha256"] = p.fingerprint(image)
+    with pytest.raises(p.ReleaseError, match="IMAGE_"):
+        p.assert_after(b, observed, plan, image)
+
+
+def test_original_evidence_allows_observed_platform_digest(inputs):
+    b, observed, plan = staged(inputs)
+    observed["candidate_revision"]["containers"][0]["image"] = (
+        p.REGISTRY + "@" + inputs[2]["observations"][0]["platform_digest"]
+    )
+    p.assert_after(b, observed, plan, inputs[2])
+
+
+def test_cli_assertion_rebinds_original_evidence(inputs, tmp_path, capsys):
+    b, observed, plan = staged(inputs)
+    paths = {}
+    for key, value in (("baseline", b), ("observed", observed), ("plan", plan), ("image", inputs[2])):
+        paths[key] = tmp_path / key
+        paths[key].write_text(json.dumps(value))
+    args = ["assert-after"]
+    for key, path in paths.items():
+        args.extend(["--" + key, str(path)])
+    assert p.main(args) == 0
+    plan["image"]["config_digest"] = "sha256:" + "e" * 64
+    paths["plan"].write_text(json.dumps(plan))
+    assert p.main(args) == 1
+    assert json.loads(capsys.readouterr().out.splitlines()[-1])["cause"] == "FL03_PLAN_IMAGE_DIFFERS"
