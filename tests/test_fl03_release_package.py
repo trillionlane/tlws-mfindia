@@ -119,12 +119,16 @@ def inputs(monkeypatch):
         "other_jobs": [{"name": p.SERVICE.rsplit("/services/", 1)[0] + "/jobs/fixture-other-job", "template": {"untouched": True}}],
         "schedules": [{"name": p.SERVICE.rsplit("/services/", 1)[0] + "/jobs/fixture-paused", "state": "PAUSED"}],
         "database": {
+            "format": "mfdata-fl03-db-projection-preservation-v1",
+            "evidence_scope": "AUTHORIZED_READER_PROJECTIONS_ONLY",
+            "controls": {n: "NOT_OBSERVED" for n in ("mf_nse.family_heads", "mf_nse.source_head",
+                "mf_nse.route_match_head", "mf_nse.sip_head", "mf_tagging.head")},
             "evidence": "SANITIZED_READONLY_FIXTURE",
             "version": 1, "read_only": True, "target": "fixture-database-identity",
             "catalogue": {"version": 1}, "nse": {"sch_head": None},
             "nav": {"snapshot": 1}, "tags": {"snapshot": 1},
-            "identity": {"database": "fixture", "current_user": "fixture-reader",
-                         "session_user": "fixture-reader", "method": "fresh_config_connection"},
+            "identity": {"database": "mfdataindia", "current_user": "mfdata_verified_reader",
+                         "session_user": "mfdata_verified_reader", "method": "fresh_config_connection"},
         },
         "candidate_lookup": {
             "name": p.SERVICE + "/revisions/" + p.CANDIDATE,

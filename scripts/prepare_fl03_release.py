@@ -247,18 +247,24 @@ def validate_snapshot(snapshot, candidate):
         rows = response.get(response_key, [])
         expected = [job] + listed if key == "jobs" else listed
         require(inventory["parent"] == parent and response.get("nextPageToken", "") == ""
-                and rows == expected
+                and {r["name"]: r for r in rows} == {r["name"]: r for r in expected}
                 and len({r["name"] for r in rows}) == len(rows)
                 and all(r["name"].startswith(parent + "/jobs/") for r in rows),
                 "FL03_INVENTORY_INCOMPLETE")
     db = snapshot["database"]
-    require(db.get("read_only") is True and db.get("target")
+    require(db.get("format") == "mfdata-fl03-db-projection-preservation-v1"
+            and db.get("evidence_scope") == "AUTHORIZED_READER_PROJECTIONS_ONLY"
+            and db.get("controls") == {n: "NOT_OBSERVED" for n in ("mf_nse.family_heads",
+                "mf_nse.source_head", "mf_nse.route_match_head", "mf_nse.sip_head", "mf_tagging.head")}
+            and db.get("read_only") is True and db.get("target")
             and all(isinstance(db.get(k), dict) and db[k]
                     for k in ("catalogue", "nse", "nav", "tags"))
             and isinstance(db.get("identity"), dict)
             and all(isinstance(db["identity"].get(k), str) and db["identity"][k]
                     for k in ("database", "current_user", "session_user"))
-            and db["identity"].get("method") in {"existing_session", "fresh_config_connection"},
+            and db["identity"].get("method") == "fresh_config_connection"
+            and db["identity"].get("database") == "mfdataindia"
+            and db["identity"].get("current_user") == db["identity"].get("session_user") == "mfdata_verified_reader",
             "FL03_DATABASE_BASELINE_MISSING")
     require(
         snapshot["candidate_lookup"]

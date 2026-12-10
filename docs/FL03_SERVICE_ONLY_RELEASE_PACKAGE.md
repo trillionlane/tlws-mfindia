@@ -1,9 +1,9 @@
 # FL-03 fresh-MAIN planning contract — source review only
 
 This package has no cloud mutation transport, build/push/dispatch, promotion,
-IAM, database, job runner, source/provider or schedule operation. `deploy-dev.yml`
+IAM/database mutation, job runner, source/provider acquisition or schedule operation. `deploy-dev.yml`
 remains undispatched. It would alter configuration outside this service-only
-boundary. This PR changes offline planning/assertions, tests and this document;
+boundary. This PR changes read-only planner/collector source, tests and this document;
 it does not grant release authority or implement a new admission policy.
 
 ## Why a fresh binding is necessary
@@ -82,11 +82,12 @@ The baseline contract contains:
 - Exact predecessor Ready revision and original OCI index → Linux/amd64 child
   → config chain. Service requested index and running resolved child remain
   **separate pins**; never replace one field with the other to pass a check.
-- An external read-only DB receipt identifying the intended target and catalogue,
-  NSE heads, NAV and tag state. Its `identity` records database, current/session
+- An external read-only projection receipt identifying the intended target and
+  catalogue, paired NSE header, persisted NAV summary and tag read-model state. Its `identity` records database, current/session
   roles and observation method (`existing_session` or `fresh_config_connection`).
   A fresh configuration-based connection must not be reported as an observed
-  existing serving session. The planner does not open or manufacture this receipt.
+  existing serving session. The planner does not open or manufacture this receipt. Inaccessible control
+  heads are explicitly `NOT_OBSERVED`, never inferred from projections.
 - Exact candidate lookup returning 404. Any existing candidate requires
   reconciliation elsewhere; it is never overwritten or retried here.
 
@@ -158,8 +159,81 @@ subcommand. No live invocation is authorized by this source PR.
 The separately versioned `capture_fl03_release_readonly.py` and
 `fl03_private_smoke.py` retain their historical source/candidate bindings. They
 are not fresh-main operational adapters and must not be used to claim a complete
-new baseline or dynamic candidate HTTP acceptance. Extending/reviewing any live
-observer/smoke adapter is a separate gate; no such adapter is silently added here.
+new baseline or dynamic candidate HTTP acceptance. The additive adapter below replaces their baseline-observation role only; no
+dynamic HTTP-smoke runner or candidate routing is added.
+
+## Additive read-only collector (not executed)
+
+`scripts/fl03_readonly_evidence.py` now supplies the minimum reviewed-source
+interfaces. It contains no CLI or mutation transport. Do not invoke live collection
+under this source PR. It uses the real `verify_current_main()` consumer factory,
+not caller-authored admission JSON, and the established authenticated
+`image_provenance.verify_image()` with a bounded raw-recording session.
+
+`collect_initial(private_directory, verify_run, attempt, build_run, build_attempt,
+connect_existing=...)` acquires actual evidence into a new private directory and
+returns an in-process bundle. The existing private GitHub authentication and
+`codex-dev-observer` operator configuration are used; no credentials/IAM are
+provisioned. There are exactly seven regional metadata GETs: exact service, IAM
+(requested policy version 3 plus etag), smoke job, complete regional jobs and
+schedules, predecessor and admitted dynamic candidate (404 only). Single-page
+raw envelopes are retained; pagination, duplicate names or disagreement with the
+direct smoke-job resource stops. Existing invoker proof remains mandatory. No
+inherited IAM or other region/project inventory is claimed.
+
+The OCI recorder performs three fixed authenticated index/amd64-child/config GETs
+per observation: no layers, redirects, proxy inheritance or retries; 1MiB streamed
+body bound, safe response metadata, original byte files and SHA-256. It verifies
+response/descriptor media types, sizes, digest chain, source and two ordered
+observations. Index and platform pins remain distinct. Raw bytes are never
+reserialized to satisfy a hash. Config `application/octet-stream` is allowed as
+observed historically; its descriptor must still name the exact OCI config type.
+Admission/build evidence, original image binding, baseline, review plan and a
+manifest of private file hashes are retained create-only (0700/0600).
+
+The DB seam requires a fresh actual reader connection over an **already available
+Cloud SQL Unix-socket mount** for the exact existing instance. It creates no
+connection infrastructure and never starts the historical audit script's proxy.
+An operator whose existing transport cannot supply that connection is blocked;
+there is no TCP/proxy fallback, secret acquisition or new job. Actual connection
+parameters, server database/current/session role, fresh backend-start timestamp,
+non-elevated role flags and no role memberships are checked. Configuration-based
+fresh identity is not reported as an existing serving pooled-session observation.
+
+Read-only SQL is fixed in the module: retained catalogue/family/link queries,
+paired NSE header projection, persisted NAV summary and tag current/definitions.
+Primary repeatable-read transaction and retained fresh-catalogue transaction each
+use 5s statement, 1s lock and 15s transaction bounds, UTC and `pg_catalog` search
+path, with acknowledged ROLLBACK. Catalogue/definition sentinels, bounded tag
+aggregate, 32MiB/query and 64MiB cumulative response caps stop on overflow. Failed
+sessions close without recovery SQL/reconnect; no success receipt is written
+before successful cleanup. Query inventory, source and lossless typed response
+hashes, exact target, identity, per-phase microsecond timings and read-only proof
+are recorded. Control heads are exactly `NOT_OBSERVED`. NAV summary is not a full
+history checksum; tag counts/token/definitions are not a checksum of every
+assessment or private table. Receipt scope is `AUTHORIZED_READER_PROJECTIONS_ONLY`.
+
+After independent review, `before_submission(bundle, new_private_directory,
+reviewed_plan_sha256=<independently retained canonical plan hash>,
+connect_existing=...)` makes fresh provider/DB/image observations and calls the
+existing synchronous submission assertion. Its explicit review hash cannot be
+replaced by recomputing one from a changed bundle. Original complete baseline
+content and etag, current-main age/tree, raw image and build evidence must agree.
+The DB observation must be no more than 60s old. A shared 150s monotonic return
+window rejects results after expiry. In-flight GitHub consumer requests retain
+the established 30s network timeout; the window is checked around acquisition,
+and no valid request can be returned after expiry. This is not a process-kill
+watchdog or cross-provider transaction. Missing/current access, drift, timeout,
+cleanup uncertainty or any partial/failed acquisition stops without retry.
+The returned template-only request is never submitted by this module.
+
+Offline transport regressions cover these adapters. Disposable native tests use
+the repository's `MF_TEST_DSN` PostgreSQL18 route and a projection-shaped NSE
+fixture; they test actual SQL, reader denial, drift and 5s timeout, not the live
+Unix mount or the full NSE installer. Local PostgreSQL16 cannot prove the required
+transaction guard; native18 results must come from hosted Verify when no eligible
+local runtime exists. Every changed head requires fresh current-policy Verify and
+independent exact-head review. PR204 remains merge-held.
 
 A zero-traffic, untagged candidate has **no candidate HTTP route**. The unchanged
 service URL still targets the predecessor. No tag/traffic option is selected in
