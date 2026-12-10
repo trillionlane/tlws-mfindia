@@ -1,209 +1,191 @@
-# FL-03 service-only release package — source review only
+# FL-03 fresh-MAIN planning contract — source review only
 
-This package has no cloud mutation transport, deployment CLI, promotion, IAM,
-migration, job runner or publication action. Do not execute live staging or the
-smoke under this source-review assignment. `deploy-dev.yml` remains undispatched.
-It would change migrations, IAM, jobs, the paired entrypoint, timeout and scaling.
+This package has no cloud mutation transport, build/push/dispatch, promotion,
+IAM, database, job runner, source/provider or schedule operation. `deploy-dev.yml`
+remains undispatched. It would alter configuration outside this service-only
+boundary. This PR changes offline planning/assertions, tests and this document;
+it does not grant release authority or implement a new admission policy.
 
-## Exact source and missing artifact gate
+## Why a fresh binding is necessary
 
-Candidate source: merged main `f3beae5771d4849f89db5f8ef8255e7383011355`, tree
-`e28428a89c309bc3562b4d64d70ece0c92f73ac8`, identical to reviewed PR202 head
-`03e5b5703e91462a43dbc4bbfeeab73f92b66cb1`. Only its own automatic push Verify
-`48591503243`, attempt 1, followed by the established real trusted admission
-consumer can qualify it. PR CI `48580333200` cannot substitute for MAIN admission.
-If main advances, stop and return the delta; do not silently substitute a SHA.
-The tooling PR itself is separately reviewed source, not a new APP image pin.
+The historical PR203 plan pinned `f3beae5771d4849f89db5f8ef8255e7383011355`
+and its MAIN Verify `48591503243/1`. Merging the tooling advanced main to
+`c8407b1b6ea77d82bbd3d3ffb9ef390081511b1f`. The existing consumer correctly
+rejects the predecessor as stale. Replacing a constant with another SHA would
+recreate the same sequencing problem. These historical pins and snapshots are
+fixtures/evidence only, never an authoritative current baseline or candidate.
 
-No real candidate image digest is committed or invented here. At preparation,
-`review-f3beae5771d4849f89db5f8ef8255e7383011355` was absent. Image publication is
-outside this assignment. Once separately available, use the existing authenticated
-registry resolver twice: record UTC observation times, manifest/index digest,
-platform digest, config digest and literal OCI revision label. Both observations
-must agree and identify the exact merged SHA. Retain the raw registry evidence
-privately. The plan accepts only digest references, never tags.
+The new planner resolves current main through the existing authenticated,
+fixed-origin GitHub client, then calls the unchanged `release_admission.consume`.
+It requires the exact automatic **push/main** Verify, workflow ID/path/name,
+repository and run/attempt, four complete successful full-policy jobs, actual
+checkout SHA, and `MAIN_RELEASE_CANDIDATE_FULL`. It binds the original GitHub
+artifact URL/digest, admission packet and CI-plan hash. It resolves that commit's
+immutable tree and checks current main again. PR/manual/partial/previous-source
+results or a caller-authored admission JSON cannot substitute.
 
-The planner consumes private output from the trusted admission consumer and the
-reviewed resolver. Its validation of JSON structure/hash is not authentication
-of arbitrary caller-authored evidence. Do not fabricate these inputs or treat a
-generated plan as authority. It is labelled `NONE_SOURCE_REVIEW_ONLY`; real MAIN
-admission and independent evidence review remain mandatory before future action.
-Use the unchanged `scripts/release_admission.py consume` from clean trusted
-merged source, with existing private GitHub authentication, to produce admission
-JSON. This package neither grants deployment permission nor calls that consumer.
+The consumer result is an immutable in-process `VerifiedMain` context. It has no
+JSON rehydration/resume API. Dependency-injected fake clients exist for offline
+regressions; production use must employ the unchanged fixed-origin `GitHubAPI`
+from reviewed trusted source, not a caller's fake. This Python interface is not
+a sandbox against arbitrary code execution. A generated JSON plan has authority
+`NONE_SOURCE_REVIEW_ONLY`; its hashes do not authenticate replacement inputs.
 
-## Retained predecessor and preservation contract
+Both original consumption time and the authenticated full attempt's last job
+completion must be no more than 24 hours old, never in the future. Re-consuming
+the API cannot renew the original context's clock or old hosted evidence. Process
+loss, expiry or source drift requires fresh preparation and review, not replay.
 
-Target: existing `trillionlane-dev/asia-south1/tlws-mf-data-dev`.
-Predecessor: `tlws-mf-data-dev-timeout300-261208a`, 100% explicit revision traffic,
-service-template index digest `77c04232ae6fcd2f870f9f06287fe46a90731b8ccd2c08007e3c25e608ec5b6a`,
-Ready-revision Linux/amd64 digest `0ea5153a034d5423e9297542aabba6f0b9be658e1d8a370fa7eac38bcf4e7686`,
-deployment SHA `af00e745111d878e3f59954eb93d780dd6df70c9`.
+The candidate is `tlws-mf-data-dev-fl03-` plus the first **16 lowercase** characters
+of the admitted current-main SHA; the complete SHA/tree remain in the plan.
+No fixed predecessor source is silently substituted for current main.
 
-Preserve the complete captured configuration, including unknown fields:
-300s timeout; 20 maximum instances; min 0; CPU 1/512Mi; concurrency 40; pool 1/10;
-internal ingress, enforced IAM, exact reader secret reference/version 1; VPC,
-Cloud SQL mounts, probes, service identity, labels and all other environment.
-Keep the existing Python bootstrap and accepted paired installed-reference
-contract with `mfdataindia.nse.read_app:create_enabled_app`. Do not use the
-Docker default CMD or the general deployment workflow's values-only factory.
+## Immutable image evidence, separately from admission
 
-The proposed candidate is `tlws-mf-data-dev-fl03-f3beae57`. The review-only body
-has update mask `template` and changes only its revision name, immutable image
-and `DEPLOYMENT_GIT_SHA`. It omits `traffic` entirely. All existing traffic rows,
-zero-traffic tags and explicit REVISION allocation policy remain identical.
-A pre-existing candidate, stale etag, unsettled service, wrong predecessor,
-public invoker, missing context or preservation drift stops planning. There is
-no automatic retry, resumed operation, replacement identity or rollback command.
+Image publication is outside this PR. No candidate image digest is invented here.
+The planner requires two ordered UTC observations of the original OCI index,
+Linux/amd64 manifest and config bytes, with exact digest/media-type/byte-length
+links, platform and source label. Retain the raw UTF-8 bytes privately; do not
+canonicalize OCI JSON before hashing. Derived digest/label fields must match both
+observations. The plan binds the entire original evidence and its hash, not only
+mutable digest fields copied into a plan.
 
-## Read-only capture and assertion commands
+An existing successful image-only publication must be independently authenticated:
+its exact workflow, pinned workflow-source bytes, repository/main/source,
+run/attempt, trusted admission log, checkout/pre-authentication guards, two image
+push digests and skipped execute-only stages. The APP index must equal that
+recorded build output. Changed/missing/ambiguous provenance stops. This is a
+read-only check of existing provenance, never a build or dispatch operation.
 
-Commands below are preparation/inspection commands, not authorization to run
-anything live now. Keep all raw snapshots and plans in an existing private
-0700 directory, use `umask 077`, and never commit them. Database receipts must
-come from the existing authorized read-only observation, covering the catalogue,
-NSE heads, NAV/tag state and the intended target; this metadata capture does not
-open a database connection or invent missing evidence. If that evidence is
-unavailable or concurrent ingestion changes it, stop and reconcile.
+## Complete fresh baseline and future review gate
 
-The capture helper uses only seven fixed authenticated GETs: service, its IAM,
-existing private-smoke job, regional job inventory, regional schedule inventory,
-the immutable predecessor revision, and exact candidate lookup. It has no redirect/proxy inheritance, retries or
-write method. Incomplete paginated inventories fail rather than omitting rows.
-Its output is create-only/private; token values and response bodies are never
-printed. The database evidence is carried as an explicit external input, not
-claimed as independently observed by the helper.
+**No architect-supplied current full-baseline file or reviewed hash exists.**
+Historical private observations and synthetic fixtures do not fill that gate.
+This source PR must not capture a new one. Only a separately authorized future
+preflight may gather a complete private baseline, independently record its
+canonical SHA-256, and have it reviewed/bound with the current-main admission and
+image evidence. Immediately before a future mutation, recapture and compare it.
+Missing, paginated, ambiguous or changed evidence stops.
+
+The baseline contract contains:
+
+- Full raw service/configuration, UID, creation time, etag, generation,
+  observed generation, Ready/settled state, template, every traffic row/tag,
+  resolved traffic and all unknown fields.
+- Full IAM policy **and its etag**; complete existing smoke-job resource, UID,
+  etag, generation and configuration.
+- Complete regional other-job and scheduler inventories. `inventory_evidence`
+  carries each exact regional `parent` and terminal raw list `response` (Cloud
+  Run `jobs`, Scheduler `jobs`); no remaining `nextPageToken` is allowed. The
+  response rows must equal the corresponding preserved lists, including the
+  smoke job in the full jobs list, without missing or duplicated names.
+- Exact predecessor Ready revision and original OCI index → Linux/amd64 child
+  → config chain. Service requested index and running resolved child remain
+  **separate pins**; never replace one field with the other to pass a check.
+- An external read-only DB receipt identifying the intended target and catalogue,
+  NSE heads, NAV and tag state. Its `identity` records database, current/session
+  roles and observation method (`existing_session` or `fresh_config_connection`).
+  A fresh configuration-based connection must not be reported as an observed
+  existing serving session. The planner does not open or manufacture this receipt.
+- Exact candidate lookup returning 404. Any existing candidate requires
+  reconciliation elsewhere; it is never overwritten or retried here.
+
+The historical expected predecessor is `tlws-mf-data-dev-timeout300-261208a`.
+Its Service template index is `77c04232ae6fcd2f870f9f06287fe46a90731b8ccd2c08007e3c25e608ec5b6a`;
+Ready Linux/amd64 child is `0ea5153a034d5423e9297542aabba6f0b9be658e1d8a370fa7eac38bcf4e7686`;
+config is `b3b89044cedff1b6bba4ff99a75d2eb22e5abf909f4b5adab756f205dc7d6a0d`;
+source is `af00e745111d878e3f59954eb93d780dd6df70c9`.
+These are fail-closed expected pins, **not claims of fresh live state**. If the
+future capture differs, stop for review rather than normalizing it.
+
+Preserve 300s timeout, 20 max/min 0 instances, 1 CPU/512Mi, concurrency 40,
+pool 1/10, internal ingress, enforced IAM, exact reader connection/version,
+VPC/mounts/probes, runtime identity, all labels/environment and Python paired
+installed-reference bootstrap. Never adopt the image default entrypoint.
+Preserve jobs, schedules, DB and traffic exactly.
+
+## Final read-only submission interface
+
+A future separately reviewed operator must invoke `submission_request(...)`
+synchronously at its actual submission boundary, supplying reviewed live
+read-only observer callbacks, not JSON file loaders. It:
+
+1. Revalidates the original opaque admission context and reconstructed plan.
+2. Requires the independently reviewed baseline hash, then a complete fresh
+   recapture exactly equal to it. Service etag equality alone is insufficient:
+   IAM/jobs/schedules/DB/evidence drift also stops.
+3. Re-resolves original immutable OCI bytes; any image evidence drift stops.
+4. Reauthenticates exact current-main admission/build provenance after provider
+   observations, including SHA/tree and original age. Main advancing between
+   steps, a stale attempt, candidate collision, reconciliation or expiry stops.
+5. Returns a template-only review request containing the **original captured
+   service etag**, never replacing it with a newer observation. `updateMask` is
+   exactly `template`; `traffic` is completely omitted. Only candidate name,
+   immutable APP image and `DEPLOYMENT_GIT_SHA` may differ in the cloned template.
+
+There is no mutating callback/transport, automatic retry or resume. An external
+future operator must submit that exact request immediately and stop on stale
+etag or uncertain response. Cross-provider reads cannot create a distributed
+transaction: etag protects the service update, not atomic changes to GitHub,
+IAM or other resources. Any observation/submission ambiguity requires read-only
+reconciliation and a new decision, never replay from this plan.
+
+Before submission, all fields compare exactly, including timestamps and unknown
+fields. After a separately authorized successful stage, only explicit generated
+Service output fields may differ: `generation`, `observedGeneration`, `updateTime`,
+`latestReadyRevision`, `latestCreatedRevision`, `terminalCondition`, `conditions`,
+`reconciling`, `etag`. The new etag, next settled generation, Ready state and
+candidate identities are independently checked. UID, creation time, URLs, IAM,
+traffic, inventory, DB and unknown configuration/evidence are never normalized.
+The original plan/image/context are required for after-stage assertions.
+
+## Planning CLI and unresolved operational adapters
+
+For future authorized read-only preparation from a complete reviewed baseline:
 
 ```sh
-python scripts/capture_fl03_release_readonly.py --predecessor-image "$PRIVATE/predecessor-image.json" --database-evidence "$PRIVATE/db-before.json" --output "$PRIVATE/baseline.json"
-# Retain the reported canonical SHA in the independently reviewed private package.
-python scripts/prepare_fl03_release.py prepare --baseline "$PRIVATE/baseline.json" --baseline-sha256 "$BASELINE_SHA256" --admission "$PRIVATE/main-admission.json" --image "$PRIVATE/image-binding.json" --output "$PRIVATE/stage-plan.json"
-python scripts/capture_fl03_release_readonly.py --predecessor-image "$PRIVATE/predecessor-image.json" --database-evidence "$PRIVATE/db-preflight.json" --output "$PRIVATE/preflight.json"
-python scripts/prepare_fl03_release.py assert-before --baseline "$PRIVATE/baseline.json" --observed "$PRIVATE/preflight.json"
-# Only after a separately reviewed/authorized stage performed elsewhere:
-python scripts/capture_fl03_release_readonly.py --predecessor-image "$PRIVATE/predecessor-image.json" --database-evidence "$PRIVATE/db-after.json" --output "$PRIVATE/after.json"
-python scripts/prepare_fl03_release.py assert-after --baseline "$PRIVATE/baseline.json" --observed "$PRIVATE/after.json" --plan "$PRIVATE/stage-plan.json" --image "$PRIVATE/image-binding.json"
+umask 077
+python scripts/prepare_fl03_release.py \
+  --baseline "$PRIVATE/baseline.json" --baseline-sha256 "$BASELINE_SHA256" \
+  --run-id "$MAIN_VERIFY_RUN" --run-attempt "$MAIN_VERIFY_ATTEMPT" \
+  --image "$PRIVATE/image-binding.json" --output "$PRIVATE/review-plan.json"
 ```
 
-Both `assert-after` and `assert-routed` require the original independently retained
-`image-binding.json`. They recompute its canonical SHA-256 against the plan's
-recorded `image_binding_sha256`, revalidate both ordered UTC observations and
-exact source, and require every planned manifest/platform/config digest and label
-to equal that original evidence. Do not replace the reviewed evidence or its
-separately retained hash when checking a persisted plan. Hashes do not authenticate
-an attacker-replaced plan plus replacement evidence; independent review of the
-original inputs remains required.
+This invokes authenticated read-only GitHub admission checks and creates one
+private output exclusively. It has no caller-admission-JSON option or mutation
+subcommand. No live invocation is authorized by this source PR.
 
-`assert-after` reconstructs the only allowed template from the baseline and evidence;
-it does not trust a tampered plan to redefine preservation. It checks Ready,
-actual candidate revision runtime/image, complete service configuration, traffic,
-IAM, jobs, schedules and the externally observed DB receipt. Output metadata
-(etag/timestamps/conditions) may change; unknown configuration must remain equal.
-An observed image may be the admitted manifest or its recorded platform digest.
-No database changes, migrations or permission changes are part of the plan.
+The separately versioned `capture_fl03_release_readonly.py` and
+`fl03_private_smoke.py` retain their historical source/candidate bindings. They
+are not fresh-main operational adapters and must not be used to claim a complete
+new baseline or dynamic candidate HTTP acceptance. Extending/reviewing any live
+observer/smoke adapter is a separate gate; no such adapter is silently added here.
 
-## Exact private V2 smoke and unresolved routing gate
+A zero-traffic, untagged candidate has **no candidate HTTP route**. The unchanged
+service URL still targets the predecessor. No tag/traffic option is selected in
+this PR. Architecture must separately authorize any candidate routing/smoke job
+execution; do not probe the old URL and claim candidate acceptance. Projected V2
+OpenAPI remains pinned to
+`44b6734f7c5837bc2c92aec989a003dbe74a8ed2022a57c91d10a44586d5685a`.
+Code review, hosted Verify, MAIN certification, immutable artifact, stage
+readiness, routed producer acceptance and Insights consumer release stay separate.
 
-Existing readback resource: `tlws-mf-data-private-smoke-dev`, one task, zero
-retries, 120s, existing runtime/invoker identity. Its definition is preserved.
-`fl03_private_smoke.py` is standalone stdlib so a later approved per-execution
-source override can use the existing job image. No runner/override submission
-is included or performed by this package.
+## Preserved findings, checks and exclusions
 
-**A zero-traffic, untagged candidate has no candidate HTTP URL.** The current
-service URL still routes to the predecessor. Adding a tag or promoting traffic
-would violate the exact-traffic constraint in this assignment. Do not probe the
-old URL and call it candidate acceptance. The source-only stage can establish
-Ready/configuration, but cannot close candidate HTTP acceptance under unchanged
-traffic. Architecture must separately resolve the routing/activation scope.
+PR203 head `d6b3a3a8d8833e63c7fd7e97a671fc4441620da2` was CHANGES REQUIRED:
+a substituted image passed while retaining the old binding hash. Head
+`44d17f20f0e0da3bb786662ac29b36da4faca0fd` was superseded for confusing the
+requested OCI index with the resolved platform child. The merged correction is
+historical source evidence, not fresh-main release admission. New regressions
+retain both substitution and raw index/child-chain protections.
 
-For a later separately authorized, freshly observed routed candidate, run:
+Focused offline tests cover trusted identities/attempt/artifact/full CI evidence,
+age/tree/current-main advancement, all image/plan substitutions, same-service-etag
+IAM/job/schedule/DB drift, incomplete baseline, candidate collision,
+reconciliation and changes between reads. They do not establish native database
+or deployed acceptance. The repository's unchanged full hosted Verify policy is
+required on the new exact head; no CI/admission/workflow edit is part of this PR.
 
-```sh
-python scripts/prepare_fl03_release.py assert-routed --baseline "$PRIVATE/baseline.json" --plan "$PRIVATE/stage-plan.json" --image "$PRIVATE/image-binding.json" --service "$PRIVATE/routed-service.json"
-```
-
-This intentionally fails for the unchanged-traffic stage. After actual routing
-is independently checked, the later job invocation takes exactly the reviewed
-smoke source plus one sanitized JSON argument containing `source_sha`, `revision`
-and `routing_snapshot_sha256`. Keep complete private service metadata out of job
-arguments/logs. Fresh external Cloud Run before/after observations must bind the
-HTTP evidence to the exact revision/image; the GET response alone does not.
-No password, cookie, Member ID, DSN or human login is needed.
-
-Smoke bounds: two fixed metadata GETs for the existing runtime email and audience
-identity; at most 14 product GETs; 90s total including metadata; 10s maximum per
-product GET; 2MiB per successful response; no redirects, retries, cookies, SQL,
-write probes, provider calls or data bodies in receipts. It checks health and
-exact projected OpenAPI SHA; V2 name-sorted first/middle/last/empty sample pages;
-truthful totals/tiles, Regular provenance and nullable NAV/own date; Children's
-second same-revision total; contradictory broad/exact filter; Direct and size
-rejection; v1 family/roster and existing paired NSE read; anonymous denial.
-409 or any discrepancy stops without retry. This is sampled name paging, not
-full traversal, live proof of every identity, metric-snapshot stability or NAV
-quality. Native PR202 tests supply the same-variant and denial semantics.
-
-## Risk/effect matrix and review gates
-
-- Source scripts and tests: offline preparation only; no live call was made.
-- MAIN admission/image: pending until actual terminal consumer and private
-  digest/config observations exist. Synthetic test bindings are not real pins.
-- Proposed future stage: core revision only; no traffic or tag mutation.
-- HTTP acceptance: blocked until separately reviewed routing decision; no false
-  certification of the predecessor is possible through `assert-routed`.
-- IAM, jobs, DB, schedules, provider/source, NAV pipeline, cancelled HDFC, FL-04,
-  enrichment and Insights consumer release: unchanged/excluded.
-- Unknown mutation outcome in any future external operator: inspect the exact
-  operation and revision before further action; never resubmit from this plan.
-- Code review/CI, MAIN certification, immutable artifact, stage readiness, HTTP
-  acceptance and consumer adoption remain separate evidence gates.
-
-
-## Superseded review evidence
-
-Independent review marked head `d6b3a3a8d8833e63c7fd7e97a671fc4441620da2`
-CHANGES REQUIRED: after-stage checks accepted a substituted manifest while
-retaining the original image-binding hash. The failure was reproduced offline.
-The correction requires original resolver evidence for both assertion paths and
-adds deliberate manifest/platform/config/label substitutions, changed observation
-and binding hash, unstable/source-invalid evidence, CLI and valid platform-readback
-regressions. The old head's green CI does not approve that defect or qualify this
-corrected head; fresh exact-head Verify and independent review are required.
-
-
-## Exact predecessor index and resolved revision — no normalization
-
-The current Cloud Run v2 Service `template.containers[0].image` is the index
-`77c04232…`; the Ready Revision's `containers[0].image` and
-`containerStatuses[0].imageDigest` are its Linux/amd64 child `0ea5153a…`.
-Raw immutable registry evidence proves that exact relationship. The config digest
-is `b3b89044cedff1b6bba4ff99a75d2eb22e5abf909f4b5adab756f205dc7d6a0d`,
-with the predecessor OCI revision label. Preserve the Service template exactly
-as requested configuration; verify the Revision separately as running identity.
-Do not replace either field with the other to pass a comparison.
-
-The private `predecessor-image.json` input contains `index_json`, `platform_json`
-and `config_json`: UTF-8 strings retaining the original bytes of the authenticated
-registry responses. No reserialization/canonicalization is allowed for OCI digest
-checks. Each document is bounded to 1MiB and checked against its separate fixed
-source pin. The index must have exactly one Linux/amd64 descriptor, referencing
-the exact platform digest, media type and byte length; that platform must
-reference the exact config digest/media type/length. OS/architecture and source
-label are checked. The predecessor must be Ready; its reported resolved digest,
-container name and runtime match. All non-image container fields and all captured
-template configuration are compared independently, without image normalization.
-The original evidence and immutable predecessor metadata remain equal through
-before/after checks. Missing evidence or any substitution stops.
-
-The capture helper accepts this separately retained registry evidence and reads
-the exact predecessor revision as its seventh fixed GET. It does not publish an
-image or authenticate caller-authored documents; independent provenance review
-remains mandatory. The admitted candidate-image evidence remains a separate input.
-
-Head `44d17f20f0e0da3bb786662ac29b36da4faca0fd` is superseded because its
-Service-template predecessor check used the resolved child in the wrong field.
-Verify48608251131 was asked to cancel once using the existing GitHub control;
-retain its actual final status separately. The repository has no narrower hosted
-gate for these scripts/tests: reduced CI applies only to prose/fixed web files.
-Focused offline regressions precede ordinary full Verify; CI/admission policy and
-workflow bytes are unchanged. No native database semantics are changed here.
+No IAM, migrations/schema, traffic/tag, jobs, DB publication, source capture,
+provider, NAV pipeline, cancelled HDFC, FL-04/enrichment, schedules or Insights
+consumer release is included. No live baseline has been captured for this change.
