@@ -69,8 +69,10 @@ def population(nav_store):
             "INSERT INTO mf.nav_history(amfi_scheme_code,nav_date,nav) VALUES(%s,'2026-12-09',%s)",
             (code, index + 1),
         )
+        # Synthetic fixture facts use a supported explicit provenance. The
+        # historical SCRIPBOX default is correctly rejected after migration 013.
         owner.execute(
-            "INSERT INTO mf.fund_facts(amfi_scheme_code,aum,expense_ratio,return_5year) VALUES(%s,%s,1.0,12.0)",
+            "INSERT INTO mf.fund_facts(amfi_scheme_code,source,aum,expense_ratio,return_5year) VALUES(%s,'MANUAL',%s,1.0,12.0)",
             (code, index + 1),
         )
         if direct_growth:
