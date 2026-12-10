@@ -36,7 +36,8 @@ JSON. This package neither grants deployment permission nor calls that consumer.
 
 Target: existing `trillionlane-dev/asia-south1/tlws-mf-data-dev`.
 Predecessor: `tlws-mf-data-dev-timeout300-261208a`, 100% explicit revision traffic,
-image digest `0ea5153a034d5423e9297542aabba6f0b9be658e1d8a370fa7eac38bcf4e7686`,
+service-template index digest `77c04232ae6fcd2f870f9f06287fe46a90731b8ccd2c08007e3c25e608ec5b6a`,
+Ready-revision Linux/amd64 digest `0ea5153a034d5423e9297542aabba6f0b9be658e1d8a370fa7eac38bcf4e7686`,
 deployment SHA `af00e745111d878e3f59954eb93d780dd6df70c9`.
 
 Preserve the complete captured configuration, including unknown fields:
@@ -65,22 +66,22 @@ NSE heads, NAV/tag state and the intended target; this metadata capture does not
 open a database connection or invent missing evidence. If that evidence is
 unavailable or concurrent ingestion changes it, stop and reconcile.
 
-The capture helper uses only six fixed authenticated GETs: service, its IAM,
+The capture helper uses only seven fixed authenticated GETs: service, its IAM,
 existing private-smoke job, regional job inventory, regional schedule inventory,
-and exact candidate lookup. It has no redirect/proxy inheritance, retries or
+the immutable predecessor revision, and exact candidate lookup. It has no redirect/proxy inheritance, retries or
 write method. Incomplete paginated inventories fail rather than omitting rows.
 Its output is create-only/private; token values and response bodies are never
 printed. The database evidence is carried as an explicit external input, not
 claimed as independently observed by the helper.
 
 ```sh
-python scripts/capture_fl03_release_readonly.py --database-evidence "$PRIVATE/db-before.json" --output "$PRIVATE/baseline.json"
+python scripts/capture_fl03_release_readonly.py --predecessor-image "$PRIVATE/predecessor-image.json" --database-evidence "$PRIVATE/db-before.json" --output "$PRIVATE/baseline.json"
 # Retain the reported canonical SHA in the independently reviewed private package.
 python scripts/prepare_fl03_release.py prepare --baseline "$PRIVATE/baseline.json" --baseline-sha256 "$BASELINE_SHA256" --admission "$PRIVATE/main-admission.json" --image "$PRIVATE/image-binding.json" --output "$PRIVATE/stage-plan.json"
-python scripts/capture_fl03_release_readonly.py --database-evidence "$PRIVATE/db-preflight.json" --output "$PRIVATE/preflight.json"
+python scripts/capture_fl03_release_readonly.py --predecessor-image "$PRIVATE/predecessor-image.json" --database-evidence "$PRIVATE/db-preflight.json" --output "$PRIVATE/preflight.json"
 python scripts/prepare_fl03_release.py assert-before --baseline "$PRIVATE/baseline.json" --observed "$PRIVATE/preflight.json"
 # Only after a separately reviewed/authorized stage performed elsewhere:
-python scripts/capture_fl03_release_readonly.py --database-evidence "$PRIVATE/db-after.json" --output "$PRIVATE/after.json"
+python scripts/capture_fl03_release_readonly.py --predecessor-image "$PRIVATE/predecessor-image.json" --database-evidence "$PRIVATE/db-after.json" --output "$PRIVATE/after.json"
 python scripts/prepare_fl03_release.py assert-after --baseline "$PRIVATE/baseline.json" --observed "$PRIVATE/after.json" --plan "$PRIVATE/stage-plan.json" --image "$PRIVATE/image-binding.json"
 ```
 
@@ -168,3 +169,41 @@ adds deliberate manifest/platform/config/label substitutions, changed observatio
 and binding hash, unstable/source-invalid evidence, CLI and valid platform-readback
 regressions. The old head's green CI does not approve that defect or qualify this
 corrected head; fresh exact-head Verify and independent review are required.
+
+
+## Exact predecessor index and resolved revision — no normalization
+
+The current Cloud Run v2 Service `template.containers[0].image` is the index
+`77c04232…`; the Ready Revision's `containers[0].image` and
+`containerStatuses[0].imageDigest` are its Linux/amd64 child `0ea5153a…`.
+Raw immutable registry evidence proves that exact relationship. The config digest
+is `b3b89044cedff1b6bba4ff99a75d2eb22e5abf909f4b5adab756f205dc7d6a0d`,
+with the predecessor OCI revision label. Preserve the Service template exactly
+as requested configuration; verify the Revision separately as running identity.
+Do not replace either field with the other to pass a comparison.
+
+The private `predecessor-image.json` input contains `index_json`, `platform_json`
+and `config_json`: UTF-8 strings retaining the original bytes of the authenticated
+registry responses. No reserialization/canonicalization is allowed for OCI digest
+checks. Each document is bounded to 1MiB and checked against its separate fixed
+source pin. The index must have exactly one Linux/amd64 descriptor, referencing
+the exact platform digest, media type and byte length; that platform must
+reference the exact config digest/media type/length. OS/architecture and source
+label are checked. The predecessor must be Ready; its reported resolved digest,
+container name and runtime match. All non-image container fields and all captured
+template configuration are compared independently, without image normalization.
+The original evidence and immutable predecessor metadata remain equal through
+before/after checks. Missing evidence or any substitution stops.
+
+The capture helper accepts this separately retained registry evidence and reads
+the exact predecessor revision as its seventh fixed GET. It does not publish an
+image or authenticate caller-authored documents; independent provenance review
+remains mandatory. The admitted candidate-image evidence remains a separate input.
+
+Head `44d17f20f0e0da3bb786662ac29b36da4faca0fd` is superseded because its
+Service-template predecessor check used the resolved child in the wrong field.
+Verify48608251131 was asked to cancel once using the existing GitHub control;
+retain its actual final status separately. The repository has no narrower hosted
+gate for these scripts/tests: reduced CI applies only to prose/fixed web files.
+Focused offline regressions precede ordinary full Verify; CI/admission policy and
+workflow bytes are unchanged. No native database semantics are changed here.

@@ -15,7 +15,24 @@ import fl03_private_smoke as smoke  # noqa: E402
 
 
 @pytest.fixture
-def inputs():
+def inputs(monkeypatch):
+    def raw(value):
+        return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+    image_config = raw({"os": "linux", "architecture": "amd64", "config": {
+        "Labels": {"org.opencontainers.image.revision": p.CURRENT_SOURCE}}})
+    config_digest = "sha256:" + p.hashlib.sha256(image_config.encode()).hexdigest()
+    platform = raw({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                    "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": config_digest, "size": len(image_config.encode())}})
+    platform_digest = "sha256:" + p.hashlib.sha256(platform.encode()).hexdigest()
+    index = raw({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",
+                 "manifests": [{"digest": platform_digest, "size": len(platform.encode()),
+                                "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                                "platform": {"os": "linux", "architecture": "amd64"}}]})
+    monkeypatch.setattr(p, "CURRENT_CONFIG_DIGEST", config_digest)
+    monkeypatch.setattr(p, "CURRENT_IMAGE", p.REGISTRY + "@" + platform_digest)
+    monkeypatch.setattr(p, "CURRENT_TEMPLATE_IMAGE", p.REGISTRY + "@sha256:" + p.hashlib.sha256(index.encode()).hexdigest())
+    predecessor_image = {"index_json": index, "platform_json": platform, "config_json": image_config}
     template = {
         "revision": p.PREDECESSOR,
         "timeout": "300s",
@@ -27,7 +44,8 @@ def inputs():
         "volumes": [{"name": "fixture-volume"}],
         "containers": [
             {
-                "image": p.CURRENT_IMAGE,
+                "name": "fixture-container",
+                "image": p.CURRENT_TEMPLATE_IMAGE,
                 "command": ["/app/.venv/bin/python"],
                 "args": [
                     "-B",
@@ -100,6 +118,14 @@ def inputs():
             "http_status": 404,
         },
     }
+    revision = deepcopy(template)
+    revision.pop("revision")
+    revision["containers"][0]["image"] = p.CURRENT_IMAGE
+    revision.update(name=p.SERVICE + "/revisions/" + p.PREDECESSOR,
+                    conditions=[{"type": "Ready", "state": "CONDITION_SUCCEEDED"}],
+                    containerStatuses=[{"name": "fixture-container", "imageDigest": p.CURRENT_IMAGE}])
+    baseline["predecessor_revision"] = revision
+    baseline["predecessor_image"] = predecessor_image
     admission = {
         "release_admitted": True,
         "candidate_sha": p.SOURCE,
@@ -231,7 +257,7 @@ def test_admission_source_runtime_and_reconciliation_fail_closed(inputs, kind):
         plan_for(inputs)
 
 
-@pytest.mark.parametrize("key", ["iam", "job", "other_jobs", "database", "schedules"])
+@pytest.mark.parametrize("key", ["iam", "job", "other_jobs", "database", "schedules", "predecessor_revision", "predecessor_image"])
 def test_before_and_after_external_contexts_cannot_drift(inputs, key):
     b, observed, plan = staged(inputs)
     observed[key] = {"changed": "SYNTHETIC_SECRET_MARKER"}
@@ -443,8 +469,8 @@ def test_readonly_capture_uses_closed_get_inventory_and_rejects_partial_lists(in
             return 404, {}
         return 200, {"jobs": b[key]} if key in ("other_jobs", "schedules") else b[key]
 
-    result = c.capture(get, b["database"])
-    assert result == b and len(calls) == 6 and len(set(calls)) == 6
+    result = c.capture(get, b["database"], b["predecessor_image"])
+    assert result == b and len(calls) == 7 and len(set(calls)) == 7
 
     def partial(url):
         status, body = get(url)
@@ -453,7 +479,7 @@ def test_readonly_capture_uses_closed_get_inventory_and_rejects_partial_lists(in
         return status, body
 
     with pytest.raises(p.ReleaseError, match="PAGINATION_REQUIRED"):
-        c.capture(partial, b["database"])
+        c.capture(partial, b["database"], b["predecessor_image"])
 
 
 @pytest.mark.parametrize("field", ["manifest_digest", "platform_digest", "config_digest", "labels"])
@@ -522,3 +548,54 @@ def test_cli_assertion_rebinds_original_evidence(inputs, tmp_path, capsys):
     paths["plan"].write_text(json.dumps(plan))
     assert p.main(args) == 1
     assert json.loads(capsys.readouterr().out.splitlines()[-1])["cause"] == "FL03_PLAN_IMAGE_DIFFERS"
+
+
+@pytest.mark.parametrize("fault", ["template_child", "revision_index", "not_ready", "changed_bytes", "wrong_child", "duplicate_platform", "wrong_config", "runtime", "status_digest"])
+def test_predecessor_index_and_revision_are_separate_fail_closed_pins(inputs, monkeypatch, fault):
+    b, _, _ = inputs
+    if fault == "template_child":
+        b["service"]["template"]["containers"][0]["image"] = p.CURRENT_IMAGE
+    elif fault == "revision_index":
+        b["predecessor_revision"]["containers"][0]["image"] = p.CURRENT_TEMPLATE_IMAGE
+    elif fault == "not_ready":
+        b["predecessor_revision"]["conditions"][0]["state"] = "CONDITION_FAILED"
+    elif fault == "changed_bytes":
+        b["predecessor_image"]["config_json"] += " "
+    elif fault == "status_digest":
+        b["predecessor_revision"]["containerStatuses"][0]["imageDigest"] = p.CURRENT_TEMPLATE_IMAGE
+    elif fault == "runtime":
+        b["predecessor_revision"]["containers"][0]["args"] = ["substituted"]
+    else:
+        image = b["predecessor_image"]
+        index = json.loads(image["index_json"])
+        if fault == "wrong_child":
+            index["manifests"][0]["digest"] = "sha256:" + "e" * 64
+        elif fault == "duplicate_platform":
+            index["manifests"].append(deepcopy(index["manifests"][0]))
+        else:
+            platform = json.loads(image["platform_json"])
+            platform["config"]["digest"] = "sha256:" + "e" * 64
+            image["platform_json"] = json.dumps(platform)
+            child = "sha256:" + p.hashlib.sha256(image["platform_json"].encode()).hexdigest()
+            monkeypatch.setattr(p, "CURRENT_IMAGE", p.REGISTRY + "@" + child)
+            b["predecessor_revision"]["containers"][0]["image"] = p.CURRENT_IMAGE
+            b["predecessor_revision"]["containerStatuses"][0]["imageDigest"] = p.CURRENT_IMAGE
+            index["manifests"][0].update(digest=child, size=len(image["platform_json"].encode()))
+        # Synthetic fixture pins let this case reach the relationship check;
+        # production pins remain fixed and cannot come from caller evidence.
+        image["index_json"] = json.dumps(index)
+        monkeypatch.setattr(p, "CURRENT_TEMPLATE_IMAGE", p.REGISTRY + "@sha256:" + p.hashlib.sha256(image["index_json"].encode()).hexdigest())
+        b["service"]["template"]["containers"][0]["image"] = p.CURRENT_TEMPLATE_IMAGE
+    with pytest.raises(p.ReleaseError, match="PREDECESSOR"):
+        plan_for(inputs)
+
+
+def test_valid_predecessor_pair_keeps_both_original_references(inputs):
+    b, _, _ = inputs
+    before = deepcopy(b)
+    p.validate_snapshot(b)
+    assert b == before
+    assert b["service"]["template"]["containers"][0]["image"] == p.CURRENT_TEMPLATE_IMAGE
+    assert b["predecessor_revision"]["containers"][0]["image"] == p.CURRENT_IMAGE
+    assert p.CURRENT_TEMPLATE_IMAGE != p.CURRENT_IMAGE
+    p.assert_after(*staged(inputs), inputs[2])

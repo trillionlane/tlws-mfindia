@@ -12,6 +12,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from prepare_fl03_release import (
     CANDIDATE,
     JOB,
+    PREDECESSOR,
     SERVICE,
     ReleaseError,
     fingerprint,
@@ -27,11 +28,12 @@ URLS = {
     "job": RUN + JOB,
     "other_jobs": RUN + PARENT + "/jobs?pageSize=100",
     "schedules": SCHEDULER + PARENT + "/jobs?pageSize=100",
+    "predecessor_revision": RUN + SERVICE + "/revisions/" + PREDECESSOR,
     "candidate_lookup": RUN + SERVICE + "/revisions/" + CANDIDATE,
 }
 
 
-def capture(get, database):
+def capture(get, database, predecessor_image):
     result = {}
     for key, url in URLS.items():
         status, body = get(url)
@@ -50,6 +52,7 @@ def capture(get, database):
                 result[key] = sorted(body.get("jobs", []), key=lambda x: x["name"])
             else:
                 result[key] = body
+    result["predecessor_image"] = predecessor_image
     result["database"] = database
     return result
 
@@ -62,11 +65,13 @@ class NoRedirect(HTTPRedirectHandler):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--database-evidence", required=True)
+    parser.add_argument("--predecessor-image", required=True)
     parser.add_argument("--output", required=True)
     args = parser.parse_args(argv)
     token = None
     try:
         database = json.loads(Path(args.database_evidence).read_text())
+        predecessor_image = json.loads(Path(args.predecessor_image).read_text())
         token = subprocess.check_output(
             [
                 "gcloud",
@@ -105,7 +110,7 @@ def main(argv=None):
                 require(len(raw) <= 4 * 1024 * 1024, "FL03_METADATA_RESPONSE_BOUND")
                 return response.status, json.loads(raw)
 
-        result = capture(get, database)
+        result = capture(get, database, predecessor_image)
         fd = os.open(args.output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         with os.fdopen(fd, "w") as out:
             json.dump(result, out, sort_keys=True, indent=2)

@@ -25,6 +25,11 @@ CURRENT_SOURCE = "af00e745111d878e3f59954eb93d780dd6df70c9"
 CURRENT_IMAGE = (
     REGISTRY + "@sha256:0ea5153a034d5423e9297542aabba6f0b9be658e1d8a370fa7eac38bcf4e7686"
 )
+CURRENT_TEMPLATE_IMAGE = (
+    REGISTRY
+    + "@sha256:77c04232ae6fcd2f870f9f06287fe46a90731b8ccd2c08007e3c25e608ec5b6a"
+)
+CURRENT_CONFIG_DIGEST = "sha256:b3b89044cedff1b6bba4ff99a75d2eb22e5abf909f4b5adab756f205dc7d6a0d"
 REVISION = "TRAFFIC_TARGET_ALLOCATION_TYPE_REVISION"
 CONTRACT_HASH = "44b6734f7c5837bc2c92aec989a003dbe74a8ed2022a57c91d10a44586d5685a"
 OUTPUT_FIELDS = {
@@ -83,6 +88,74 @@ def allocations(rows):
     )
 
 
+def validate_predecessor(snapshot):
+    template = snapshot["service"]["template"]
+    revision = snapshot["predecessor_revision"]
+    require(
+        template["containers"][0]["image"] == CURRENT_TEMPLATE_IMAGE
+        and revision["name"] == SERVICE + "/revisions/" + PREDECESSOR
+        and revision["containers"][0]["image"] == CURRENT_IMAGE
+        and len(revision["containerStatuses"]) == 1
+        and revision["containerStatuses"][0]["name"] == revision["containers"][0]["name"]
+        and revision["containerStatuses"][0]["imageDigest"] == CURRENT_IMAGE
+        and any(c["type"] == "Ready" and c.get("state") == "CONDITION_SUCCEEDED"
+                for c in revision["conditions"]),
+        "FL03_PREDECESSOR_IMAGE_OR_READY_DIFFERS",
+    )
+    # The requested index and resolved platform remain separate exact pins.
+    # Verify ORIGINAL OCI bytes: canonicalizing JSON would change their digest.
+    evidence = snapshot["predecessor_image"]
+    documents = {}
+    for key, pin in (
+        ("index_json", CURRENT_TEMPLATE_IMAGE.rsplit("@", 1)[1]),
+        ("platform_json", CURRENT_IMAGE.rsplit("@", 1)[1]),
+        ("config_json", CURRENT_CONFIG_DIGEST),
+    ):
+        raw = evidence[key]
+        require(isinstance(raw, str) and len(raw.encode()) <= 1024 * 1024,
+                "FL03_PREDECESSOR_DOCUMENT_BOUND")
+        require("sha256:" + hashlib.sha256(raw.encode()).hexdigest() == pin,
+                "FL03_PREDECESSOR_DOCUMENT_DIGEST_DIFFERS")
+        documents[key] = json.loads(raw)
+    index, platform, image_config = (
+        documents[k] for k in ("index_json", "platform_json", "config_json")
+    )
+    require(index.get("schemaVersion") == 2
+            and index.get("mediaType") == "application/vnd.oci.image.index.v1+json"
+            and platform.get("schemaVersion") == 2
+            and platform.get("mediaType") == "application/vnd.oci.image.manifest.v1+json",
+            "FL03_PREDECESSOR_MANIFEST_TYPE_DIFFERS")
+    candidates = [d for d in index["manifests"]
+                  if d.get("platform", {}).get("os") == "linux"
+                  and d.get("platform", {}).get("architecture") == "amd64"]
+    require(len(candidates) == 1
+            and candidates[0]["digest"] == CURRENT_IMAGE.rsplit("@", 1)[1]
+            and candidates[0]["mediaType"] == platform["mediaType"]
+            and candidates[0]["size"] == len(evidence["platform_json"].encode())
+            and platform["config"]["mediaType"] == "application/vnd.oci.image.config.v1+json"
+            and platform["config"]["digest"] == CURRENT_CONFIG_DIGEST
+            and platform["config"]["size"] == len(evidence["config_json"].encode())
+            and image_config.get("os") == "linux"
+            and image_config.get("architecture") == "amd64"
+            and image_config["config"]["Labels"]["org.opencontainers.image.revision"] == CURRENT_SOURCE,
+            "FL03_PREDECESSOR_MANIFEST_CHAIN_DIFFERS")
+    require(len(revision["containers"]) == len(template["containers"]) == 1,
+            "FL03_PREDECESSOR_CONFIGURATION_DIFFERS")
+    require(
+        {k: v for k, v in template["containers"][0].items() if k != "image"}
+        == {k: v for k, v in revision["containers"][0].items() if k != "image"},
+        "FL03_PREDECESSOR_CONFIGURATION_DIFFERS",
+    )
+    for key, value in template.items():
+        if key in {"revision", "containers"}:
+            continue
+        if key in {"labels", "annotations"}:
+            require(all(revision.get(key, {}).get(k) == v for k, v in value.items()),
+                    "FL03_PREDECESSOR_CONFIGURATION_DIFFERS")
+        else:
+            require(revision.get(key) == value, "FL03_PREDECESSOR_CONFIGURATION_DIFFERS")
+
+
 def validate_snapshot(snapshot):
     service, iam, job = snapshot["service"], snapshot["iam"], snapshot["job"]
     require(service["name"] == SERVICE and service.get("etag"), "FL03_TARGET_DIFFERS")
@@ -108,10 +181,11 @@ def validate_snapshot(snapshot):
     )
     require(
         serving[0]["revision"].rsplit("/", 1)[-1] == PREDECESSOR
-        and template["containers"][0]["image"] == CURRENT_IMAGE,
+        and template["containers"][0]["image"] == CURRENT_TEMPLATE_IMAGE,
         "FL03_PREDECESSOR_DRIFT",
     )
     validate_runtime(template)
+    validate_predecessor(snapshot)
     require(
         next(
             e["value"]
@@ -305,6 +379,8 @@ def assert_before(baseline, observed):
         "database",
         "schedules",
         "candidate_lookup",
+        "predecessor_revision",
+        "predecessor_image",
     ):
         require(baseline[key] == observed[key], "FL03_PRESERVATION_DIFFERS")
 
@@ -356,7 +432,8 @@ def assert_after(baseline, observed, plan, image):
             )
         else:
             require(revision.get(key) == value, "FL03_REVISION_CONFIGURATION_DIFFERS")
-    for key in ("iam", "job", "other_jobs", "database", "schedules"):
+    for key in ("iam", "job", "other_jobs", "database", "schedules",
+                "predecessor_revision", "predecessor_image"):
         require(baseline[key] == observed[key], "FL03_PRESERVATION_DIFFERS")
 
 
