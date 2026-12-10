@@ -16,6 +16,13 @@ import fl03_private_smoke as smoke  # noqa: E402
 
 @pytest.fixture
 def inputs(monkeypatch):
+    from datetime import datetime, timezone
+    from fl03_fresh_evidence import EvidenceAPI
+    monkeypatch.setattr(p, "utcnow", lambda: datetime(2026, 12, 10, 12, tzinfo=timezone.utc))
+    api = EvidenceAPI(p)
+    admission = p.verify_current_main(api, 123, 2)
+    monkeypatch.setattr(p, "SOURCE", api.source)
+    monkeypatch.setattr(p, "CANDIDATE", p.candidate_name(api.source))
     def raw(value):
         return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
@@ -78,7 +85,10 @@ def inputs(monkeypatch):
     baseline = {
         "service": {
             "name": p.SERVICE,
-            "etag": "fixture-etag",
+            "etag": "fixture-etag", "uid": "fixture-service-uid",
+            "generation": "1", "observedGeneration": "1", "createTime": "fixture-create",
+            "latestReadyRevision": p.PREDECESSOR, "latestCreatedRevision": p.PREDECESSOR,
+            "terminalCondition": {"state": "CONDITION_SUCCEEDED"},
             "template": template,
             "traffic": traffic,
             "trafficStatuses": deepcopy(traffic),
@@ -95,7 +105,7 @@ def inputs(monkeypatch):
             ],
         },
         "job": {
-            "name": p.JOB,
+            "name": p.JOB, "uid": "fixture-job-uid", "etag": "fixture-job-etag", "generation": "1",
             "template": {
                 "taskCount": 1,
                 "template": {
@@ -106,17 +116,30 @@ def inputs(monkeypatch):
                 },
             },
         },
-        "other_jobs": [{"name": "fixture-other-job", "template": {"untouched": True}}],
-        "schedules": [{"name": "fixture-paused", "state": "PAUSED"}],
+        "other_jobs": [{"name": p.SERVICE.rsplit("/services/", 1)[0] + "/jobs/fixture-other-job", "template": {"untouched": True}}],
+        "schedules": [{"name": p.SERVICE.rsplit("/services/", 1)[0] + "/jobs/fixture-paused", "state": "PAUSED"}],
         "database": {
+            "format": "mfdata-fl03-db-projection-preservation-v1",
+            "evidence_scope": "AUTHORIZED_READER_PROJECTIONS_ONLY",
+            "controls": {n: "NOT_OBSERVED" for n in ("mf_nse.family_heads", "mf_nse.source_head",
+                "mf_nse.route_match_head", "mf_nse.sip_head", "mf_tagging.head")},
             "evidence": "SANITIZED_READONLY_FIXTURE",
-            "version": 1,
-            "sch_head": None,
+            "version": 1, "read_only": True, "target": "fixture-database-identity",
+            "catalogue": {"version": 1}, "nse": {"sch_head": None},
+            "nav": {"snapshot": 1}, "tags": {"snapshot": 1},
+            "identity": {"database": "mfdataindia", "current_user": "mfdata_verified_reader",
+                         "session_user": "mfdata_verified_reader", "method": "fresh_config_connection"},
         },
         "candidate_lookup": {
             "name": p.SERVICE + "/revisions/" + p.CANDIDATE,
             "http_status": 404,
         },
+    }
+    baseline["inventory_evidence"] = {
+        "jobs": {"parent": p.SERVICE.rsplit("/services/", 1)[0],
+                 "response": {"jobs": deepcopy([baseline["job"]] + baseline["other_jobs"]), "nextPageToken": ""}},
+        "schedules": {"parent": p.SERVICE.rsplit("/services/", 1)[0],
+                      "response": {"jobs": deepcopy(baseline["schedules"]), "nextPageToken": ""}},
     }
     revision = deepcopy(template)
     revision.pop("revision")
@@ -126,30 +149,7 @@ def inputs(monkeypatch):
                     containerStatuses=[{"name": "fixture-container", "imageDigest": p.CURRENT_IMAGE}])
     baseline["predecessor_revision"] = revision
     baseline["predecessor_image"] = predecessor_image
-    admission = {
-        "release_admitted": True,
-        "candidate_sha": p.SOURCE,
-        "run_id": p.VERIFY_RUN,
-        "run_attempt": 1,
-        "verification_scope": "MAIN_RELEASE_CANDIDATE_FULL",
-        "permission_enabled": False,
-        "deployment_performed": False,
-        "packet_sha256": "a" * 64,
-    }
-    observation = {
-        "observed_at": "2026-12-10T01:00:00+00:00",
-        "manifest_digest": "sha256:" + "b" * 64,
-        "platform_digest": "sha256:" + "c" * 64,
-        "config_digest": "sha256:" + "d" * 64,
-        "labels": {"org.opencontainers.image.revision": p.SOURCE},
-    }
-    second = deepcopy(observation)
-    second["observed_at"] = "2026-12-10T01:01:00+00:00"
-    image = {
-        "source_sha": p.SOURCE,
-        "registry": p.REGISTRY,
-        "observations": [observation, second],
-    }
+    image = deepcopy(api.image)
     return baseline, admission, image
 
 
@@ -165,7 +165,8 @@ def staged(inputs):
     template = deepcopy(plan["request_for_future_review"]["body"]["template"])
     observed["service"].update(
         template=template,
-        etag="new-fixture-etag",
+        etag="new-fixture-etag", generation="2", observedGeneration="2",
+        latestCreatedRevision=p.CANDIDATE,
         latestReadyRevision=p.CANDIDATE,
         terminalCondition={"state": "CONDITION_SUCCEEDED"},
     )
@@ -176,6 +177,7 @@ def staged(inputs):
         conditions=[{"type": "Ready", "state": "CONDITION_SUCCEEDED"}],
     )
     observed["candidate_revision"] = revision
+    observed["candidate_lookup"]["http_status"] = 200
     return b, observed, plan
 
 
@@ -196,8 +198,8 @@ def test_prepare_is_offline_deterministic_and_preserves_traffic(inputs, monkeypa
     assert "traffic" not in request["body"] and not plan["traffic_change"]
     assert plan["authority"] == "NONE_SOURCE_REVIEW_ONLY"
     assert plan["candidate_tag"] is None and not plan["job_execution"]
-    p.assert_before(b, deepcopy(b))
-    p.assert_after(*staged(inputs), inputs[2])
+    p.assert_before(b, deepcopy(b), p.CANDIDATE)
+    p.assert_after(*staged(inputs), inputs[2], inputs[1])
 
 
 @pytest.mark.parametrize(
@@ -244,11 +246,11 @@ def test_admission_source_runtime_and_reconciliation_fail_closed(inputs, kind):
     elif kind == "job":
         b["job"]["template"]["template"]["maxRetries"] = 1
     elif kind == "source":
-        a["candidate_sha"] = "f" * 40
+        a._api.main_sha = "f" * 40
     elif kind == "image":
         i["registry"] = "other"
     elif kind == "admission":
-        a["verification_scope"] = "SOURCE_VERIFIED_FULL"
+        a._api.run["event"] = "workflow_dispatch"
     elif kind == "observation":
         i["observations"][1]["config_digest"] = "sha256:" + "e" * 64
     elif kind == "label":
@@ -262,11 +264,11 @@ def test_before_and_after_external_contexts_cannot_drift(inputs, key):
     b, observed, plan = staged(inputs)
     observed[key] = {"changed": "SYNTHETIC_SECRET_MARKER"}
     with pytest.raises(p.ReleaseError, match="PRESERVATION"):
-        p.assert_after(b, observed, plan, inputs[2])
+        p.assert_after(b, observed, plan, inputs[2], inputs[1])
     before = deepcopy(b)
     before[key] = observed[key]
     with pytest.raises((p.ReleaseError, KeyError, TypeError)):
-        p.assert_before(b, before)
+        p.assert_before(b, before, p.CANDIDATE)
 
 
 @pytest.mark.parametrize("change", ["plan", "unknown_config", "revision", "traffic"])
@@ -282,38 +284,37 @@ def test_after_assertion_rejects_tampered_plan_or_service(inputs, change):
     else:
         observed["service"]["traffic"][0]["tag"] = "new-tag"
     with pytest.raises(p.ReleaseError):
-        p.assert_after(b, observed, plan, inputs[2])
+        p.assert_after(b, observed, plan, inputs[2], inputs[1])
 
 
 def test_no_traffic_candidate_cannot_be_smoked_at_old_url(inputs):
     b, observed, plan = staged(inputs)
     with pytest.raises(p.ReleaseError, match="HTTP_ROUTE_UNAVAILABLE"):
-        p.assert_routed(observed["service"], b, plan, inputs[2])
+        p.assert_routed(observed["service"], b, plan, inputs[2], inputs[1])
     observed["service"]["traffic"] = [{"type": p.REVISION, "revision": p.CANDIDATE, "percent": 100}]
     observed["service"]["trafficStatuses"] = deepcopy(observed["service"]["traffic"])
-    p.assert_routed(observed["service"], b, plan, inputs[2])
+    p.assert_routed(observed["service"], b, plan, inputs[2], inputs[1])
     with pytest.raises(p.ReleaseError, match="CONFIGURATION"):
-        p.assert_after(b, observed, plan, inputs[2])
+        p.assert_after(b, observed, plan, inputs[2], inputs[1])
 
 
-def test_cli_create_only_and_errors_value_free(inputs, tmp_path, capsys):
+def test_cli_create_only_and_errors_value_free(inputs, tmp_path, capsys, monkeypatch):
     b, a, i = inputs
-    for name, value in (("baseline", b), ("admission", a), ("image", i)):
+    for name, value in (("baseline", b), ("image", i)):
         (tmp_path / name).write_text(json.dumps(value))
     output = tmp_path / "plan"
     args = [
-        "prepare",
         "--baseline",
         str(tmp_path / "baseline"),
         "--baseline-sha256",
         p.fingerprint(b),
-        "--admission",
-        str(tmp_path / "admission"),
+        "--run-id", "123", "--run-attempt", "2",
         "--image",
         str(tmp_path / "image"),
         "--output",
         str(output),
     ]
+    monkeypatch.setattr(p.release, "GitHubAPI", lambda token: a._api)
     assert p.main(args) == 0
     original = output.read_bytes()
     assert p.main(args) == 1 and output.read_bytes() == original
@@ -470,7 +471,11 @@ def test_readonly_capture_uses_closed_get_inventory_and_rejects_partial_lists(in
         return 200, {"jobs": b[key]} if key in ("other_jobs", "schedules") else b[key]
 
     result = c.capture(get, b["database"], b["predecessor_image"])
-    assert result == b and len(calls) == 7 and len(set(calls)) == 7
+    assert result == {k: v for k, v in b.items() if k != "inventory_evidence"}
+    assert len(calls) == 7 and len(set(calls)) == 7
+    # The unchanged historical collector is not a complete fresh-main adapter.
+    with pytest.raises(p.ReleaseError, match="INVENTORY_INCOMPLETE"):
+        p.validate_snapshot(result, p.CANDIDATE)
 
     def partial(url):
         status, body = get(url)
@@ -502,10 +507,10 @@ def test_assertions_bind_all_plan_image_fields_to_original_evidence(inputs, fiel
             p.REGISTRY + "@" + plan["image"][field]
         )
     assert plan["image_binding_sha256"] == original_hash
-    with pytest.raises(p.ReleaseError, match="PLAN_IMAGE_DIFFERS"):
-        p.assert_after(b, observed, plan, inputs[2])
-    with pytest.raises(p.ReleaseError, match="PLAN_IMAGE_DIFFERS"):
-        p.assert_routed(observed["service"], b, plan, inputs[2])
+    with pytest.raises(p.ReleaseError, match="PLAN_BINDING_DIFFERS"):
+        p.assert_after(b, observed, plan, inputs[2], inputs[1])
+    with pytest.raises(p.ReleaseError, match="PLAN_BINDING_DIFFERS"):
+        p.assert_routed(observed["service"], b, plan, inputs[2], inputs[1])
 
 
 @pytest.mark.parametrize("change", ["observation", "hash", "unstable", "source"])
@@ -522,8 +527,9 @@ def test_original_image_evidence_is_required_and_revalidated(inputs, change):
     else:
         image["source_sha"] = "e" * 40
         plan["image_binding_sha256"] = p.fingerprint(image)
-    with pytest.raises(p.ReleaseError, match="IMAGE_"):
-        p.assert_after(b, observed, plan, image)
+    cause = {"unstable": "IMAGE_BINDING_UNSTABLE", "source": "IMAGE_SOURCE_DIFFERS"}.get(change, "PLAN_BINDING_DIFFERS")
+    with pytest.raises(p.ReleaseError, match=cause):
+        p.assert_after(b, observed, plan, image, inputs[1])
 
 
 def test_original_evidence_allows_observed_platform_digest(inputs):
@@ -531,23 +537,14 @@ def test_original_evidence_allows_observed_platform_digest(inputs):
     observed["candidate_revision"]["containers"][0]["image"] = (
         p.REGISTRY + "@" + inputs[2]["observations"][0]["platform_digest"]
     )
-    p.assert_after(b, observed, plan, inputs[2])
+    p.assert_after(b, observed, plan, inputs[2], inputs[1])
 
 
-def test_cli_assertion_rebinds_original_evidence(inputs, tmp_path, capsys):
-    b, observed, plan = staged(inputs)
-    paths = {}
-    for key, value in (("baseline", b), ("observed", observed), ("plan", plan), ("image", inputs[2])):
-        paths[key] = tmp_path / key
-        paths[key].write_text(json.dumps(value))
-    args = ["assert-after"]
-    for key, path in paths.items():
-        args.extend(["--" + key, str(path)])
-    assert p.main(args) == 0
-    plan["image"]["config_digest"] = "sha256:" + "e" * 64
-    paths["plan"].write_text(json.dumps(plan))
-    assert p.main(args) == 1
-    assert json.loads(capsys.readouterr().out.splitlines()[-1])["cause"] == "FL03_PLAN_IMAGE_DIFFERS"
+def test_serialized_admission_cannot_be_used_as_trusted_context(inputs):
+    b, a, i = inputs
+    with pytest.raises(p.ReleaseError, match="TRUSTED_CONSUMER"):
+        p.prepare(b, p.fingerprint(b), a.evidence()["decision"], i)
+
 
 
 @pytest.mark.parametrize("fault", ["template_child", "revision_index", "not_ready", "changed_bytes", "wrong_child", "duplicate_platform", "wrong_config", "runtime", "status_digest"])
@@ -593,9 +590,9 @@ def test_predecessor_index_and_revision_are_separate_fail_closed_pins(inputs, mo
 def test_valid_predecessor_pair_keeps_both_original_references(inputs):
     b, _, _ = inputs
     before = deepcopy(b)
-    p.validate_snapshot(b)
+    p.validate_snapshot(b, p.CANDIDATE)
     assert b == before
     assert b["service"]["template"]["containers"][0]["image"] == p.CURRENT_TEMPLATE_IMAGE
     assert b["predecessor_revision"]["containers"][0]["image"] == p.CURRENT_IMAGE
     assert p.CURRENT_TEMPLATE_IMAGE != p.CURRENT_IMAGE
-    p.assert_after(*staged(inputs), inputs[2])
+    p.assert_after(*staged(inputs), inputs[2], inputs[1])
