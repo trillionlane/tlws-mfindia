@@ -152,9 +152,13 @@ def read_page(conn, query: FamilyDiscoveryQuery):
             WHERE f.in_scope AND {_plan_predicate("regular")}
               AND (NOT %(live)s OR NOT f.is_defunct)
             ORDER BY f.amfi_scheme_code LIMIT %(census_limit)s
+        ), conflicting_category_families AS MATERIALIZED (
+            SELECT tlws_mf_id FROM base GROUP BY tlws_mf_id
+            HAVING count(DISTINCT (scheme_type,scheme_category))>1
         ), scoped AS MATERIALIZED (
             SELECT * FROM base
-            WHERE (%(q)s::text IS NULL OR scheme_name ILIKE %(like_q)s
+            WHERE NOT EXISTS (SELECT 1 FROM conflicting_category_families)
+              AND (%(q)s::text IS NULL OR scheme_name ILIKE %(like_q)s
                    OR amfi_scheme_code::text=%(q)s OR isin_primary=%(q)s)
               AND (%(amc)s::text IS NULL OR amfi_amc_name=%(amc)s)
               AND (%(category)s::text IS NULL OR scheme_category=%(category)s)
@@ -180,6 +184,7 @@ def read_page(conn, query: FamilyDiscoveryQuery):
                (SELECT count(*) FROM base WHERE tlws_mf_id IS NULL OR slug IS NULL) AS missing_links,
                (SELECT count(*) FROM (SELECT tlws_mf_id FROM base GROUP BY tlws_mf_id
                  HAVING count(DISTINCT amc_id)>1) x) AS ambiguous_families,
+               (SELECT count(*) FROM conflicting_category_families) AS conflicting_category_families,
                (SELECT count(*) FROM representatives) AS total,
                coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY {order}) FROM page),'[]'::jsonb) AS results,
                coalesce((SELECT jsonb_object_agg(family,n) FROM tile_counts),'{{}}'::jsonb) AS tiles,
@@ -192,7 +197,11 @@ def read_page(conn, query: FamilyDiscoveryQuery):
     ).fetchone()
     if result["base_count"] > MAX_VARIANTS:
         raise HTTPException(503, detail="FAMILY_DISCOVERY_CENSUS_BOUND")
-    if result["missing_links"] or result["ambiguous_families"]:
+    if (
+        result["missing_links"]
+        or result["ambiguous_families"]
+        or result["conflicting_category_families"]
+    ):
         raise HTTPException(503, detail="FAMILY_DISCOVERY_IDENTITY_UNAVAILABLE")
     if query.expected_revision is not None and query.expected_revision != result["revision"]:
         raise HTTPException(409, detail="FAMILY_DISCOVERY_REVISION_CHANGED")

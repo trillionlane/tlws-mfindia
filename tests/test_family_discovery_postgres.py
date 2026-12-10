@@ -277,3 +277,52 @@ def test_native_identity_drift_and_catalogue_revision_are_not_silently_repaired(
     with pytest.raises(HTTPException) as changed:
         read(reader, expected_revision=first["catalogue_revision"])
     assert changed.value.status_code == 409
+
+
+@pytest.mark.parametrize(
+    "scheme_type,category",
+    [
+        ("OPEN_ENDED", "Equity Scheme - Large Cap Fund"),
+        ("CLOSE_ENDED", "Debt Scheme - Liquid Fund"),
+        ("OPEN_ENDED", ""),
+    ],
+)
+def test_native_family_exact_pair_conflict_cannot_be_hidden_by_filters(
+    population, scheme_type, category
+):
+    owner, reader, _ = population
+    before_rows = preserved(owner)
+    before = read(reader)
+    debt = "Debt Scheme - Liquid Fund"
+    # Same durable ID and AMC: only one eligible IDCW sibling's exact pair differs.
+    owner.execute(
+        "UPDATE mf.funds SET scheme_type=%s,scheme_category=%s WHERE amfi_scheme_code=900201",
+        (scheme_type, category),
+    )
+    conflict_rows = preserved(owner)
+    for filters in (
+        {},
+        {"category": debt},
+        {"broad_family": "debt"},
+        {"category": debt, "broad_family": "debt"},
+        {"q": "900200"},
+        {"option": "GROWTH"},
+        {"amc": "Second Test AMC"},
+        {"page": 2},
+    ):
+        with pytest.raises(HTTPException) as conflict:
+            read(reader, **filters)
+        assert conflict.value.status_code == 503
+        assert conflict.value.detail == "FAMILY_DISCOVERY_IDENTITY_UNAVAILABLE"
+    # Error handling neither repairs the conflicting rows nor mutates business data.
+    assert preserved(owner) == conflict_rows
+    owner.execute(
+        "UPDATE mf.funds SET scheme_type='OPEN_ENDED',scheme_category=%s WHERE amfi_scheme_code=900201",
+        (debt,),
+    )
+    assert preserved(owner) == before_rows
+    assert read(reader) == before
+    regular = read(reader, q="900200", category=debt, broad_family="debt")
+    assert regular["total"] == 1
+    assert regular["broad_family_counts"]["debt"] == 1
+    assert regular["results"][0]["tlws_mf_id"] == str(tlws_mf_id("PLANSCOPE-G1"))

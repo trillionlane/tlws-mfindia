@@ -72,7 +72,11 @@ when that is the stored provenance; do not relabel it explicit column evidence.
 Durable `mf_identity.variant_families.family_id` joins the canonical
 `mf.fund_family.tlws_mf_id`. There is no group-key/name-derived identity fallback.
 Missing links, missing canonical targets, a durable family spanning eligible
-AMCs, or an over-bound census return 503; no partial totals are served.
+AMCs or more than one exact `(scheme_type, scheme_category)` pair, or an
+over-bound census return 503; no partial totals are served. Pair uniqueness is
+checked across the eligible base before request filters; category, broad-family,
+option, search or page selectors cannot conceal a conflicting sibling. An
+unmapped or blank pair remains a distinct pair, not a fallback category.
 
 q/AMC/category/option/live/collection select the same variants before choosing
 one representative. The broad selector then applies before family grouping.

@@ -124,7 +124,7 @@ def test_exact_inventory_retains_distinct_index_etf_childrens_and_unmapped(tmp_p
         f.taxonomy(path)
 
 
-@pytest.mark.parametrize("bad", ["identity", "bound", "revision"])
+@pytest.mark.parametrize("bad", ["identity", "category_pair", "bound", "revision"])
 def test_query_failure_is_closed_without_guessing_a_family(bad):
     class Conn:
         def execute(self, sql, parameters):
@@ -135,6 +135,7 @@ def test_query_failure_is_closed_without_guessing_a_family(bad):
                 "base_count": 1,
                 "missing_links": int(bad == "identity"),
                 "ambiguous_families": 0,
+                "conflicting_category_families": int(bad == "category_pair"),
                 "revision": "a" * 64,
             }
             if bad == "bound":
