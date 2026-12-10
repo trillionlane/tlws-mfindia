@@ -1,0 +1,584 @@
+{
+  "components": {
+    "schemas": {
+      "FamilyDiscoveryError": {
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "FamilyDiscoveryError",
+        "type": "object"
+      },
+      "FamilyDiscoveryItem": {
+        "properties": {
+          "amfi_amc_name": {
+            "title": "Amfi Amc Name",
+            "type": "string"
+          },
+          "amfi_scheme_code": {
+            "title": "Amfi Scheme Code",
+            "type": "integer"
+          },
+          "broad_family": {
+            "anyOf": [
+              {
+                "enum": [
+                  "equity",
+                  "debt",
+                  "hybrid",
+                  "index",
+                  "etf",
+                  "fund_of_funds",
+                  "solution_oriented",
+                  "life_cycle"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Broad Family"
+          },
+          "broad_family_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Broad Family Label"
+          },
+          "collections": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Collections",
+            "type": "array"
+          },
+          "latest_nav": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Latest NAV of the selected representative AMFI code only; null when absent. No sibling fallback or quality verdict.",
+            "title": "Latest Nav"
+          },
+          "latest_nav_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Date of that same representative NAV observation; null when absent. Does not date AUM, expense or return.",
+            "title": "Latest Nav Date"
+          },
+          "mapping_status": {
+            "enum": [
+              "mapped",
+              "unmapped"
+            ],
+            "title": "Mapping Status",
+            "type": "string"
+          },
+          "option_type": {
+            "title": "Option Type",
+            "type": "string"
+          },
+          "plan_source": {
+            "title": "Plan Source",
+            "type": "string"
+          },
+          "plan_type": {
+            "enum": [
+              "REGULAR",
+              "UNLABELLED"
+            ],
+            "title": "Plan Type",
+            "type": "string"
+          },
+          "scheme_category": {
+            "title": "Scheme Category",
+            "type": "string"
+          },
+          "scheme_name": {
+            "title": "Scheme Name",
+            "type": "string"
+          },
+          "scheme_type": {
+            "title": "Scheme Type",
+            "type": "string"
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          },
+          "sort_value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sort Value"
+          },
+          "source_scheme_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Scheme Type"
+          },
+          "tlws_mf_id": {
+            "title": "Tlws Mf Id",
+            "type": "string"
+          },
+          "variant_count": {
+            "title": "Variant Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tlws_mf_id",
+          "slug",
+          "amfi_scheme_code",
+          "scheme_name",
+          "amfi_amc_name",
+          "scheme_type",
+          "source_scheme_type",
+          "scheme_category",
+          "plan_type",
+          "plan_source",
+          "option_type",
+          "variant_count",
+          "broad_family",
+          "broad_family_label",
+          "mapping_status",
+          "collections",
+          "sort_value",
+          "latest_nav",
+          "latest_nav_date"
+        ],
+        "title": "FamilyDiscoveryItem",
+        "type": "object"
+      },
+      "FamilyDiscoveryPage": {
+        "properties": {
+          "broad_family_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Broad Family Counts",
+            "type": "object"
+          },
+          "broad_family_labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Broad Family Labels",
+            "type": "object"
+          },
+          "catalogue_dataset_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Catalogue Dataset Version"
+          },
+          "catalogue_revision": {
+            "title": "Catalogue Revision",
+            "type": "string"
+          },
+          "mapping_sha256": {
+            "title": "Mapping Sha256",
+            "type": "string"
+          },
+          "mapping_version": {
+            "title": "Mapping Version",
+            "type": "string"
+          },
+          "page": {
+            "title": "Page",
+            "type": "integer"
+          },
+          "per_page": {
+            "title": "Per Page",
+            "type": "integer"
+          },
+          "plan": {
+            "const": "regular",
+            "title": "Plan",
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/FamilyDiscoveryItem"
+            },
+            "title": "Results",
+            "type": "array"
+          },
+          "snapshot_semantics": {
+            "const": "CATALOGUE_CHANGE_DETECTOR_NOT_HELD_CROSS_PAGE_SNAPSHOT",
+            "title": "Snapshot Semantics",
+            "type": "string"
+          },
+          "sort": {
+            "title": "Sort",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "plan",
+          "total",
+          "page",
+          "per_page",
+          "sort",
+          "results",
+          "broad_family_counts",
+          "broad_family_labels",
+          "mapping_version",
+          "mapping_sha256",
+          "catalogue_revision",
+          "catalogue_dataset_version",
+          "snapshot_semantics"
+        ],
+        "title": "FamilyDiscoveryPage",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      }
+    }
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/internal/v2/fund-families": {
+      "get": {
+        "operationId": "family_discovery_page_api_internal_v2_fund_families_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "plan",
+            "required": false,
+            "schema": {
+              "const": "regular",
+              "default": "regular",
+              "title": "Plan",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "amc",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Amc"
+            }
+          },
+          {
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category"
+            }
+          },
+          {
+            "in": "query",
+            "name": "option",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "GROWTH",
+                    "IDCW",
+                    "DIVIDEND",
+                    "BONUS",
+                    "UNKNOWN"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Option"
+            }
+          },
+          {
+            "in": "query",
+            "name": "broad_family",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "equity",
+                    "debt",
+                    "hybrid",
+                    "index",
+                    "etf",
+                    "fund_of_funds",
+                    "solution_oriented",
+                    "life_cycle"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Broad Family"
+            }
+          },
+          {
+            "in": "query",
+            "name": "collection",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "const": "childrens_funds",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Collection"
+            }
+          },
+          {
+            "in": "query",
+            "name": "live",
+            "required": false,
+            "schema": {
+              "default": true,
+              "title": "Live",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "maximum": 100000,
+              "minimum": 1,
+              "title": "Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "per_page",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 50,
+              "minimum": 1,
+              "title": "Per Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "default": "name",
+              "enum": [
+                "name",
+                "nav",
+                "aum",
+                "expense",
+                "return_5y"
+              ],
+              "title": "Sort",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "expected_revision",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-f]{64}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Revision"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FamilyDiscoveryPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FamilyDiscoveryError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FamilyDiscoveryError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FamilyDiscoveryError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Family Discovery Page"
+      }
+    }
+  }
+}

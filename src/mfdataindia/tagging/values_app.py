@@ -7,7 +7,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 import psycopg
 
-from mfdataindia.api import fund_roster
+from mfdataindia.api import fund_roster, family_discovery
 from mfdataindia.api.app import _REQUEST_METRICS
 from mfdataindia.datasets.policy import DatasetError
 from . import exposure_app, values_policy as policy, values_reads as reads, values_schemas as schemas
@@ -86,5 +86,17 @@ def create_app(dsn=None):
             raise HTTPException(422, detail='FUND_ROSTER_EXPECTED_REVISION_REQUIRED')
         return run(lambda conn: fund_roster.read_page(conn, query),
                    unavailable='FUND_ROSTER_READ_UNAVAILABLE')
+
+    @app.get(
+        family_discovery.PATH,
+        response_model=family_discovery.FamilyDiscoveryPage,
+        responses={status: {'model': family_discovery.FamilyDiscoveryError} for status in (409, 422, 503)},
+    )
+    def family_discovery_page(request: Request, query: Annotated[family_discovery.FamilyDiscoveryQuery, Query()]):
+        keys = [key for key, _ in request.query_params.multi_items()]
+        if len(keys) != len(set(keys)):
+            raise HTTPException(422, detail='FAMILY_DISCOVERY_DUPLICATE_PARAMETER')
+        return run(lambda conn: family_discovery.read_page(conn, query),
+                   unavailable='FAMILY_DISCOVERY_READ_UNAVAILABLE')
 
     return app
