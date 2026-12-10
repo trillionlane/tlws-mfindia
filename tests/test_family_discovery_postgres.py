@@ -326,3 +326,86 @@ def test_native_family_exact_pair_conflict_cannot_be_hidden_by_filters(
     assert regular["total"] == 1
     assert regular["broad_family_counts"]["debt"] == 1
     assert regular["results"][0]["tlws_mf_id"] == str(tlws_mf_id("PLANSCOPE-G1"))
+
+
+
+def test_native_nav_is_only_the_selected_variant_with_its_own_date(population):
+    owner, reader, _ = population
+    owner.execute("""INSERT INTO mf.nav_history(amfi_scheme_code,nav_date,nav) VALUES
+        (900201,'2026-12-10',44),(900202,'2026-12-10',999)""")
+    # Neither a Regular IDCW sibling nor a Direct sibling may fill missing NAV.
+    absent = read(reader, q="Plan Scope Test Fund")["results"][0]
+    assert absent["amfi_scheme_code"] == 900200
+    assert absent["latest_nav"] is None and absent["latest_nav_date"] is None
+    idcw = read(reader, q="900201")["results"][0]
+    assert idcw["latest_nav"] == 44 and idcw["latest_nav_date"] == "2026-12-10"
+    owner.execute("""INSERT INTO mf.nav_history(amfi_scheme_code,nav_date,nav) VALUES
+        (900200,'2026-12-08',10),(900200,'2026-12-09',11)""")
+    before = preserved(owner)
+    item = read(reader, q="Plan Scope Test Fund")["results"][0]
+    assert item["amfi_scheme_code"] == 900200
+    assert item["latest_nav"] == 11 and item["latest_nav_date"] == "2026-12-09"
+    app = create_enabled_app("offline")
+    app.state.db_pool = SimpleNamespace(connection=lambda: nullcontext(reader))
+    client = TestClient(app)
+    response = client.get(f.PATH, params={"q": "900201"})
+    assert response.status_code == 200
+    assert response.json()["results"][0]["latest_nav_date"] == "2026-12-10"
+    missing = client.get(f.PATH, params={"q": "900204"})
+    assert missing.status_code == 200 and missing.json()["total"] == 1
+    assert missing.json()["results"][0]["latest_nav"] is None
+    assert missing.json()["results"][0]["latest_nav_date"] is None
+    assert preserved(owner) == before
+
+
+def test_native_childrens_tile_uses_second_filtered_distinct_family_total(population):
+    owner, reader, extra = population
+    shared = {"amc": "Plan Scope Test AMC", "option": "GROWTH", "live": True}
+    first = read(reader, **shared, sort="name")
+    child = read(reader, **shared, collection="childrens_funds", page=1, per_page=1,
+                 expected_revision=first["catalogue_revision"])
+    assert child["total"] == 2 and len(child["results"]) == 1
+    assert child["results"][0]["tlws_mf_id"] in (extra[4][1], extra[63][1])
+    narrow = {**shared, "category": "Solution Oriented Scheme - Children’s Fund"}
+    narrow_first = read(reader, **narrow)
+    assert read(reader, **narrow, collection="childrens_funds", page=1, per_page=1,
+                expected_revision=narrow_first["catalogue_revision"])["total"] == 1
+    owner.execute("UPDATE mf.funds SET scheme_name=scheme_name||' revised' WHERE amfi_scheme_code=900200")
+    with pytest.raises(HTTPException) as changed:
+        read(reader, **shared, collection="childrens_funds", page=1, per_page=1,
+             expected_revision=first["catalogue_revision"])
+    assert changed.value.status_code == 409
+
+
+def test_native_metric_refresh_is_not_a_held_catalogue_paging_snapshot(population):
+    owner, reader, extra = population
+    before = read(reader, sort="nav", per_page=1)
+    code = extra[1][0]
+    assert before["results"][0]["amfi_scheme_code"] != code
+    owner.execute("INSERT INTO mf.nav_history(amfi_scheme_code,nav_date,nav) VALUES(%s,'2026-12-10',1000)", (code,))
+    # The supported NAV publisher refreshes this summary on changed prices.
+    summary = owner.execute("SELECT dataset_version FROM mf.refresh_dataset_summary('FL03_NATIVE_NAV_REFRESH')").fetchone()
+    after = read(reader, sort="nav", per_page=1, expected_revision=before["catalogue_revision"])
+    assert after["catalogue_revision"] == before["catalogue_revision"]
+    assert after["catalogue_dataset_version"] == summary["dataset_version"] == before["catalogue_dataset_version"] + 1
+    assert after["results"][0]["amfi_scheme_code"] == code
+    assert after["results"][0]["latest_nav_date"] == "2026-12-10"
+    facts_before = read(reader, sort="aum", per_page=1)
+    assert facts_before["results"][0]["amfi_scheme_code"] != code
+    owner.execute("UPDATE mf.fund_facts SET aum=2000 WHERE amfi_scheme_code=%s", (code,))
+    facts_after = read(reader, sort="aum", per_page=1, expected_revision=before["catalogue_revision"])
+    assert facts_after["results"][0]["amfi_scheme_code"] == code
+    assert facts_after["catalogue_dataset_version"] == facts_before["catalogue_dataset_version"]
+    assert facts_after["catalogue_revision"] == facts_before["catalogue_revision"]
+
+
+def test_native_defunct_conflicting_sibling_only_enters_live_false_base(population):
+    owner, reader, _ = population
+    before = read(reader, live=True)
+    owner.execute("UPDATE mf.funds SET scheme_type='CLOSE_ENDED',scheme_category='Growth' WHERE amfi_scheme_code=915000")
+    assert read(reader, live=True) == before
+    for filters in ({}, {"q": "910002"}, {"broad_family": "equity"}):
+        with pytest.raises(HTTPException) as conflict:
+            read(reader, live=False, **filters)
+        assert conflict.value.status_code == 503
+        assert conflict.value.detail == "FAMILY_DISCOVERY_IDENTITY_UNAVAILABLE"

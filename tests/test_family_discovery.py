@@ -148,3 +148,15 @@ def test_query_failure_is_closed_without_guessing_a_family(bad):
             f.FamilyDiscoveryQuery(expected_revision="b" * 64 if bad == "revision" else None),
         )
     assert error.value.status_code == (409 if bad == "revision" else 503)
+
+
+
+def test_item_contract_requires_nullable_representative_nav_and_own_date():
+    schema = f.FamilyDiscoveryItem.model_json_schema()
+    for key, kind in (("latest_nav", "number"), ("latest_nav_date", "string")):
+        assert key in schema["required"]
+        assert {entry["type"] for entry in schema["properties"][key]["anyOf"]} == {
+            kind, "null"
+        }
+    date_schema = schema["properties"]["latest_nav_date"]["anyOf"]
+    assert next(item for item in date_schema if item["type"] == "string")["format"] == "date"

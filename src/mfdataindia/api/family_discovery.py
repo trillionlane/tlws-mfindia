@@ -1,5 +1,6 @@
 """Private V2 durable-family discovery. No ingestion, taxonomy guessing or writes."""
 
+from datetime import date
 import hashlib
 import json
 from pathlib import Path
@@ -54,6 +55,12 @@ class FamilyDiscoveryItem(BaseModel):
     mapping_status: Literal["mapped", "unmapped"]
     collections: list[str]
     sort_value: float | None
+    latest_nav: float | None = Field(
+        description="Latest NAV of the selected representative AMFI code only; null when absent. No sibling fallback or quality verdict."
+    )
+    latest_nav_date: date | None = Field(
+        description="Date of that same representative NAV observation; null when absent. Does not date AUM, expense or return."
+    )
 
 
 class FamilyDiscoveryPage(BaseModel):
@@ -176,7 +183,12 @@ def read_page(conn, query: FamilyDiscoveryQuery):
                    r.mapping_status,r.collections,{metric} AS sort_value
             FROM representatives r {joins}
         ), page AS (SELECT * FROM scored ORDER BY {order} LIMIT %(per_page)s OFFSET %(offset)s),
-        tile_counts AS (
+        enriched_page AS (
+            SELECT page.*,n.nav AS latest_nav,n.nav_date AS latest_nav_date FROM page
+            LEFT JOIN LATERAL (SELECT nav,nav_date FROM mf.nav_history n
+                WHERE n.amfi_scheme_code=page.amfi_scheme_code
+                ORDER BY nav_date DESC LIMIT 1) n ON true
+        ), tile_counts AS (
             SELECT coalesce(broad_family,'unmapped') AS family,count(DISTINCT tlws_mf_id) AS n
             FROM scoped GROUP BY broad_family
         )
@@ -186,7 +198,7 @@ def read_page(conn, query: FamilyDiscoveryQuery):
                  HAVING count(DISTINCT amc_id)>1) x) AS ambiguous_families,
                (SELECT count(*) FROM conflicting_category_families) AS conflicting_category_families,
                (SELECT count(*) FROM representatives) AS total,
-               coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY {order}) FROM page),'[]'::jsonb) AS results,
+               coalesce((SELECT jsonb_agg(to_jsonb(enriched_page) ORDER BY {order}) FROM enriched_page),'[]'::jsonb) AS results,
                coalesce((SELECT jsonb_object_agg(family,n) FROM tile_counts),'{{}}'::jsonb) AS tiles,
                (SELECT dataset_version FROM mf.dataset_summary WHERE singleton) AS dataset_version,
                (SELECT encode(sha256(convert_to(jsonb_build_array('family-discovery-v2',%(mapping_hash)s::text,

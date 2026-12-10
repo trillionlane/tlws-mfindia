@@ -89,13 +89,21 @@ pair yields total 0 and no rows while preserving truthful pre-broad tile counts.
 
 Every sort ends with C-collation scheme name, exact AMFI code and durable ID.
 Metric sorts use the existing NAV/current-facts reads for the selected
-representatives; there is no new financial calculation. Name sort avoids those
-joins. Null metrics sort last. No timeout or resource limit was increased.
+representatives; there is no new financial calculation. Name sort avoids the
+metric-sort joins. Null metrics sort last. No timeout or resource limit was increased.
 
 Responses include exact category/stored type, taxonomy heading, stable ID/slug,
 representative AMFI code/AMC/name, plan/option provenance, filtered variant count,
 mapping status/version/hash, collections, sort value, tile counts/labels and a
-catalogue revision plus observed dataset version. `unmapped` in the tile counts
+catalogue revision plus observed dataset version. Each item also carries nullable
+`latest_nav` and its own nullable `latest_nav_date`, read together from the latest
+NAV row of that exact selected representative AMFI code. The page-bounded lookup
+never borrows from another option, plan or sibling. An identity without NAV stays
+in the result with both fields null. The NAV date dates only that NAV, never AUM,
+expense or return. These two fields do not assert quality, freshness, source
+cross-verification or transaction eligibility; those verdicts are not available
+from this read. Initial cards must not use AUM/expense/return without their own
+separate dated/quality contract. `unmapped` in the tile counts
 is an explicit status bucket, not a guessed broad-family classification.
 
 The revision fingerprints eligible catalogue/membership fields and the mapping
@@ -138,3 +146,37 @@ combined same-variant filters, identity/revision drift, read-only API responses,
 denied writes/DDL and unchanged stored business rows. Full hosted Verify,
 contracts/audit/credentials/both-image checks and independent exact-head review
 remain source gates. Producer rollout and real Insights adoption are separate.
+
+
+## Consumer sequence and metric-version audit (C01–C03)
+
+Initial category browsing uses `sort=name`. To obtain the Children's tile count,
+make a second request to the same V2 route with `collection=childrens_funds`,
+`page=1`, `per_page=1` and `expected_revision=<first.catalogue_revision>`.
+Keep all other active selectors identical to the first read, including search,
+AMC, exact category, option, live and any broad-family selector. Its `total` is
+the distinct-family count under those selectors; do not sum category pages or
+count the one returned example. Both exact published Children's categories are
+included, while Retirement/Life Cycle are not. A 409 means discard/restart the
+sequence from a fresh first read. This is a revision check, not a held snapshot.
+
+`catalogue_dataset_version` reads the existing shared
+`mf.dataset_summary.dataset_version`; despite the field name it is not an
+immutable catalogue-only version or metric snapshot. Source audit:
+`jobs/nav_continuity.py:publish_prices()` calls `refresh_dataset_summary()` after
+changed verified prices, and `sql/015_dataset_summary.sql` increments the counter
+on each refresh. Thus that supported NAV refresh advances the counter while the
+family catalogue fingerprint may stay equal. The facts fill path in
+`load/amc_factsheets_to_store.py:_fill_fund()` updates facts without automatically
+calling that summary refresh. There is no general metric-write version trigger.
+Native tests demonstrate NAV ordering changing with a refreshed summary, and
+AUM ordering changing with the same summary version and catalogue fingerprint.
+No claim is made that every metric refresh advances this counter. NAV, AUM,
+expense and return sorts are dynamically paged even with equal catalogue
+revision (or equal shared summary version); they are not the initial card/date
+contract and do not provide stable cross-request metric pages.
+
+The P2 exact-pair guard remains on the eligible base: `live=true` excludes a
+defunct conflicting sibling before the invariant; `live=false` includes it and
+returns 503 if it then creates a multi-pair durable family. Neither filtering
+nor choosing a first category resolves such a conflict.

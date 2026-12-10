@@ -63,6 +63,31 @@
             "title": "Collections",
             "type": "array"
           },
+          "latest_nav": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Latest NAV of the selected representative AMFI code only; null when absent. No sibling fallback or quality verdict.",
+            "title": "Latest Nav"
+          },
+          "latest_nav_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Date of that same representative NAV observation; null when absent. Does not date AUM, expense or return.",
+            "title": "Latest Nav Date"
+          },
           "mapping_status": {
             "enum": [
               "mapped",
@@ -151,7 +176,9 @@
           "broad_family_label",
           "mapping_status",
           "collections",
-          "sort_value"
+          "sort_value",
+          "latest_nav",
+          "latest_nav_date"
         ],
         "title": "FamilyDiscoveryItem",
         "type": "object"
