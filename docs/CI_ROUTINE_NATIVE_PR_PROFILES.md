@@ -77,3 +77,13 @@ scope disable eligibility. No sweep/schedule is activated by this PR.
 
 The earlier auto-review rejection is preserved verbatim in the decision packet;
 the renewed exact owner choice authorizes this separate draft policy increment.
+
+
+The superseded first hosted policy run exposed four older workflow-preservation
+checks that entered the source-native history chain before the traffic helper.
+The current CI inverse now runs at the shared Insights-invoker history entry,
+before those older layers. The traffic helper is unchanged. Only exact current
+bytes restore to the pinned predecessor; already-restored states are finite hashes
+from the unchanged checked-in historical manifests. Original assertions/hashes and
+image smoke bodies are preserved. The failed run/log remains historical evidence;
+its result cannot stand in for the final rebased FULL run.

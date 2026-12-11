@@ -33,6 +33,66 @@
           "field": "parent_recipes..github/workflows/verify.yml.new_sha256",
           "sha256": "90613e9c376f11cc5b5a027c68b93f816cd21183b3fe4b1497f65eb342a16f49",
           "source": "docs/BROAD_CAPTURE_SUCCESSOR_FROZEN_PLAN_20261027.json"
+        },
+        {
+          "field": "modified..github/workflows/verify.yml.current_sha256",
+          "sha256": "2b58c4c87aa99240a38d6b6e2a564933742be99255db68dd79c003e054f84e34",
+          "source": "docs/NSE_SOURCE_NATIVE_CURRENT_SOURCE_CHANGES_20261119.json"
+        },
+        {
+          "field": "modified..github/workflows/verify.yml.previous_sha256",
+          "sha256": "fa1f31d2f7eee9da3dcd0a6aac95cb1a66565a10c9ae0c0b377a6b702b80116c",
+          "source": "docs/NSE_SOURCE_NATIVE_CURRENT_SOURCE_CHANGES_20261119.json"
+        },
+        {
+          "field": "modified..github/workflows/verify.yml.current_sha256",
+          "sha256": "fa1f31d2f7eee9da3dcd0a6aac95cb1a66565a10c9ae0c0b377a6b702b80116c",
+          "source": "docs/DATASET_COVERAGE_CURRENT_SOURCE_CHANGES_20261104.json"
+        },
+        {
+          "field": "modified..github/workflows/verify.yml.previous_sha256",
+          "sha256": "764abc8dbbcc017adaf324f5d7e42bcc95541fb134fc61675a1834d2840df200",
+          "source": "docs/DATASET_COVERAGE_CURRENT_SOURCE_CHANGES_20261104.json"
+        },
+        {
+          "field": "modified..github/workflows/verify.yml.historical_passthrough_sha256.0",
+          "sha256": "acc79da6e8bca20977f59875b0760faf332873e7e63a58ce940f10dbcc052eaa",
+          "source": "docs/DATASET_COVERAGE_CURRENT_SOURCE_CHANGES_20261104.json"
+        },
+        {
+          "field": "modified..github/workflows/verify.yml.historical_passthrough_sha256.1",
+          "sha256": "ad8c06634c0200210d6de1bdd8492b89ed825f04c4f634c69edb6605344ea348",
+          "source": "docs/DATASET_COVERAGE_CURRENT_SOURCE_CHANGES_20261104.json"
+        },
+        {
+          "field": "modified..github/workflows/verify.yml.current_sha256",
+          "sha256": "764abc8dbbcc017adaf324f5d7e42bcc95541fb134fc61675a1834d2840df200",
+          "source": "docs/DEV_READER_COMPATIBILITY_SOURCE_CHANGES_20261102.json"
+        },
+        {
+          "field": "modified..github/workflows/verify.yml.previous_sha256",
+          "sha256": "acc79da6e8bca20977f59875b0760faf332873e7e63a58ce940f10dbcc052eaa",
+          "source": "docs/DEV_READER_COMPATIBILITY_SOURCE_CHANGES_20261102.json"
+        },
+        {
+          "field": "modified..github/workflows/verify.yml.current_sha256",
+          "sha256": "acc79da6e8bca20977f59875b0760faf332873e7e63a58ce940f10dbcc052eaa",
+          "source": "docs/RO03_CURRENT_SOURCE_CHANGES_20261101.json"
+        },
+        {
+          "field": "modified..github/workflows/verify.yml.previous_sha256",
+          "sha256": "ad8c06634c0200210d6de1bdd8492b89ed825f04c4f634c69edb6605344ea348",
+          "source": "docs/RO03_CURRENT_SOURCE_CHANGES_20261101.json"
+        },
+        {
+          "field": "modified..github/workflows/verify.yml.current_sha256",
+          "sha256": "ad8c06634c0200210d6de1bdd8492b89ed825f04c4f634c69edb6605344ea348",
+          "source": "docs/RO02_CURRENT_SOURCE_CHANGES_20261031.json"
+        },
+        {
+          "field": "modified..github/workflows/verify.yml.previous_sha256",
+          "sha256": "a7b7992177822de45bbd56750e84b72c11cb734b1dbd1ecb5226fcff16e1cb5c",
+          "source": "docs/RO02_CURRENT_SOURCE_CHANGES_20261031.json"
         }
       ],
       "new_sha256": "f711c65f224fd51916c23a916d1e23d71e90677ec17f6c40f8638d5849633089",
@@ -49,10 +109,10 @@
       "old_gzip_base64": "H4sIAAAAAAAC/41WXW/bNhR996/g/EIJldVsQPbgTsCKLQOKbV2wpn3xDIKVrmzOEqmSlBMh6H/f5YdkOV+rgMQieXl57uHhoZbL5e9S3UpyC59XSjYDuf6blOoImu8gJ++VJXXfNK8lt+IIRMNOgzFCScKrVvi3fLlcLkTbKW0J17uOawNje8/NvhGfx+a/RslFrVVLOm7dAIkD19hcjFHdYMHYRQgsBdPCHFinGlEOY/z7tzfvPl2xP//69eMfVx8yAvIotJItSMu6hsuMYAWiHnxjsViUDTeG3CA8sFCtFwSfCmrCmJDCMpYYaOo09LvHNXMhj5hP6YEUSISEhR/+OcDL90odEE2TWD1gdlvc6B7SKXOIYqVqGigt0sRaVSEiYaE1frkMeZa12GXE981W503DRGVw2Y0byqWqQFSkVtqHEiHDlO00Q9RE4laNEzGwAZnEZkq+K3zbgJ36Zsu5R3NhIILOPxrc/CutlU4otJ0dXMKq73AHuAXyyzsyUUPTKU2USAT9GK0D6cvBPWBlo4zjp+X6ALhMp4x10qIpEcbX4hg/FchL2/MGk9/PGMkNQrIJXa9purnYni0Z0Hx9yNC5cMhPRcz8jWx4ycsd4XWNuwrVWPR4YmZ04Bb7kAzlML47crYZ/k1Rj1g6B3IA6HBS8o28eZWSJ564yjO84drnvKRnSZIJPpLoEUGD9JzKSnPedSArDzN9/hDdU1QfXY8yzQgdM2DnRpzp3IEaR7fZk0WFh55wPJ3lNP5ynjGKhT19GZIX80ln25nQ3C5u1lusdwyexsKB99aRR4M4ofPsmWJG6zSv00Lifv0j8ejZaGLkZC1rQskrb6551bedSe4Pa3/gj6lHfkA7jOBnG5IHK0q/pik6pPOslguZRGPwNq6xiNHS87d61zuDvfYjCeIstejc+gVjlSoZS2czc15VjMcpCV2t4CgqkCXQjNihg8JZfoYXypdeaKhm7omTnPXFNP7HJUKki3iQXSsf8+VwJ4w1yczQ4lQIZ3YibJyB+tPAq4GEmW9Ij2rmpMZjtPcXE51Wmt0iycM7JknTDUVTB7p1BjutQ09Ago984k0/Goi/YjUigVtENEHTqkdjbfkQNeNKsAIN72l/6Zp+h/tZTDda5AYr6BuL/U4u0b78pm6oezevkXy6+uL/r6pec7d7pri8eNCzaoUsLvLv6YsnZgJiik142aYTcyOUglwQLqsYObODaFczssD2WpLLJzLMGb3F8mZSf5g3IwY/ENgBBuM1hW1AMjmOmSKhmasUbS/NUQm4d8npkN0Ku38gLYWultA7NFduiLGomvbcnycgyX2QwnqmA1zJfTtFP2G8LKGz3B2BNfmNo4U+Sy5FZbpvB58w8IDJTpfu+hGdz6eaQpjZ8x8uf8TJ8assDx0Jcprme7irxA5FgoaQxVofGdDcfjSUgMc/eA/GJ2fUpdhJSVigcBH/s+aoXy+BUDGaknBfaJK3wJjTAWXMqZmxeMTC8fowGDSyK2QsCQaWLv4DG1XXJNYKAAA=",
       "old_sha256": "6ed7cc70149fe34c1cb38bb7115a68445b4cae7234d252a29782b323680443d9"
     },
-    "tests/tag_deploy_traffic_history.py": {
-      "new_sha256": "3518f8b3fbac13feaaef17b15786595727f66daff4bd6adcc132877b47964e41",
-      "old_gzip_base64": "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",
-      "old_sha256": "10e9b82a80dc5aecb5b94066ecc8f4513990d4a86d0e1459d51a83ad7be4f9d5"
+    "tests/insights_admin_invoker_history.py": {
+      "new_sha256": "4a982301c010eca53e70a87148104efa37afe7cc75df028be6122b2a9e4d601c",
+      "old_gzip_base64": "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",
+      "old_sha256": "bb9d18cf156dc823a3b0c9a8ac43e3bd4e87f371c0338c65d96988d110f08b1e"
     },
     "tests/test_ci_risk_policy.py": {
       "already_restored_stages": [
@@ -65,6 +125,16 @@
           "field": "modified.tests/test_ci_risk_policy.py.new_full_sha256",
           "sha256": "8d50b703a7bd4fe47c0322f6ffcfaa78676dbe794b530776d67e34ac33a6432d",
           "source": "docs/PYPDF_SECURITY_REMEDIATION_LITERAL_PLAN_20261030.json"
+        },
+        {
+          "field": "modified.tests/test_ci_risk_policy.py.current_sha256",
+          "sha256": "73d637e1fc32345718237e70da18b0eaf0f430866905b01b51468c5be2e08b2d",
+          "source": "docs/RO03_CURRENT_SOURCE_CHANGES_20261101.json"
+        },
+        {
+          "field": "modified.tests/test_ci_risk_policy.py.previous_sha256",
+          "sha256": "8d50b703a7bd4fe47c0322f6ffcfaa78676dbe794b530776d67e34ac33a6432d",
+          "source": "docs/RO03_CURRENT_SOURCE_CHANGES_20261101.json"
         }
       ],
       "new_sha256": "d356a750a81421a9857c0460d63d9678be69c745998fd8b2d54d6370f48fd16d",

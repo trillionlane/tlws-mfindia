@@ -7,7 +7,6 @@ from pathlib import Path
 import subprocess
 
 from insights_admin_invoker_history import previous as insights_admin_previous
-from ci_routine_preservation import previous as routine_previous
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "3741d683c78447cc9f53890625b449f709423406"
@@ -69,7 +68,6 @@ def previous(path, data):
         name = Path(path).resolve().relative_to(ROOT).as_posix()
     except ValueError:
         return data
-    data = routine_previous(name, data)
     data = insights_admin_previous(name, data)
     row = manifest().get(name)
     if row is None:

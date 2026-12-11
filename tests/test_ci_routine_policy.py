@@ -364,3 +364,40 @@ def test_ignored_worktree_executable_mode_cannot_get_routine_profile(repository)
     (root / SOURCE).chmod(0o755)
     assert git_at(root, "status", "--porcelain") == ""
     assert policy.plan("pull_request", pr_event(base, head), head, root=root)["mode"] == "full"
+
+
+@pytest.mark.parametrize(
+    "entry", ["traffic", "source_native", "dataset", "dev_compat", "ro03", "ro02"]
+)
+@pytest.mark.parametrize("mutation", ["exact", "append", "drop", "duplicate", "substitute"])
+def test_ci_inverse_precedes_every_existing_history_entry(entry, mutation):
+    from tag_deploy_traffic_history import previous as traffic
+    from dataset_source_history import previous as dataset, source_native_previous
+    from dev_reader_compatibility_history import previous as dev_compat
+    from ro03_historical_source import previous as ro03
+    from ro02_historical_source import previous as ro02
+
+    callback = {
+        "traffic": traffic,
+        "source_native": source_native_previous,
+        "dataset": dataset,
+        "dev_compat": dev_compat,
+        "ro03": ro03,
+        "ro02": ro02,
+    }[entry]
+    path = ROOT / ".github/workflows/verify.yml"
+    raw = path.read_bytes()
+    if mutation == "exact":
+        old = policy.git("show", preservation.PLAN["base"] + ":.github/workflows/verify.yml")
+        assert callback(path, raw) == callback(path, old)
+        return
+    if mutation == "append":
+        raw += b"\n# UNAPPROVED"
+    elif mutation == "drop":
+        raw = raw[:-1]
+    elif mutation == "duplicate":
+        raw += raw
+    else:
+        raw = bytes([raw[0] ^ 1]) + raw[1:]
+    with pytest.raises(AssertionError):
+        callback(path, raw)
