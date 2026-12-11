@@ -472,3 +472,143 @@ def test_failed_db_capture_never_emits_success_or_reconnects(inputs, tmp_path, f
         e.read_database(conn, b, e.Recorder(tmp_path / "failed"), e.Window())
     assert not (tmp_path / "failed/database/receipt.json").exists()
     assert conn.closed or fault == "cleanup"
+
+
+@pytest.mark.parametrize("key,size,accepted", [
+    ("jobs", 8744393, True),
+    ("jobs", 9 * 1024 * 1024, True),
+    ("jobs", 9 * 1024 * 1024 + 1, False),
+    ("schedules", 4 * 1024 * 1024, True),
+    ("schedules", 4 * 1024 * 1024 + 1, False),
+    ("service", 4 * 1024 * 1024 + 1, False),
+])
+def test_measured_run_inventory_cap_is_exact_endpoint_bounded(inputs, monkeypatch, key, size, accepted):
+    proof = inputs[1]
+    seen = []
+
+    class Response:
+        status_code = 200
+        headers = {"Content-Encoding": "identity"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def iter_content(self, chunk_size):
+            remaining = size
+            while remaining:
+                count = min(chunk_size, remaining)
+                yield b"x" * count
+                remaining -= count
+
+    class Client:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def get(self, url, **kwargs):
+            seen.append(url)
+            assert kwargs["allow_redirects"] is False and kwargs["stream"]
+            return Response()
+
+    monkeypatch.setattr(e, "session", Client)
+    metadata = e.Metadata(Auth(), e.Window(), proof)
+    url = e.metadata_urls(proof)[key]
+    if accepted:
+        status, raw = metadata.get(url)
+        assert status == 200 and len(raw) == size
+    else:
+        with pytest.raises(p.ReleaseError, match="RESPONSE_TOO_LARGE"):
+            metadata.get(url)
+    assert seen == [url]
+    assert metadata.limits[e.metadata_urls(proof)["schedules"]] == 4 * 1024 * 1024
+
+
+def test_large_complete_inventory_preserves_raw_envelope_and_terminal_page_checks(inputs, tmp_path):
+    b, proof, image = inputs
+    fake, _, docs = metadata_fake(b, proof)
+    docs["jobs"]["provider_metadata"] = "x" * (8 * 1024 * 1024)
+    recorder = e.Recorder(tmp_path / "complete")
+    result = e.cloud_snapshot(fake, proof, recorder, e.Window())
+    original = (recorder.root / "metadata/jobs.raw").read_bytes()
+    assert e.METADATA_RESPONSE_LIMIT < len(original) <= e.RUN_JOBS_RESPONSE_LIMIT
+    assert json.loads(original) == docs["jobs"] == result["inventory_evidence"]["jobs"]["response"]
+    result["database"], result["predecessor_image"] = b["database"], b["predecessor_image"]
+    p.prepare(result, p.fingerprint(result), proof, image)
+    docs["jobs"]["nextPageToken"] = "still-not-allowed"
+    with pytest.raises(p.ReleaseError, match="INVENTORY_INCOMPLETE"):
+        e.cloud_snapshot(fake, proof, e.Recorder(tmp_path / "paged"), e.Window())
+
+
+@pytest.mark.parametrize("suffix", ["&pageToken=other", "&other=1", "/other", "&pageSize=100"])
+def test_alternate_inventory_url_cannot_obtain_larger_allowance(inputs, suffix):
+    proof = inputs[1]
+
+    class DenyAuth:
+        def command(self, *_):
+            pytest.fail("alternate URL must be denied before authentication")
+
+    with pytest.raises(p.ReleaseError, match="ORIGIN_DIFFERS"):
+        e.Metadata(DenyAuth(), e.Window(), proof).get(e.metadata_urls(proof)["jobs"] + suffix)
+
+
+def test_oversize_stream_never_retries_or_persists_partial_body_or_success(inputs, tmp_path, monkeypatch):
+    b, proof, image = inputs
+    docs = {e.metadata_urls(proof)[k]: json.dumps(b[k]).encode() for k in ("service", "iam", "job")}
+    target = e.metadata_urls(proof)["jobs"]
+    calls, yielded = [], []
+    marker = b"PRIVATE_PROVIDER_BODY_NEVER_RETAIN"
+
+    class Response:
+        status_code, headers = 200, {"Content-Encoding": "identity"}
+
+        def __init__(self, url):
+            self.url = url
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def iter_content(self, chunk_size):
+            if self.url != target:
+                yield docs[self.url]
+                return
+            remaining = e.RUN_JOBS_RESPONSE_LIMIT + 1
+            while remaining:
+                size = min(chunk_size, remaining)
+                yielded.append(size)
+                yield (marker * (size // len(marker) + 1))[:size]
+                remaining -= size
+
+    class Client:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def get(self, url, **kwargs):
+            calls.append(url)
+            assert kwargs["allow_redirects"] is False and kwargs["timeout"] <= 20
+            return Response(url)
+
+    monkeypatch.setattr(p.release, "GitHubAPI", lambda token: proof._api)
+    monkeypatch.setattr(e, "OperatorAuth", Auth)
+    monkeypatch.setattr(e, "session", Client)
+    observations = iter(deepcopy(image["observations"]))
+    monkeypatch.setattr(e, "resolve", lambda *_: next(observations))
+    directory = tmp_path / "oversize"
+    with pytest.raises(p.ReleaseError, match="COLLECTION_STOPPED"):
+        e.collect_initial(directory, 123, 2, 777, 1, connect_existing=lambda: pytest.fail("no DB"))
+    assert len(calls) == len(set(calls)) == 4 and calls[-1] == target
+    assert sum(yielded) == e.RUN_JOBS_RESPONSE_LIMIT + 1
+    assert json.loads((directory / "FAILED.json").read_bytes())["cause"] == "FL03_RESPONSE_TOO_LARGE"
+    assert not (directory / "metadata/jobs.raw").exists()
+    assert not any((directory / n).exists() for n in ("manifest.json", "baseline.json", "database/receipt.json"))
+    assert all(marker not in file.read_bytes() for file in directory.rglob("*") if file.is_file())

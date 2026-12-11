@@ -171,7 +171,7 @@ not caller-authored admission JSON, and the established authenticated
 `image_provenance.verify_image()` with a bounded raw-recording session.
 
 `collect_initial(private_directory, verify_run, attempt, build_run, build_attempt,
-connect_existing=...)` acquires actual evidence into a new private directory and
+connect_existing=..., allow_local_proxy=False)` acquires actual evidence into a new private directory and
 returns an in-process bundle. The existing private GitHub authentication and
 `codex-dev-observer` operator configuration are used; no credentials/IAM are
 provisioned. There are exactly seven regional metadata GETs: exact service, IAM
@@ -191,14 +191,51 @@ observed historically; its descriptor must still name the exact OCI config type.
 Admission/build evidence, original image binding, baseline, review plan and a
 manifest of private file hashes are retained create-only (0700/0600).
 
-The DB seam requires a fresh actual reader connection over an **already available
-Cloud SQL Unix-socket mount** for the exact existing instance. It creates no
-connection infrastructure and never starts the historical audit script's proxy.
-An operator whose existing transport cannot supply that connection is blocked;
-there is no TCP/proxy fallback, secret acquisition or new job. Actual connection
-parameters, server database/current/session role, fresh backend-start timestamp,
-non-elevated role flags and no role memberships are checked. Configuration-based
-fresh identity is not reported as an existing serving pooled-session observation.
+The original `connect_existing` seam still requires a fresh actual reader
+connection over the exact **existing Cloud SQL Unix-socket mount**. It still
+rejects unmanaged loopback/TCP connections. Without that callback, the collector
+uses `fl03_reader_transport.acquire()`: an existing valid mount is preferred; an
+absent mount can use the single bounded local Auth Proxy only when the separately
+reviewed operator explicitly selects `allow_local_proxy=True`. Supplying both
+modes is ambiguous and stops. A malformed mount or failed connection never
+falls back to a second path or identity.
+
+The local path reuses the established private `audit_dev.py` source design, SHA-256
+`5576469688118f6a5417e7c0a5d89cdc9058b340362c74785b681813c602250e`.
+This historical script is a **design reference only**, not a current authorization
+or an executable approval record. Independent review must inspect its concrete
+authority and the adapter before merge; live proxy/database use still requires
+separate scoped authority. The historical script itself is never invoked.
+
+The adapter checks the exact project, existing instance, serving predecessor,
+immutable predecessor chain, current template/traffic binding, reader secret and
+numeric secret version 1. It reads only that existing enabled version in memory
+using the existing named observer account. It rejects alternate identities,
+libpq service/passfile/options/hostaddr inputs and inherited PG overrides. The
+existing locally installed Auth Proxy binary is SHA-256 pinned; no binary is
+downloaded or provisioned. One loopback process uses `--max-connections=1` with
+that exact instance and the same existing observer configuration. Startup has a
+25-second limit and a 64 KiB in-memory readiness-log bound. No raw proxy output,
+DSN, password or token is written to evidence or returned in errors.
+
+There is one connection attempt (8-second maximum connection timeout), with
+startup `default_transaction_read_only=on` and the existing 5/1/15-second
+statement/lock/transaction settings. The projection query inventory and row/byte
+bounds are unchanged. Actual database/current/session role, fresh backend-start
+timestamp, non-elevated role flags and no role memberships are checked. The
+adapter closes the connection and terminates its own proxy on every exit; a
+bounded 8-second termination wait can escalate to kill plus a 3-second wait.
+Cleanup uncertainty withholds the success receipt and stops without retry.
+These are cleanup bounds, not a new whole-process hard-kill watchdog. The
+existing 150-second collection return window still applies.
+
+Only after connection/proxy cleanup is acknowledged does a managed-path success
+receipt record transport mode, source/binding hashes, numeric secret version and
+cleanup proof. Fresh configuration-based identity is never labelled an existing
+pooled-session observation. No new role, grant, proxy job, cloud resource,
+credential, schema or SQL mutation is created. Authenticated API probes cannot
+replace this receipt: they do not establish the DB session identity, shared
+repeatable-read snapshot or identical bounded projection inventory.
 
 Read-only SQL is fixed in the module: retained catalogue/family/link queries,
 paired NSE header projection, persisted NAV summary and tag current/definitions.
@@ -215,7 +252,7 @@ assessment or private table. Receipt scope is `AUTHORIZED_READER_PROJECTIONS_ONL
 
 After independent review, `before_submission(bundle, new_private_directory,
 reviewed_plan_sha256=<independently retained canonical plan hash>,
-connect_existing=...)` makes fresh provider/DB/image observations and calls the
+connect_existing=..., allow_local_proxy=False)` makes fresh provider/DB/image observations and calls the
 existing synchronous submission assertion. Its explicit review hash cannot be
 replaced by recomputing one from a changed bundle. Original complete baseline
 content and etag, current-main age/tree, raw image and build evidence must agree.
@@ -233,7 +270,8 @@ fixture; they test actual SQL, reader denial, drift and 5s timeout, not the live
 Unix mount or the full NSE installer. Local PostgreSQL16 cannot prove the required
 transaction guard; native18 results must come from hosted Verify when no eligible
 local runtime exists. Every changed head requires fresh current-policy Verify and
-independent exact-head review. PR204 remains merge-held.
+independent exact-head review. PR204 is historical merged source; this transport
+follow-up remains source-only and requires its own review before merge/live use.
 
 A zero-traffic, untagged candidate has **no candidate HTTP route**. The unchanged
 service URL still targets the predecessor. No tag/traffic option is selected in
@@ -263,3 +301,38 @@ required on the new exact head; no CI/admission/workflow edit is part of this PR
 No IAM, migrations/schema, traffic/tag, jobs, DB publication, source capture,
 provider, NAV pipeline, cancelled HDFC, FL-04/enrichment, schedules or Insights
 consumer release is included. No live baseline has been captured for this change.
+
+
+### Retained first baseline-collector failure (not repaired by the transport change)
+
+The authorized read-only initial collection on 2026-12-11 01:06:24–01:06:54 UTC
+stopped with `FL03_RESPONSE_TOO_LARGE` on the regional Cloud Run jobs-list
+response, before the DB seam. The failed 4 MiB/pageSize=100 attempt is retained separately. The partial evidence packet is not a complete preservation
+baseline; schedules, predecessor readback, candidate absence and DB projections
+were not reached. One separately authorized size/hash-only measurement completed
+both exact regional list responses with HTTP 200, with no response bodies retained:
+
+| Endpoint | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Cloud Run jobs | 8,744,393 | `ef41699a49ec72e5453410b2779a5bac11fa919b5c5ef1a06723398d01a45aa7` |
+| Cloud Scheduler jobs | 21,888 | `02938c22ba1d2a194d9fa7b1e9da8a2dabbd53bab19a780e4c31666a280ee88c` |
+
+Safe measurement receipt SHA-256:
+`07856f29efe163171a5e836ee92201caa363cf62be8cea96d012c4882c94190a`.
+It binds the exact `trillionlane-dev/asia-south1` endpoints, existing observer,
+HTTP 200 timestamps, identity encoding, streamed lengths/hashes and discarded-body
+outcomes. Two GETs, one per endpoint, no retry and no operational mutations.
+
+This source correction raises only the exact regional Cloud Run jobs-response
+bound to 9 MiB (9,437,184 bytes), the smallest whole-MiB ceiling above the measured
+8,744,393-byte response. Other metadata, including Scheduler, remains at 4 MiB.
+The 16 MiB ceiling applied only to the authorized measurement; it is not the
+collector limit. Single-page `pageSize=100`, no nextPageToken, exact parent,
+duplicate detection, direct-smoke-job equality, raw envelope retention and the
+150-second return window remain enforced. Measurement did not parse row/page
+completeness; those gates still need the fresh reviewed collector. Growth above
+9 MiB stops without retry, cap adjustment or automatic pagination. Regressions
+cover the measured size, exact cap, overflow and the unchanged Scheduler cap.
+No collection was repeated and no stage/live proxy/DB action was performed.
+The new source head and complete current baseline still require independent
+review before any separately approved live operation.
