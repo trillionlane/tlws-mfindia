@@ -191,10 +191,10 @@ def test_native_projection_only_after_complete_jobs_chain(
     monkeypatch.setattr(e, "resolve", lambda *_: baseline["predecessor_image"])
     reached = []
 
-    def native_read(connect_existing, snapshot, recorder, window):
+    def native_read(connection, snapshot, recorder, window):
         reached.append(True)
         monkeypatch.setattr(p, "utcnow", lambda: datetime.now(timezone.utc))
-        with connect_existing() as connection:
+        with connection:
             receipt, finished, details = e._read_database(connection, snapshot, recorder, window)
         assert receipt["read_only"] is True and details["rollbacks"] == 2
         assert receipt["controls"] == {name: "NOT_OBSERVED" for name in e.CONTROLS}
