@@ -1,8 +1,9 @@
-"""Read-only FL03 evidence adapters. No mutation, proxy, credentials provisioning or CLI.
+"""Read-only FL03 evidence adapters. No cloud mutation, provisioning or CLI.
 
 Production entry points create real MAIN capabilities and acquire evidence. Injected
-clients/connections are test seams, not a way to authenticate caller JSON. A fresh
-reader connection must be supplied over an ALREADY authorised mounted transport.
+clients/connections are test seams, not a way to authenticate caller JSON. Use an
+existing mount, or explicitly select the reviewed single local reader proxy path.
+No live execution is authorized by source code or a historical audit receipt.
 """
 
 from copy import deepcopy
@@ -24,9 +25,14 @@ from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 
 import prepare_fl03_release as p
+import fl03_reader_transport as reader_transport
 from mfdataindia.review.image_provenance import verify_image
 
 PARENT = p.SERVICE.rsplit("/services/", 1)[0]
+METADATA_RESPONSE_LIMIT = 4 * 1024 * 1024
+# One authorized size/hash-only read observed 8,744,393 bytes on 2026-12-11.
+# Smallest whole-MiB bound above that response; exact regional Run jobs URL only.
+RUN_JOBS_RESPONSE_LIMIT = 9 * 1024 * 1024
 INSTANCE = "trillionlane-dev:asia-south1:tlws-mf-data-dev"
 DATABASE, ROLE = "mfdataindia", "mfdata_verified_reader"
 FORMAT = "mfdata-fl03-db-projection-preservation-v1"
@@ -253,7 +259,10 @@ def session():
 class Metadata:
     def __init__(self, auth, window, proof):
         self.auth, self.window = auth, window
-        self.allowed = frozenset(metadata_urls(proof).values())
+        urls = metadata_urls(proof)
+        self.allowed = frozenset(urls.values())
+        self.limits = {url: RUN_JOBS_RESPONSE_LIMIT if key == "jobs" else METADATA_RESPONSE_LIMIT
+                       for key, url in urls.items()}
 
     def get(self, url):
         p.require(url in self.allowed, "FL03_METADATA_ORIGIN_DIFFERS")
@@ -271,7 +280,7 @@ class Metadata:
                 allow_redirects=False,
             ) as response:
                 status = response.status_code
-                body = bounded(response, 4 * 1024 * 1024, self.window) if status == 200 else b""
+                body = bounded(response, self.limits[url], self.window) if status == 200 else b""
                 return status, body
 
 
@@ -318,7 +327,8 @@ def cloud_snapshot(metadata, proof, recorder, window):
             p.require(status == 404, "FL03_CANDIDATE_RECONCILIATION_REQUIRED")
             result[key] = {"name": p.SERVICE + "/revisions/" + candidate, "http_status": 404}
             continue
-        p.require(status == 200 and len(raw) <= 4 * 1024 * 1024, "FL03_METADATA_UNAVAILABLE")
+        response_limit = RUN_JOBS_RESPONSE_LIMIT if key == "jobs" else METADATA_RESPONSE_LIMIT
+        p.require(status == 200 and len(raw) <= response_limit, "FL03_METADATA_UNAVAILABLE")
         doc = json.loads(raw, object_pairs_hook=unique)
         p.require(isinstance(doc, dict), "FL03_METADATA_UNAVAILABLE")
         if key == "service":
@@ -669,6 +679,22 @@ def read_database(conn, snapshot, recorder, window):
     return content, finished
 
 
+def read_managed_database(snapshot, recorder, window, *, allow_local_proxy=False):
+    # The adapter validates exact serving config, credentials/identity and actual
+    # connection endpoint. Use precisely the same fixed read-only SQL inventory.
+    with reader_transport.acquire(snapshot, window, allow_local_proxy=allow_local_proxy) as lease:
+        content, _, provenance = _read_database(lease.connection, snapshot, recorder, window)
+    window.remaining()
+    provenance["connection_closed"] = lease.proof["connection_closed"]
+    provenance["transport"] = lease.proof
+    finished = p.utcnow()
+    recorder.json(
+        "database/receipt.json",
+        {"content": content, "content_sha256": p.fingerprint(content), "provenance": provenance},
+    )
+    return content, finished
+
+
 def failure(recorder, phase, error):
     code = str(error) if type(error) is p.ReleaseError else ""
     recorder.json(
@@ -693,7 +719,7 @@ class Bundle:
     plan: dict
 
 
-def collect_snapshot(proof, recorder, auth, connect_existing, window):
+def collect_snapshot(proof, recorder, auth, connect_existing, window, *, allow_local_proxy=False):
     snapshot = cloud_snapshot(Metadata(auth, window, proof), proof, recorder, window)
     predecessor = resolve(
         p.CURRENT_TEMPLATE_IMAGE, p.CURRENT_SOURCE, recorder, "oci/predecessor", auth, window
@@ -701,14 +727,20 @@ def collect_snapshot(proof, recorder, auth, connect_existing, window):
     snapshot["predecessor_image"] = {
         k: predecessor[k] for k in ("index_json", "platform_json", "config_json")
     }
-    # This reviewed callable must open a fresh connection over an existing mounted
-    # transport. No DSN/SQL/proxy/credential options or connection fallback here.
-    snapshot["database"], finished = read_database(connect_existing(), snapshot, recorder, window)
+    p.require(not (connect_existing is not None and allow_local_proxy), "FL03_READER_MODE_AMBIGUOUS")
+    if connect_existing is not None:
+        # Preserve the original externally supplied mounted-connection path.
+        snapshot["database"], finished = read_database(connect_existing(), snapshot, recorder, window)
+    else:
+        snapshot["database"], finished = read_managed_database(
+            snapshot, recorder, window, allow_local_proxy=allow_local_proxy
+        )
     return snapshot, finished
 
 
 def collect_initial(
-    directory, verify_run_id, verify_attempt, build_run_id, build_attempt, *, connect_existing
+    directory, verify_run_id, verify_attempt, build_run_id, build_attempt, *,
+    connect_existing=None, allow_local_proxy=False
 ):
     recorder, window, auth = Recorder(directory), Window(), OperatorAuth()
     try:
@@ -737,7 +769,9 @@ def collect_initial(
             "build_run_attempt": build_attempt,
             "observations": observations,
         }
-        snapshot, finished = collect_snapshot(proof, recorder, auth, connect_existing, window)
+        snapshot, finished = collect_snapshot(
+            proof, recorder, auth, connect_existing, window, allow_local_proxy=allow_local_proxy
+        )
         plan = p.prepare(snapshot, p.fingerprint(snapshot), proof, image)
         window.remaining()
         p.require(
@@ -763,7 +797,8 @@ def collect_initial(
         raise p.ReleaseError("FL03_EVIDENCE_COLLECTION_STOPPED") from None
 
 
-def before_submission(bundle, directory, *, reviewed_plan_sha256, connect_existing):
+def before_submission(bundle, directory, *, reviewed_plan_sha256, connect_existing=None,
+                      allow_local_proxy=False):
     p.require(
         type(bundle) is Bundle and type(bundle.proof) is p.VerifiedMain,
         "FL03_TRUSTED_CONSUMER_REQUIRED",
@@ -779,7 +814,7 @@ def before_submission(bundle, directory, *, reviewed_plan_sha256, connect_existi
             "FL03_CANDIDATE_DIFFERS",
         )
         snapshot, finished = collect_snapshot(
-            bundle.proof, recorder, auth, connect_existing, window
+            bundle.proof, recorder, auth, connect_existing, window, allow_local_proxy=allow_local_proxy
         )
         return snapshot
 
