@@ -191,6 +191,8 @@ MANIFEST = json.loads(policy.INVENTORY.read_text())
 def outcomes(job, mode):
     required = policy.required_ids(job, mode, MANIFEST)
     required['policy'] = True
+    if job == 'tests':
+        required['coverage'] = True
     required['reduced'] = mode != 'full' if job == 'tests' else mode == 'docs'
     return {key: {'outcome': 'success' if needed else 'skipped',
                   'conclusion': 'success' if needed else 'skipped'} for key, needed in required.items()}
@@ -228,7 +230,7 @@ def render_authored_gate_projection(job, context):
     template = load_workflow()['jobs'][job]['steps'][-1]['env']['CI_STEPS']
     if template == '${{ toJSON(steps) }}':
         return json.loads(json.dumps(context))
-    for key in [*[row['id'] for row in MANIFEST[job]], 'policy', 'reduced']:
+    for key in [*[row['id'] for row in MANIFEST[job]], 'policy', 'reduced', *(['coverage'] if job == 'tests' else [])]:
         expression = '${{ toJSON(steps.' + key + ') }}'
         assert template.count(expression) == 1
         template = template.replace(expression, json.dumps(context.get(key)))
@@ -277,7 +279,7 @@ def test_actual_workflow_preserves_names_full_sequence_and_main_policy_without_p
         assert job['needs'] == 'plan' and job['if'] == '${{ always() }}'
         assert job['steps'][-1]['if'] == '${{ always() }}'
         assert job['steps'][-1]['run'] == 'python scripts/ci_risk_policy.py gate --job ' + key
-        authored_ids = [*[row['id'] for row in MANIFEST[key]], 'policy', 'reduced']
+        authored_ids = [*[row['id'] for row in MANIFEST[key]], 'policy', 'reduced', *(['coverage'] if key == 'tests' else [])]
         projection = '{\n' + ',\n'.join(
             '  ' + json.dumps(step_id) + ': ${{ toJSON(steps.' + step_id + ') }}'
             for step_id in authored_ids) + '\n}'

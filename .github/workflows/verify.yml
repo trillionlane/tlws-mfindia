@@ -164,6 +164,19 @@ jobs:
             uv run python scripts/run_ci_targeted.py --evidence "$RUNNER_TEMP/mfdata-targeted-${{ github.run_id }}-${{ github.run_attempt }}.json"
           fi
 
+      - name: Retain CI coverage evidence
+        id: coverage
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-coverage-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/mfdata-ci-plan-${{ github.run_id }}-${{ github.run_attempt }}.json
+            ${{ runner.temp }}/mfdata-targeted-${{ github.run_id }}-${{ github.run_attempt }}.json
+            ${{ runner.temp }}/mfdata-tests-${{ github.run_id }}-${{ github.run_attempt }}.json
+          if-no-files-found: error
+          retention-days: 30
+
       - name: 'CI policy admitted: ${{ needs.plan.outputs.mode }}'
         if: ${{ always() }}
         env:
@@ -180,7 +193,8 @@ jobs:
               "original_8": ${{ toJSON(steps.original_8) }},
               "original_9": ${{ toJSON(steps.original_9) }},
               "policy": ${{ toJSON(steps.policy) }},
-              "reduced": ${{ toJSON(steps.reduced) }}
+              "reduced": ${{ toJSON(steps.reduced) }},
+              "coverage": ${{ toJSON(steps.coverage) }}
             }
         run: python scripts/ci_risk_policy.py gate --job tests
 

@@ -49,7 +49,7 @@ def valid_path(path):
 def prose(path):
     return path == 'README.md' or (
         path.startswith('docs/') and path.endswith('.md') and path not in BASELINE_PATHS
-        and not path.startswith(('docs/evidence/', 'docs/runbooks/'))
+        and not path.startswith(('docs/evidence/', 'docs/runbooks/', 'docs/CI_ROUTINE_'))
     )
 
 
@@ -109,8 +109,14 @@ def plan(event_name, event, github_sha, *, root=ROOT):
             regular &= all(row.startswith(b'100644 blob ') or row.startswith(b'100755 blob ')
                            for row in entries if row)
             regular &= all(not row.startswith(b'100755 ') for row in entries if row)
-    return {'version': 1, 'event': event_name, 'checkout': checkout,
-            'head': head, 'base': base, 'paths': paths, 'mode': classify(paths, regular=regular)}
+    value = {'version': 1, 'event': event_name, 'checkout': checkout,
+             'head': head, 'base': base, 'paths': paths, 'mode': classify(paths, regular=regular)}
+    if value['mode'] == 'full' and regular:
+        from ci_routine_policy import select
+        routine = select(root, base, head, checkout, paths)
+        if routine is not None:
+            value.update(mode='targeted', routine=routine)
+    return value
 
 
 def environment_plan(environ=os.environ, *, root=ROOT):
@@ -138,6 +144,8 @@ def required_ids(job, mode, inventory):
 def gate(job, mode, steps, inventory):
     expected = required_ids(job, mode, inventory)
     expected['policy'] = True
+    if job == 'tests':
+        expected['coverage'] = True
     expected['reduced'] = (mode != 'full') if job == 'tests' else (mode == 'docs')
     if set(steps) != set(expected):
         raise ValueError('missing/unknown CI step')
@@ -215,6 +223,13 @@ def main():
             stream.write(f"mode={value['mode']}\nbinding={digest(value)}\n")
     else:
         verify_plan(value)
+        if args.operation == 'validate' and os.environ.get('RUNNER_TEMP'):
+            run_id, attempt = os.environ.get('GITHUB_RUN_ID', ''), os.environ.get('GITHUB_RUN_ATTEMPT', '')
+            if not run_id.isdecimal() or not attempt.isdecimal():
+                raise ValueError('exact CI execution identity required')
+            receipt = Path(os.environ['RUNNER_TEMP']) / f'mfdata-ci-plan-{run_id}-{attempt}.json'
+            with receipt.open('xb') as stream:
+                stream.write(canonical({'plan':value, 'binding':digest(value)}))
         if args.operation == 'docs':
             docs_checks(value)
         if args.operation == 'gate':
