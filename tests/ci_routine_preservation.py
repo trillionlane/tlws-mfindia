@@ -8,7 +8,7 @@ import stat
 
 ROOT = Path(__file__).resolve().parents[1]
 RAW = (ROOT/'docs/CI_ROUTINE_PR_PRESERVATION_20261211.json').read_bytes()
-assert hashlib.sha256(RAW).hexdigest() == "152ab0bc783f8eabc63efa0a1836818d52028ecab4948aa65f63cfd1d76585fd"
+assert hashlib.sha256(RAW).hexdigest() == "6dc18ec0889aa52f64b395e5ab3bda565d7f14b44bcbe9f5e31ffc21c53420a7"
 PLAN = json.loads(RAW)
 
 

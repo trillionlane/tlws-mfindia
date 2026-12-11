@@ -16,9 +16,13 @@ and never claims full native acceptance. Existing docs/web classifications remai
 Routine eligibility is pinned to the existing CI Python **3.12** minor; another
 interpreter minor fails FULL instead of reinterpreting AST fingerprints.
 
-The roster is read from the exact trusted **base Git object**, never candidate
-configuration. Only M/100644 changes to one existing read module and its fixed test
-modules qualify. Source and candidate/base/checkout trees, binary diff and changed
+The plan step executes the classifier/profile code from the exact **base Git
+objects**, preloading that trusted module before any candidate selector import.
+An older approved base retains its original FULL routing. The roster is likewise
+read from the exact trusted **base Git object**, never candidate
+configuration. Only an M/100644 change to one existing read module qualifies. All mapped test
+modules must remain unchanged reviewed-base bytes; **any test edit requires FULL**
+so a candidate cannot replace native SQL tests with passing empty bodies. Source and candidate/base/checkout trees, binary diff and changed
 blobs are bound. All selector/runner/roster/workflow/lock/dependency bytes must be
 unchanged between base/head/checkout. Working-tree substitution, unknown/mixed,
 new/deleted/renamed/symlink/executable files go FULL. No candidate can enroll a new

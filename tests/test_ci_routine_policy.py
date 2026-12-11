@@ -89,6 +89,9 @@ def test_exact_base_profile_allows_only_bounded_computation_and_binds_objects(re
     [
         "guard",
         "guard_context",
+        "param_rebind",
+        "attribute_write",
+        "test_body",
         "sql",
         "identity",
         "import",
@@ -112,6 +115,10 @@ def test_unknown_mixed_security_identity_and_policy_changes_force_full(repositor
         raw = raw.replace(b"require(limit > 0)", b"require(True)")
     elif bad == "guard_context":
         raw = raw.replace(b"    require(limit > 0)", b"    if False:\n        require(limit > 0)")
+    elif bad == "param_rebind":
+        raw = raw.replace(b"value = len(rows)", b"limit = len(rows)")
+    elif bad == "attribute_write":
+        raw = raw.replace(b"value = len(rows)", b"conn.execute = len(rows)")
     elif bad == "sql":
         raw = raw.replace(b"SELECT id", b"SELECT private_id")
     elif bad == "identity":
@@ -125,6 +132,8 @@ def test_unknown_mixed_security_identity_and_policy_changes_force_full(repositor
         path = root / ("sql/new.sql" if bad == "schema" else "docs/unknown.md")
         path.parent.mkdir(exist_ok=True)
         path.write_text("unknown")
+    elif bad == "test_body":
+        (root / "tests/test_read.py").write_text("def test_read():\n    return\n")
     elif bad == "test_enrollment":
         (root / "tests/test_read.py").write_text("def test_other():\n    assert True\n")
     elif bad == "roster":
@@ -284,3 +293,74 @@ def test_policy_document_is_never_prose_only_and_artifact_paths_are_exact():
     paths = step["with"]["path"].splitlines()
     assert len(paths) == 3 and all("*" not in path for path in paths)
     assert all("${{ github.run_id }}-${{ github.run_attempt }}" in path for path in paths)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_trusted_plan_bootstrap_ignores_candidate_self_enrollment(tmp_path, legacy):
+    import os
+    import subprocess
+    import sys
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    git_at(root, "init", "-b", "main")
+    git_at(root, "config", "user.name", "Trusted policy fixture")
+    git_at(root, "config", "user.email", "fixture@example.invalid")
+    for name in (*routine.AUTHORITY, "docs/CI_RISK_POLICY_PARENT_AUTHORITY_20261026.json"):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if legacy and name == "scripts/ci_routine_policy.py":
+            continue
+        data = (ROOT / name).read_bytes()
+        if legacy and name == "scripts/ci_risk_policy.py":
+            data = policy.git("show", preservation.PLAN["base"] + ":" + name)
+        path.write_bytes(data)
+    git_at(root, "add", ".")
+    git_at(root, "commit", "-m", "trusted reviewed base")
+    base = git_at(root, "rev-parse", "HEAD")
+    (root / "scripts/ci_risk_policy.py").write_text(
+        "raise SystemExit('CANDIDATE_CLASSIFIER_EXECUTED')\n"
+    )
+    (root / "scripts/ci_routine_policy.py").write_text(
+        "raise SystemExit('CANDIDATE_PROFILE_EXECUTED')\n"
+    )
+    (root / "json.py").write_text("raise SystemExit('CANDIDATE_STDLIB_SHADOW_EXECUTED')\n")
+    git_at(root, "add", ".")
+    git_at(root, "commit", "-m", "attempt self enrollment")
+    head = git_at(root, "rev-parse", "HEAD")
+    event, output = tmp_path / "event.json", tmp_path / "github-output"
+    event.write_text(json.dumps(pr_event(base, head)))
+    wf = yaml.load((ROOT / ".github/workflows/verify.yml").read_text(), Loader=yaml.BaseLoader)
+    shell = next(step for step in wf["jobs"]["plan"]["steps"] if step.get("id") == "classify")[
+        "run"
+    ]
+    assert shell.startswith("python -I - <<'PY'\n") and shell.endswith("PY\n")
+    code = shell.split("\n", 1)[1].rsplit("\nPY", 1)[0]
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", code],
+        cwd=root,
+        env=dict(
+            os.environ,
+            GITHUB_EVENT_NAME="pull_request",
+            GITHUB_EVENT_PATH=str(event),
+            GITHUB_SHA=head,
+            GITHUB_OUTPUT=str(output),
+        ),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    value = json.loads(result.stdout)
+    assert value["ci_policy"]["mode"] == "full"
+    assert "mode=full" in output.read_text()
+    assert "CANDIDATE_" not in result.stderr
+
+
+def test_ignored_worktree_executable_mode_cannot_get_routine_profile(repository):
+    root, base = repository
+    head = changed(root, CODE.replace(b"len(rows)", b"len(rows)+0"))
+    git_at(root, "config", "core.filemode", "false")
+    (root / SOURCE).chmod(0o755)
+    assert git_at(root, "status", "--porcelain") == ""
+    assert policy.plan("pull_request", pr_event(base, head), head, root=root)["mode"] == "full"

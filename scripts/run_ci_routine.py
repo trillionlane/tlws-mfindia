@@ -133,10 +133,12 @@ def run(plan, evidence):
     routine = plan['routine']
     receipt = {'format':'mfdata-routine-pr-evidence-v1', 'authority':'NON_RELEASE',
         'full_native_acceptance':False, 'full_postgresql_pytest_suite':'NOT_RUN',
+        'independent_exact_head_review':'PENDING_SEPARATE_REVIEW',
         'early_focused_partition':'NOT_RUN_AS_A_COMPLETE_PARTITION',
         'plan':plan, 'plan_sha256':digest(plan),
         'context':{key:os.environ.get(key) for key in ('GITHUB_REPOSITORY', 'GITHUB_WORKFLOW',
-            'GITHUB_EVENT_NAME', 'GITHUB_REF', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', 'GITHUB_SHA')},
+            'GITHUB_EVENT_NAME', 'GITHUB_REF', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', 'GITHUB_SHA',
+            'GITHUB_REPOSITORY_ID', 'GITHUB_WORKFLOW_REF', 'GITHUB_WORKFLOW_SHA', 'GITHUB_JOB')},
         'observed_at':datetime.now(timezone.utc).isoformat(), 'outcome':'FAILED'}
     started = time.monotonic()
     result = 1

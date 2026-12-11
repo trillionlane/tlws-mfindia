@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import stat
 import sys
 
 ROSTER = 'scripts/ci_routine_profiles.json'
@@ -114,15 +115,6 @@ def protected(raw, allowed):
     return digest(projection)
 
 
-def test_roster(raw):
-    """M-only assertion-body edits; fixtures, decorators/IDs/imports stay fixed."""
-    tree = ast.parse(raw)
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and node.name.startswith('test_'):
-            node.body = [ast.Pass()]
-    return dump(tree)
-
-
 def select(root, base, head, checkout, paths):
     """Return no profile (FULL) for any unavailable, dirty or uncertain evidence."""
     try:
@@ -144,7 +136,7 @@ def select(root, base, head, checkout, paths):
                 or set(actual_changes[1:-1:2]) != {path.encode() for path in paths}):
             return None
         profiles = [profile for profile in roster['profiles']
-                    if profile['source'] in paths and set(paths) <= {profile['source'], *profile['tests']}]
+                    if set(paths) == {profile['source']}]
         if len(profiles) != 1:
             return None
         profile = profiles[0]
@@ -154,7 +146,9 @@ def select(root, base, head, checkout, paths):
                 if not entry.startswith(b'100644 blob ') or entry.count(b'\0') != 1:
                     return None
             current = Path(root) / path
-            if current.is_symlink() or current.read_bytes() != blob(root, checkout, path):
+            if (current.is_symlink() or not stat.S_ISREG(current.lstat().st_mode)
+                    or current.stat().st_mode & 0o111
+                    or current.read_bytes() != blob(root, checkout, path)):
                 return None
             old, new = blob(root, base, path), blob(root, checkout, path)
             if new != blob(root, head, path):
@@ -164,13 +158,13 @@ def select(root, base, head, checkout, paths):
                     return None
                 if protected(new, profile['functions']) != profile['protected_sha256']:
                     return None
-            elif test_roster(old) != test_roster(new):
-                return None
         # Pin the complete untouched source/dependency namespace, not just filenames.
         dependency_tree = git(root, 'ls-tree', '-r', '-z', base, '--',
                               'src', 'scripts', 'config', 'contracts', 'sql', 'uv.lock', 'pyproject.toml')
         return {'id':profile['id'], 'scope':'PR_ONLY_NO_RELEASE', 'profile':profile,
-                'policy_base':base, 'roster_sha256':hashlib.sha256(blob(root, base, ROSTER)).hexdigest(),
+                'policy_base':base,
+                'policy_authority_sha256':digest({path:hashlib.sha256(blob(root,base,path)).hexdigest() for path in AUTHORITY}),
+                'roster_sha256':hashlib.sha256(blob(root, base, ROSTER)).hexdigest(),
                 'dependency_tree_sha256':hashlib.sha256(dependency_tree).hexdigest(),
                 'base_tree':git(root, 'rev-parse', base+'^{tree}').decode().strip(),
                 'head_tree':git(root, 'rev-parse', head+'^{tree}').decode().strip(),
