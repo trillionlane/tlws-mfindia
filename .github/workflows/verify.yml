@@ -30,7 +30,37 @@ jobs:
           python-version: "3.12"
       - name: Classify exact change
         id: classify
-        run: python scripts/ci_risk_policy.py plan
+        run: |
+          python -I - <<'PY'
+          import json, os, re, subprocess, sys, types
+          from pathlib import Path
+          root = Path.cwd()
+          event_name = os.environ["GITHUB_EVENT_NAME"]
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+          trusted = event["pull_request"]["base"]["sha"] if event_name == "pull_request" else os.environ["GITHUB_SHA"]
+          if not re.fullmatch("[0-9a-f]{40}", trusted):
+              raise SystemExit("invalid trusted policy source")
+          def source(path):
+              return subprocess.check_output(["git", "show", trusted + ":" + path])
+          # Older approved bases have no routine module. They retain their original FULL routing.
+          exists = subprocess.run(["git", "cat-file", "-e", trusted + ":scripts/ci_routine_policy.py"],
+                                  capture_output=True)
+          if exists.returncode == 0:
+              module = types.ModuleType("ci_routine_policy")
+              module.__file__ = str(root / "scripts/ci_routine_policy.py")
+              sys.modules[module.__name__] = module
+              exec(compile(source("scripts/ci_routine_policy.py"), module.__file__, "exec"), module.__dict__)
+          elif exists.returncode == 128:
+              module = types.ModuleType("ci_routine_policy")
+              module.select = lambda *args, **kwargs: None  # Missing authority can only mean FULL.
+              sys.modules[module.__name__] = module
+          else:
+              raise SystemExit("trusted module lookup failed")
+          path = str(root / "scripts/ci_risk_policy.py")
+          sys.argv = [path, "plan"]
+          exec(compile(source("scripts/ci_risk_policy.py"), path, "exec"),
+               {"__name__": "__main__", "__file__": path})
+          PY
       - name: 'CI plan: ${{ steps.classify.outputs.mode }}'
         env:
           CI_MODE: ${{ steps.classify.outputs.mode }}
@@ -164,6 +194,19 @@ jobs:
             uv run python scripts/run_ci_targeted.py --evidence "$RUNNER_TEMP/mfdata-targeted-${{ github.run_id }}-${{ github.run_attempt }}.json"
           fi
 
+      - name: Retain CI coverage evidence
+        id: coverage
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-coverage-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/mfdata-ci-plan-${{ github.run_id }}-${{ github.run_attempt }}.json
+            ${{ runner.temp }}/mfdata-targeted-${{ github.run_id }}-${{ github.run_attempt }}.json
+            ${{ runner.temp }}/mfdata-tests-${{ github.run_id }}-${{ github.run_attempt }}.json
+          if-no-files-found: error
+          retention-days: 30
+
       - name: 'CI policy admitted: ${{ needs.plan.outputs.mode }}'
         if: ${{ always() }}
         env:
@@ -180,7 +223,8 @@ jobs:
               "original_8": ${{ toJSON(steps.original_8) }},
               "original_9": ${{ toJSON(steps.original_9) }},
               "policy": ${{ toJSON(steps.policy) }},
-              "reduced": ${{ toJSON(steps.reduced) }}
+              "reduced": ${{ toJSON(steps.reduced) }},
+              "coverage": ${{ toJSON(steps.coverage) }}
             }
         run: python scripts/ci_risk_policy.py gate --job tests
 

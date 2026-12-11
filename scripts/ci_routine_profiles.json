@@ -1,0 +1,83 @@
+{
+  "profiles": [
+    {
+      "boundary": "Identity/taxonomy/base-invariant changes, shared api/queries.py, new data scope, auth/policy or schema changes.",
+      "contracts": [
+        "contracts/mfdataindia-family-discovery-v2.json"
+      ],
+      "functions": [
+        "read_page"
+      ],
+      "id": "family_discovery_read",
+      "native": [
+        "tests/test_family_discovery_postgres.py",
+        "tests/test_ro01_reader_policy_postgres.py"
+      ],
+      "protected_sha256": "1068242fc6ad261e90b7075f96b7528affb11260a8e4162cbf81162ed8d6f989",
+      "source": "src/mfdataindia/api/family_discovery.py",
+      "tests": [
+        "tests/test_family_discovery.py",
+        "tests/test_family_discovery_postgres.py",
+        "tests/test_nse_paired_contract.py",
+        "tests/test_nse_paired_profile.py",
+        "tests/test_openapi_contract.py",
+        "tests/test_ro01_reader_policy_postgres.py"
+      ]
+    },
+    {
+      "boundary": "verify_access/auth changes; source/route matching or publication; profile/install/seal, identity/ISIN-slot interpretation, new DB objects or mutable operations.",
+      "contracts": [
+        "contracts/mfdataindia-nse-paired-v2.json"
+      ],
+      "functions": [
+        "page"
+      ],
+      "id": "nse_paired_read",
+      "native": [
+        "tests/test_nse_paired_reads_postgres.py",
+        "tests/test_ro01_reader_policy_postgres.py"
+      ],
+      "protected_sha256": "741c5bbc96ecc8a6508cb4bb8f83191a4b05567a12265f6280efd5aa9b510b35",
+      "source": "src/mfdataindia/nse/paired_reads.py",
+      "tests": [
+        "tests/test_nse_paired_contract.py",
+        "tests/test_nse_paired_profile.py",
+        "tests/test_nse_paired_reads.py",
+        "tests/test_nse_paired_reads_postgres.py",
+        "tests/test_openapi_contract.py",
+        "tests/test_ro01_reader_policy_postgres.py"
+      ]
+    },
+    {
+      "boundary": "tagging/store.py, policy/SQL/installer, publication atomicity, source receipt, identity/family mapping, auth or table scope changes.",
+      "contracts": [
+        "contracts/mfdataindia-fund-tags-v1.json"
+      ],
+      "functions": [
+        "definitions",
+        "funds"
+      ],
+      "id": "tagging_read",
+      "native": [
+        "tests/test_fund_tag_api_postgres.py",
+        "tests/test_ro01_reader_policy_postgres.py"
+      ],
+      "protected_sha256": "cb86b54c1d57dbd2de41833bcb203093d2164784e8027d2dd3793f2f3a92c0d4",
+      "source": "src/mfdataindia/tagging/reads.py",
+      "tests": [
+        "tests/test_dataset_contract.py",
+        "tests/test_fund_tag_api.py",
+        "tests/test_fund_tag_api_postgres.py",
+        "tests/test_fund_tagging.py",
+        "tests/test_openapi_contract.py",
+        "tests/test_ro01_reader_policy_postgres.py"
+      ]
+    }
+  ],
+  "python_minor": [
+    3,
+    12
+  ],
+  "scope": "PR_ONLY_NO_RELEASE",
+  "version": 1
+}

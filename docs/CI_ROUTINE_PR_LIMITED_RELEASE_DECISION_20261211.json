@@ -1,0 +1,51 @@
+{
+  "amfi_profile": "NOT_ENABLED: financial/identifier/plan/date interpretation is entangled; remains FULL until a separately reviewed bounded normalization seam exists.",
+  "current_release": "UNCHANGED: automatic exact-current-main FULL consumer, four terminal jobs and trusted packet; routine receipts NON_RELEASE.",
+  "date": "2026-12-11",
+  "escalation": "Any omitted regression/skip/inventory/source drift -> fail closed, force FULL review, retain failed evidence. No automatic data/traffic rollback.",
+  "full_sweep_future_proposal": "Daily evaluation/full anchor before 24h expiry; not activated. Expiry/failure/unknown scope quarantines limited eligibility until reviewed fix + new full green.",
+  "limited_release_implemented": false,
+  "new_mode_savings": "NOT_MEASURED: PR feedback may improve; unchanged full automatic-main admission retains post-merge/release delay.",
+  "observed_reference": "48591503243:58m27s API run duration,57m15s PG job; future main time variable.",
+  "owner_choice_verbatim": "Focused PR checks now; conditional fast release after three shadow trials.",
+  "phase": "PR_FOCUSED_IMPLEMENTATION_ONLY_LIMITED_RELEASE_HELD",
+  "prior_auto_review_rejection_verbatim": "This command persistently modifies CI classification, workflow execution, and release-admission policy to introduce a reduced-verification mode that skips native PostgreSQL coverage; the transcript lacks trusted user authorization for this exact security-sensitive policy change.",
+  "prior_rejection_timestamp": "Exact timestamp not retained; context 2026-12-10 proposal; do not infer from file mtime.",
+  "proposal_sha256": "b14ace973812b567b243ca5ccf402cfa1dc4beab0b3a36743028e40e304d79d9",
+  "release_admission_changed": false,
+  "routine_profiles": [
+    "family_discovery_read",
+    "nse_paired_read",
+    "tagging_read"
+  ],
+  "schedules_added": false,
+  "shadow_execution_path": "Not yet activated or counted: a separately reviewed shadow procedure must produce same-exact-source focused and full evidence. Synthetic protocol tests and ordinary child CLI receipts are not qualified shadow trials.",
+  "shadow_trial_required_evidence": [
+    "Exact same head/base/checkout/tree/diff and complete test inventory for focused and terminal full runs.",
+    "Every selected/omitted node ID with native status; real selected native tests not skipped.",
+    "Selected vs full failures, omissions, wall and phase timings, runner occupancy/cost if available.",
+    "Full anchor authentic/green, ancestor and <=24h at proposed use; cumulative changes since anchor all one closed profile.",
+    "Independent exact-head review and explicit versioned limited-release risk decision; no auto opt-in."
+  ],
+  "shadow_trials": [
+    {
+      "completed_trials": 0,
+      "profile": "family_discovery_read",
+      "required_trials": 3,
+      "state": "NOT_RUN"
+    },
+    {
+      "completed_trials": 0,
+      "profile": "nse_paired_read",
+      "required_trials": 3,
+      "state": "NOT_RUN"
+    },
+    {
+      "completed_trials": 0,
+      "profile": "tagging_read",
+      "required_trials": 3,
+      "state": "NOT_RUN"
+    }
+  ],
+  "version": 1
+}

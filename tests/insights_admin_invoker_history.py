@@ -5,6 +5,8 @@ import hashlib
 from pathlib import Path
 import subprocess
 
+from ci_routine_preservation import previous as routine_previous
+
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "ee42ded52674a0851ac27458ec820c7d33e172e6"
 FILES = {
@@ -56,6 +58,8 @@ def _original_bytes(name):
 
 
 def previous(name, data):
+    # The current CI layer must be removed before any older source-native layer.
+    data = routine_previous(name, data)
     dependency = FILELOCK_FILES.get(name)
     if dependency is not None and hashlib.sha256(data).hexdigest() == dependency[0]:
         data = subprocess.check_output(["git", "show", f"{FILELOCK_BASE}:{name}"], cwd=ROOT)

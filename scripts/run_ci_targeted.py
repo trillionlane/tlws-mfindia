@@ -41,8 +41,12 @@ def main():
     args = parser.parse_args()
     if args.evidence.exists():
         parser.error('targeted evidence already exists; use a fresh path')
-    if verify_plan(environment_plan())['mode'] != 'targeted':
+    plan = verify_plan(environment_plan())
+    if plan['mode'] != 'targeted':
         raise ValueError('only reviewed targeted route may select partial native coverage')
+    if 'routine' in plan:
+        from run_ci_routine import run
+        return run(plan, args.evidence)
     plugin = Targeted()
     result = int(pytest.main(['tests/', '-q', '--durations=50', '--durations-min=0.1'],
                              plugins=[plugin]))
