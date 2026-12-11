@@ -26,13 +26,14 @@ from psycopg.rows import dict_row
 
 import prepare_fl03_release as p
 import fl03_reader_transport as reader_transport
+import fl03_jobs_inventory as jobs_inventory
 from mfdataindia.review.image_provenance import verify_image
 
 PARENT = p.SERVICE.rsplit("/services/", 1)[0]
 METADATA_RESPONSE_LIMIT = 4 * 1024 * 1024
 # One authorized size/hash-only read observed 8,744,393 bytes on 2026-12-11.
 # Smallest whole-MiB bound above that response; exact regional Run jobs URL only.
-RUN_JOBS_RESPONSE_LIMIT = 9 * 1024 * 1024
+RUN_JOBS_RESPONSE_LIMIT = jobs_inventory.PAGE_BYTES
 INSTANCE = "trillionlane-dev:asia-south1:tlws-mf-data-dev"
 DATABASE, ROLE = "mfdataindia", "mfdata_verified_reader"
 FORMAT = "mfdata-fl03-db-projection-preservation-v1"
@@ -256,16 +257,44 @@ def session():
     return result
 
 
+class JobsWindow:
+    """Jobs phase is additionally bounded; the existing overall window is unchanged."""
+
+    def __init__(self, overall):
+        self.overall, self.started = overall, monotonic()
+
+    def remaining(self, maximum=30):
+        left = jobs_inventory.SECONDS - (monotonic() - self.started)
+        p.require(left > 0, "FL03_INVENTORY_DEADLINE")
+        return min(self.overall.remaining(maximum), left)
+
+
 class Metadata:
     def __init__(self, auth, window, proof):
         self.auth, self.window = auth, window
         urls = metadata_urls(proof)
-        self.allowed = frozenset(urls.values())
+        self.allowed = frozenset(url for key, url in urls.items() if key != "jobs")
         self.limits = {url: RUN_JOBS_RESPONSE_LIMIT if key == "jobs" else METADATA_RESPONSE_LIMIT
                        for key, url in urls.items()}
+        self.next_jobs_url = jobs_inventory.URL
+        self.jobs_window = None
+        self.jobs_seen, self.jobs_names, self.jobs_bytes = set(), set(), 0
+        self.pending_jobs_body = None
 
     def get(self, url):
-        p.require(url in self.allowed, "FL03_METADATA_ORIGIN_DIFFERS")
+        is_jobs = url == self.next_jobs_url
+        p.require(is_jobs or url in self.allowed, "FL03_METADATA_ORIGIN_DIFFERS")
+        budget, limit = self.window, self.limits.get(url, METADATA_RESPONSE_LIMIT)
+        if is_jobs:
+            p.require(url not in self.jobs_seen and len(self.jobs_seen) < jobs_inventory.MAX_PAGES,
+                      "FL03_INVENTORY_INCOMPLETE")
+            self.jobs_seen.add(url)  # A failed request cannot be retried by this instance.
+            self.next_jobs_url = None
+            if self.jobs_window is None:
+                self.jobs_window = JobsWindow(self.window)
+            budget = self.jobs_window
+            limit = min(RUN_JOBS_RESPONSE_LIMIT, jobs_inventory.TOTAL_BYTES - self.jobs_bytes)
+            p.require(limit > 0, "FL03_INVENTORY_INCOMPLETE")
         with session() as client:
             token = self.auth.command("auth", "print-access-token")
             with client.get(
@@ -276,12 +305,35 @@ class Metadata:
                     "Accept-Encoding": "identity",
                 },
                 stream=True,
-                timeout=self.window.remaining(20),
+                timeout=budget.remaining(20),
                 allow_redirects=False,
             ) as response:
                 status = response.status_code
-                body = bounded(response, self.limits[url], self.window) if status == 200 else b""
-                return status, body
+                body = bounded(response, limit, budget) if status == 200 else b""
+                budget.remaining()
+        if is_jobs and status == 200:
+            self.pending_jobs_body = body
+        return status, body
+
+    def recorded_jobs_page(self, raw):
+        """Advance only from the actual response after the caller retained its bytes."""
+        p.require(raw is self.pending_jobs_body and raw is not None, "FL03_INVENTORY_INCOMPLETE")
+        self.pending_jobs_body = None
+        try:
+            rows, next_token = jobs_inventory.page(raw)
+            self.jobs_bytes += len(raw)
+            p.require(self.jobs_bytes <= jobs_inventory.TOTAL_BYTES
+                      and not self.jobs_names.intersection(row["name"] for row in rows),
+                      "FL03_INVENTORY_INCOMPLETE")
+            self.jobs_names.update(row["name"] for row in rows)
+            if next_token:
+                following = jobs_inventory.next_url(next_token)
+                p.require(following not in self.jobs_seen
+                          and len(self.jobs_seen) < jobs_inventory.MAX_PAGES,
+                          "FL03_INVENTORY_INCOMPLETE")
+                self.next_jobs_url = following
+        except jobs_inventory.InventoryError as exc:
+            raise p.ReleaseError(str(exc)) from None
 
 
 def metadata_urls(proof):
@@ -293,7 +345,7 @@ def metadata_urls(proof):
         + p.SERVICE
         + ":getIamPolicy?options.requestedPolicyVersion=3",
         "job": "https://run.googleapis.com/v2/" + p.JOB,
-        "jobs": "https://run.googleapis.com/v2/" + PARENT + "/jobs?pageSize=100",
+        "jobs": jobs_inventory.URL,
         "schedules": "https://cloudscheduler.googleapis.com/v1/" + PARENT + "/jobs?pageSize=100",
         "predecessor_revision": "https://run.googleapis.com/v2/"
         + p.SERVICE
@@ -306,10 +358,55 @@ def metadata_urls(proof):
     }
 
 
+def jobs_snapshot(metadata, recorder, window):
+    budget = JobsWindow(window)
+    inventory = {"format": jobs_inventory.FORMAT, "parent": PARENT, "pages": []}
+    url, seen, names, total = jobs_inventory.URL, set(), set(), 0
+    for number in range(1, jobs_inventory.MAX_PAGES + 1):
+        budget.remaining()
+        p.require(url not in seen, "FL03_INVENTORY_INCOMPLETE")
+        seen.add(url)
+        started = p.utcnow().isoformat()
+        status, raw = metadata.get(url)
+        finished = p.utcnow().isoformat()
+        prefix = f"metadata/jobs-page-{number:03d}"
+        request = {"url": url, "method": "GET", "status": status,
+                   "started_at": started, "finished_at": finished}
+        recorder.json(prefix + "-request.json", request)
+        budget.remaining()
+        p.require(status == 200 and len(raw) <= RUN_JOBS_RESPONSE_LIMIT,
+                  "FL03_METADATA_UNAVAILABLE")
+        record = recorder.write(prefix + ".raw", raw)
+        advance = getattr(metadata, "recorded_jobs_page", None)
+        if advance is not None:
+            advance(raw)
+        total += len(raw)
+        p.require(total <= jobs_inventory.TOTAL_BYTES, "FL03_INVENTORY_INCOMPLETE")
+        try:
+            rows, token = jobs_inventory.page(raw)
+            p.require(not names.intersection(row["name"] for row in rows),
+                      "FL03_INVENTORY_INCOMPLETE")
+            names.update(row["name"] for row in rows)
+            inventory["pages"].append({"url": url, "method": "GET", "status": status,
+                                       "raw_json": raw.decode("utf-8"),
+                                       "bytes": record["bytes"], "sha256": record["sha256"]})
+            if not token:
+                jobs_inventory.validate(inventory)
+                budget.remaining()
+                return inventory
+            url = jobs_inventory.next_url(token)
+        except jobs_inventory.InventoryError as exc:
+            raise p.ReleaseError(str(exc)) from None
+    raise p.ReleaseError("FL03_INVENTORY_INCOMPLETE")
+
+
 def cloud_snapshot(metadata, proof, recorder, window):
     candidate = p.candidate_name(proof.evidence()["source_sha"])
     result, inventories = {}, {}
     for key, url in metadata_urls(proof).items():
+        if key == "jobs":
+            inventories[key] = jobs_snapshot(metadata, recorder, window)
+            continue
         window.remaining()
         started = p.utcnow().isoformat()
         status, raw = metadata.get(url)
@@ -349,7 +446,7 @@ def cloud_snapshot(metadata, proof, recorder, window):
             inventories[key] = {"parent": PARENT, "response": doc}
         else:
             result[key] = doc
-    jobs = inventories["jobs"]["response"]["jobs"]
+    jobs = jobs_inventory.validate(inventories["jobs"])
     p.require([j for j in jobs if j["name"] == p.JOB] == [result["job"]], "FL03_JOB_LIST_DIFFERS")
     result["other_jobs"] = sorted([j for j in jobs if j["name"] != p.JOB], key=lambda j: j["name"])
     result["schedules"] = sorted(

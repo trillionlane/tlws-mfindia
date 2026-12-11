@@ -75,9 +75,10 @@ The baseline contract contains:
 - Full IAM policy **and its etag**; complete existing smoke-job resource, UID,
   etag, generation and configuration.
 - Complete regional other-job and scheduler inventories. `inventory_evidence`
-  carries each exact regional `parent` and terminal raw list `response` (Cloud
-  Run `jobs`, Scheduler `jobs`); no remaining `nextPageToken` is allowed. The
-  response rows must equal the corresponding preserved lists, including the
+  carries each exact regional `parent`. Fresh Cloud Run jobs evidence uses the
+  versioned original-page chain described below; Scheduler retains its terminal
+  raw list `response` with no remaining `nextPageToken`. The
+  reconstructed response rows must equal the corresponding preserved lists, including the
   smoke job in the full jobs list, without missing or duplicated names.
 - Exact predecessor Ready revision and original OCI index → Linux/amd64 child
   → config chain. Service requested index and running resolved child remain
@@ -336,3 +337,46 @@ cover the measured size, exact cap, overflow and the unchanged Scheduler cap.
 No collection was repeated and no stage/live proxy/DB action was performed.
 The new source head and complete current baseline still require independent
 review before any separately approved live operation.
+
+
+## Bounded regional Cloud Run jobs pagination (source-only follow-up)
+
+The retained initial baseline failed closed after the first page: HTTP 200,
+8,744,393 bytes, 100 unique regional jobs, nonempty provider `nextPageToken`.
+It is incomplete historical evidence, not an accepted baseline. No second live
+page or collector retry is authorized by this source change.
+
+Only `https://run.googleapis.com/v2/projects/trillionlane-dev/locations/asia-south1/jobs?pageSize=100`
+may paginate. The next URL is constructed from that literal URL plus the
+percent-encoded opaque `nextPageToken` returned by the immediately preceding
+provider response. Caller URLs, alternate parents/origins/keys/query parameters,
+redirects, token cycles, duplicated or wrong-parent names, malformed JSON/pages
+and duplicate JSON members fail closed. Empty terminal provider envelopes are
+retained exactly; they do not prove the smoke job exists.
+
+Limits are **4 pages, 100 jobs/page, 9 MiB/page, 36 MiB aggregate and 45 seconds
+for the jobs phase**, within the unchanged **150-second overall window**. These
+are finite safety ceilings, not claims about the still-unknown regional total.
+If the terminal page cannot be obtained inside them, the attempt stops without a
+baseline, review plan, success manifest or DB receipt. There is no retry/resume.
+The existing Scheduler and other metadata **4 MiB/single-page** guards and all
+identity, origin, admission, OCI, reader and preservation checks are unchanged.
+
+Each original UTF-8 envelope is retained create-only as
+`metadata/jobs-page-NNN.raw`, with exact URL/status/method and start/finish times
+in its private `-request.json` sidecar. `fl03-regional-jobs-pages-v1` inventory
+proof binds each original byte string, byte length, SHA-256 and exact request URL;
+the offline planner independently rebuilds the token chain and job population.
+It never treats an aggregated synthetic response as a provider original. Request
+observation times remain sidecar evidence rather than preserved resource fields;
+no resource or provider-envelope field is normalized. Opaque page tokens stay in
+private evidence, never user-facing logs/reports. Full successful collection's
+existing manifest binds the raw/sidecar file hashes.
+
+Legacy terminal one-page offline fixtures remain valid under their existing
+strict checks; fresh collection always emits the page-chain version. Unknown or
+malformed page-proof versions cannot fall back to legacy validation. Both initial
+and immediate-before collection use the same path. The current published source
+15b479c image/admission/baseline artifacts are historical for a future release:
+after this PR merges, fresh current-MAIN admission and image publication are
+required before any image use. This PR authorizes no live collection or rollout.
