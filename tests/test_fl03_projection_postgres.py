@@ -168,3 +168,46 @@ def test_native_five_second_statement_limit_remains_effective(
     with pytest.raises(psycopg.errors.QueryCanceled):
         capture(connect, tmp_path / "timeout")
     assert not (tmp_path / "timeout/database/receipt.json").exists()
+
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_native_projection_only_after_complete_jobs_chain(
+    reader_population, tmp_path, monkeypatch, complete
+):
+    from datetime import datetime, timezone
+    from test_fl03_jobs_inventory import two_pages, pages_fake
+    from test_fl03_release_package import inputs as make_inputs
+
+    # Synthetic cloud authority; real disposable non-elevated SQL reader.
+    baseline, proof, _ = make_inputs.__wrapped__(monkeypatch)
+    pages = two_pages(baseline)
+    if not complete:
+        pages[1]["nextPageToken"] = pages[0]["nextPageToken"]
+    fake, calls, _, _ = pages_fake(baseline, proof, pages)
+    owner, connect = reader_population
+    before = owner.execute("SELECT dataset_version,nav_rows FROM mf.dataset_summary").fetchall()
+    monkeypatch.setattr(e, "Metadata", lambda *_: fake)
+    monkeypatch.setattr(e, "resolve", lambda *_: baseline["predecessor_image"])
+    reached = []
+
+    def native_read(connection, snapshot, recorder, window):
+        reached.append(True)
+        monkeypatch.setattr(p, "utcnow", lambda: datetime.now(timezone.utc))
+        with connection:
+            receipt, finished, details = e._read_database(connection, snapshot, recorder, window)
+        assert receipt["read_only"] is True and details["rollbacks"] == 2
+        assert receipt["controls"] == {name: "NOT_OBSERVED" for name in e.CONTROLS}
+        return receipt, finished
+
+    monkeypatch.setattr(e, "read_database", native_read)
+    recorder = e.Recorder(tmp_path / "native")
+    if complete:
+        got, _ = e.collect_snapshot(proof, recorder, None, connect, e.Window())
+        assert reached == [True] and got["database"]["read_only"] is True
+    else:
+        with pytest.raises(p.ReleaseError):
+            e.collect_snapshot(proof, recorder, None, connect, e.Window())
+        assert not reached and not (recorder.root / "database/receipt.json").exists()
+    assert len(calls) == len(set(calls))
+    assert owner.execute("SELECT dataset_version,nav_rows FROM mf.dataset_summary").fetchall() == before

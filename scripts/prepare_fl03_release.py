@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 
 import release_admission as release
+import fl03_jobs_inventory as jobs_inventory
 
 # Historical aliases retained only for the separately versioned legacy collector/client.
 # Fresh planning below NEVER selects a candidate from these constants.
@@ -243,8 +244,15 @@ def validate_snapshot(snapshot, candidate):
     for key, listed, response_key in (("jobs", snapshot["other_jobs"], "jobs"),
                                       ("schedules", snapshot["schedules"], "jobs")):
         inventory = snapshot["inventory_evidence"][key]
-        response = inventory["response"]
-        rows = response.get(response_key, [])
+        if key == "jobs" and ("format" in inventory or "pages" in inventory):
+            try:
+                rows = jobs_inventory.validate(inventory)
+            except jobs_inventory.InventoryError as exc:
+                raise ReleaseError(str(exc)) from None
+            response = {}  # Derived rows, never a fabricated original envelope.
+        else:
+            response = inventory["response"]
+            rows = response.get(response_key, [])
         expected = [job] + listed if key == "jobs" else listed
         require(inventory["parent"] == parent and response.get("nextPageToken", "") == ""
                 and {r["name"]: r for r in rows} == {r["name"]: r for r in expected}

@@ -47,8 +47,8 @@ def test_exact_metadata_calls_preserve_raw_envelope_and_separate_smoke(inputs, t
     assert calls == list(e.metadata_urls(proof).values()) and len(calls) == 7
     assert ":getIamPolicy?options.requestedPolicyVersion=3" in calls[1]
     assert got["other_jobs"] == b["other_jobs"]
-    assert got["inventory_evidence"]["jobs"]["response"] == docs["jobs"]
-    assert json.loads((recorder.root / "metadata/jobs.raw").read_bytes()) == docs["jobs"]
+    assert json.loads(got["inventory_evidence"]["jobs"]["pages"][0]["raw_json"]) == docs["jobs"]
+    assert json.loads((recorder.root / "metadata/jobs-page-001.raw").read_bytes()) == docs["jobs"]
     got["database"], got["predecessor_image"] = b["database"], b["predecessor_image"]
     p.validate_snapshot(got, p.candidate_name(proof.evidence()["source_sha"]))
     plan = p.prepare(got, p.fingerprint(got), proof, image)
@@ -72,7 +72,7 @@ def test_incomplete_or_drifted_metadata_stops_without_retry(inputs, tmp_path, ba
     b, proof, _ = inputs
     fake, calls, docs = metadata_fake(b, proof)
     if bad == "pagination":
-        docs["jobs"]["nextPageToken"] = "another-page"
+        docs["schedules"]["nextPageToken"] = "another-page"
     elif bad == "duplicate":
         docs["jobs"]["jobs"].append(deepcopy(docs["jobs"]["jobs"][0]))
     elif bad == "other_region":
@@ -534,12 +534,12 @@ def test_large_complete_inventory_preserves_raw_envelope_and_terminal_page_check
     docs["jobs"]["provider_metadata"] = "x" * (8 * 1024 * 1024)
     recorder = e.Recorder(tmp_path / "complete")
     result = e.cloud_snapshot(fake, proof, recorder, e.Window())
-    original = (recorder.root / "metadata/jobs.raw").read_bytes()
+    original = (recorder.root / "metadata/jobs-page-001.raw").read_bytes()
     assert e.METADATA_RESPONSE_LIMIT < len(original) <= e.RUN_JOBS_RESPONSE_LIMIT
-    assert json.loads(original) == docs["jobs"] == result["inventory_evidence"]["jobs"]["response"]
+    assert json.loads(original) == docs["jobs"] == json.loads(result["inventory_evidence"]["jobs"]["pages"][0]["raw_json"])
     result["database"], result["predecessor_image"] = b["database"], b["predecessor_image"]
     p.prepare(result, p.fingerprint(result), proof, image)
-    docs["jobs"]["nextPageToken"] = "still-not-allowed"
+    docs["schedules"]["nextPageToken"] = "still-not-allowed"
     with pytest.raises(p.ReleaseError, match="INVENTORY_INCOMPLETE"):
         e.cloud_snapshot(fake, proof, e.Recorder(tmp_path / "paged"), e.Window())
 
@@ -609,6 +609,6 @@ def test_oversize_stream_never_retries_or_persists_partial_body_or_success(input
     assert len(calls) == len(set(calls)) == 4 and calls[-1] == target
     assert sum(yielded) == e.RUN_JOBS_RESPONSE_LIMIT + 1
     assert json.loads((directory / "FAILED.json").read_bytes())["cause"] == "FL03_RESPONSE_TOO_LARGE"
-    assert not (directory / "metadata/jobs.raw").exists()
+    assert not (directory / "metadata/jobs-page-001.raw").exists()
     assert not any((directory / n).exists() for n in ("manifest.json", "baseline.json", "database/receipt.json"))
     assert all(marker not in file.read_bytes() for file in directory.rglob("*") if file.is_file())
