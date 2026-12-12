@@ -17,20 +17,32 @@ IDENTITY = "IDENTITY_SETTINGS"
 CLEANUP = "CLEANUP"
 UNCLASSIFIED = "UNCLASSIFIED"
 PHASES = frozenset((BINDING, TOKEN, SECRET, PROXY, CONNECT, IDENTITY, CLEANUP))
+SECRET_TRANSPORT = "SECRET_TRANSPORT_OR_STATUS"
+SECRET_ENVELOPE = "SECRET_ENVELOPE"
+READER_DSN = "READER_DSN_SHAPE"
+SECRET_DIAGNOSES = frozenset((SECRET_TRANSPORT, SECRET_ENVELOPE, READER_DSN))
 _ACTIVE = ContextVar("fl03_permission_preflight_failure_phase", default=None)
 
 
 class State:
-    __slots__ = ("_phase", "_failures", "_depth")
+    __slots__ = ("_phase", "_failures", "_depth", "_diagnosis")
 
     def __init__(self):
         self._phase, self._failures, self._depth = UNCLASSIFIED, 0, 0
+        self._diagnosis = UNCLASSIFIED
 
-    def failed(self, code):
+    def failed(self, code, diagnosis=UNCLASSIFIED):
         self._failures = min(2, self._failures + 1)
         self._phase = (
             code
             if self._failures == 1 and type(code) is str and code in PHASES
+            else UNCLASSIFIED
+        )
+        self._diagnosis = (
+            diagnosis
+            if self._phase == SECRET
+            and type(diagnosis) is str
+            and diagnosis in SECRET_DIAGNOSES
             else UNCLASSIFIED
         )
 
@@ -52,6 +64,16 @@ def unexpected(state):
         state.failed(UNCLASSIFIED)
 
 
+def secret_diagnosis(state):
+    if (
+        label(state) == SECRET
+        and type(state._diagnosis) is str
+        and state._diagnosis in SECRET_DIAGNOSES
+    ):
+        return state._diagnosis
+    return UNCLASSIFIED
+
+
 @contextmanager
 def scope():
     state = _ACTIVE.get()
@@ -67,7 +89,7 @@ def scope():
 
 
 @contextmanager
-def observe(code):
+def observe(code, *, diagnosis=UNCLASSIFIED):
     state = _ACTIVE.get()
     if type(state) is not State:
         yield
@@ -80,7 +102,10 @@ def observe(code):
         # Never guess which of overlapping boundaries originated a fault.
         # Outer propagation is not a new independent failure.
         if state._failures == before:
-            state.failed(code if state._depth == 1 else UNCLASSIFIED)
+            state.failed(
+                code if state._depth == 1 else UNCLASSIFIED,
+                diagnosis if state._depth == 1 else UNCLASSIFIED,
+            )
         raise
     finally:
         state._depth -= 1

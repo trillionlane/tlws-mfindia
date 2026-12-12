@@ -43,7 +43,7 @@ EXPECTED = dict(
 
 
 def parameters(doc):
-    with phases.observe(phases.SECRET):
+    with phases.observe(phases.SECRET, diagnosis=phases.SECRET_ENVELOPE):
         p.require(
             type(doc) is dict
             and doc.get("name") == SECRET
@@ -55,9 +55,14 @@ def parameters(doc):
         raw = base64.b64decode(doc["payload"]["data"], validate=True)
         p.require(0 < len(raw) <= 8192, "WIF_READER_SECRET_BOUND")
         try:
-            value = conninfo_to_dict(raw.decode().strip())
+            text = raw.decode().strip()
         finally:
             del raw
+    with phases.observe(phases.SECRET, diagnosis=phases.READER_DSN):
+        try:
+            value = conninfo_to_dict(text)
+        finally:
+            del text
         p.require(
             set(value) <= {"host", "port", "dbname", "user", "password", "sslmode"}
             and value.get("host") == "/cloudsql/" + INSTANCE
@@ -291,6 +296,7 @@ def permission_preflight(auth, recorder, window, env, *, acquire_reader=acquire)
                         "state": "INCONCLUSIVE",
                         "reason": "WIF_EXACT_READER_PROOF_UNAVAILABLE",
                         "phase": phases.label(diagnostic),
+                        "diagnosis": phases.secret_diagnosis(diagnostic),
                         "no_retry": True,
                         "image_publication_permitted": False,
                     },
