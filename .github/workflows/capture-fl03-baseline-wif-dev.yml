@@ -1,0 +1,105 @@
+name: Read-only FL03 WIF baseline DEV
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: "Separate exact-instance reader preflight or admitted baseline collection"
+        type: choice
+        options: [permission-preflight, collect]
+        required: true
+      verify_run:
+        description: "Collection only: automatic current-main FULL Verify run"
+        type: string
+      verify_attempt:
+        description: "Collection only: Verify attempt"
+        type: string
+      build_run:
+        description: "Collection only: reviewed fresh-current-main image publication run"
+        type: string
+      build_attempt:
+        description: "Collection only: image publication attempt"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tlws-mf-data-fl03-readonly-baseline
+  cancel-in-progress: false
+
+jobs:
+  baseline:
+    if: github.repository_id == '1403671867' && github.repository == 'trillionlane/tlws-mfindia' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    environment: mf-data-dev
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      EXPECTED_PROJECT: ${{ vars.GCP_PROJECT_ID }}
+      EXPECTED_WIF_ACCOUNT: ${{ vars.GCP_TLWS_MF_DATA_DEPLOY_SERVICE_ACCOUNT }}
+      EXPECTED_WIF_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      GH_TOKEN: ${{ github.token }}
+      OPERATION: ${{ inputs.operation }}
+      VERIFY_RUN: ${{ inputs.verify_run }}
+      VERIFY_ATTEMPT: ${{ inputs.verify_attempt }}
+      BUILD_RUN: ${{ inputs.build_run }}
+      BUILD_ATTEMPT: ${{ inputs.build_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate fixed target before WIF
+        run: |
+          set -euo pipefail
+          test "$EXPECTED_PROJECT" = "trillionlane-dev"
+          test "$EXPECTED_WIF_ACCOUNT" = "tlws-mf-data-deploy-dev@trillionlane-dev.iam.gserviceaccount.com"
+          test "$GITHUB_RUN_ATTEMPT" = "1"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [[ "$OPERATION" == "permission-preflight" ]]; then
+            test -z "$VERIFY_RUN$VERIFY_ATTEMPT$BUILD_RUN$BUILD_ATTEMPT"
+          else
+            test "$OPERATION" = "collect"
+            for value in "$VERIFY_RUN" "$VERIFY_ATTEMPT" "$BUILD_RUN" "$BUILD_ATTEMPT"; do
+              [[ "$value" =~ ^[1-9][0-9]*$ ]]
+            done
+          fi
+      - uses: google-github-actions/auth@v2
+        with:
+          create_credentials_file: true
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          service_account: ${{ vars.GCP_TLWS_MF_DATA_DEPLOY_SERVICE_ACCOUNT }}
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Obtain existing pinned proxy artifact
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --connect-timeout 5 --max-time 30 --max-filesize 67108864 https://storage.googleapis.com/cloud-sql-connectors/cloud-sql-proxy/v2.18.2/cloud-sql-proxy.linux.amd64 -o "$RUNNER_TEMP/fl03-cloud-sql-proxy"
+          echo "07d61ae3876cf51377317d87996927a97beee5d1210fd33ef6dbcd6a2d8b1185  $RUNNER_TEMP/fl03-cloud-sql-proxy" | sha256sum --check
+          chmod 700 "$RUNNER_TEMP/fl03-cloud-sql-proxy"
+      - name: Install existing locked tooling
+        run: |
+          python -m pip install --disable-pip-version-check uv==0.11.3
+          uv sync --frozen --all-extras
+      - name: One read-only operation with no follow-on
+        run: |
+          set -euo pipefail
+          args=(--operation "$OPERATION" --output "$RUNNER_TEMP/fl03-baseline")
+          if [[ "$OPERATION" == "collect" ]]; then
+            args+=(--verify-run "$VERIFY_RUN" --verify-attempt "$VERIFY_ATTEMPT" --build-run "$BUILD_RUN" --build-attempt "$BUILD_ATTEMPT")
+          fi
+          uv run python scripts/fl03_wif_baseline.py "${args[@]}"
+      - name: Retain private bounded evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fl03-wif-baseline-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fl03-baseline/
+          if-no-files-found: warn
+          retention-days: 7

@@ -400,12 +400,15 @@ def jobs_snapshot(metadata, recorder, window):
     raise p.ReleaseError("FL03_INVENTORY_INCOMPLETE")
 
 
-def cloud_snapshot(metadata, proof, recorder, window):
+def cloud_snapshot(metadata, proof, recorder, window, *, scheduler_pager=None):
     candidate = p.candidate_name(proof.evidence()["source_sha"])
     result, inventories = {}, {}
     for key, url in metadata_urls(proof).items():
         if key == "jobs":
             inventories[key] = jobs_snapshot(metadata, recorder, window)
+            continue
+        if key == "schedules" and scheduler_pager is not None:
+            inventories[key] = scheduler_pager(metadata, recorder, window)
             continue
         window.remaining()
         started = p.utcnow().isoformat()
@@ -449,9 +452,12 @@ def cloud_snapshot(metadata, proof, recorder, window):
     jobs = jobs_inventory.validate(inventories["jobs"])
     p.require([j for j in jobs if j["name"] == p.JOB] == [result["job"]], "FL03_JOB_LIST_DIFFERS")
     result["other_jobs"] = sorted([j for j in jobs if j["name"] != p.JOB], key=lambda j: j["name"])
-    result["schedules"] = sorted(
-        inventories["schedules"]["response"]["jobs"], key=lambda j: j["name"]
-    )
+    if scheduler_pager is not None:
+        import fl03_scheduler_inventory
+        scheduler_rows = fl03_scheduler_inventory.validate(inventories["schedules"])
+    else:
+        scheduler_rows = inventories["schedules"]["response"]["jobs"]
+    result["schedules"] = sorted(scheduler_rows, key=lambda j: j["name"])
     result["inventory_evidence"] = inventories
     p.require(
         result["iam"].get("etag")
