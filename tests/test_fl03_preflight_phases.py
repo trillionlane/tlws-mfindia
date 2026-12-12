@@ -168,6 +168,9 @@ def setup_reader(tmp_path, monkeypatch, failures):
     monkeypatch.setattr(w.subprocess, "run", token)
 
     class Session:
+        def close(self):
+            events.append("secret-close")
+
         def __enter__(self):
             return self
 
@@ -234,7 +237,10 @@ def test_real_preflight_boundaries_only_allowlisted_phase(
     receipt = json.loads(
         (recorder.root / "permission-preflight-stop.json").read_bytes()
     )
-    assert receipt == dict(old_receipt(), phase=expected)
+    diagnosis = {"secret": d.SECRET_TRANSPORT, "shape": d.SECRET_ENVELOPE}.get(
+        failure, d.UNCLASSIFIED
+    )
+    assert receipt == dict(old_receipt(), phase=expected, diagnosis=diagnosis)
     assert not (recorder.root / "permission-preflight-result.json").exists()
     assert events.count("connect") <= 1 and events.count("proxy-start") <= 1
     assert events.count("secret") <= 1 and events.count("token") <= 1
@@ -376,7 +382,7 @@ def test_main_keeps_fixed_stderr_and_single_phase(tmp_path, monkeypatch, capsys,
     old = json.loads(
         (Path(__file__).parent / "fixtures/fl03_preflight/entry-stop.json").read_bytes()
     )
-    assert value == dict(old, phase=phase)
+    assert value == dict(old, phase=phase, diagnosis=d.UNCLASSIFIED)
     assert (
         value["phase"] == phase
         and value["state"] == "INCONCLUSIVE"
@@ -488,6 +494,9 @@ def test_secret_status_body_is_not_retained(
     class Response:
         status_code = status
 
+        def close(self):
+            events.append("response-close")
+
         def __enter__(self):
             return self
 
@@ -499,6 +508,9 @@ def test_secret_status_body_is_not_retained(
             yield body
 
     class Session:
+        def close(self):
+            events.append("session-close")
+
         def __enter__(self):
             return self
 
@@ -518,6 +530,9 @@ def test_secret_status_body_is_not_retained(
         (recorder.root / "permission-preflight-stop.json").read_bytes()
     )
     assert receipt["phase"] == d.SECRET
+    assert receipt["diagnosis"] == (
+        d.SECRET_TRANSPORT if status != 200 else d.SECRET_ENVELOPE
+    )
     assert (
         events.count("secret") == 1
         and "connect" not in events
@@ -526,3 +541,280 @@ def test_secret_status_body_is_not_retained(
     assert_redacted(json.dumps(receipt))
     assert "status" not in receipt and "body" not in receipt
     assert capsys.readouterr() == ("", "")
+
+
+def encoded_secret(text):
+    import base64
+
+    return {
+        "name": r.SECRET,
+        "payload": {"data": base64.b64encode(text).decode()},
+    }
+
+
+def synthetic_dsn():
+    return (
+        "host=/cloudsql/"
+        + r.INSTANCE
+        + " dbname="
+        + r.DATABASE
+        + " user="
+        + r.ROLE
+        + " password=SYNTHETIC_PASSWORD"
+    )
+
+
+def secret_response(monkeypatch, events, body, *, status=200, fault=None):
+    """One fixed GET seam; body and poisoned exceptions never leave memory."""
+
+    class Response:
+        status_code = status
+
+        def iter_content(self, size):
+            assert size == 4096
+            events.append("secret-body")
+            assert status == 200
+            if fault == "body":
+                fail()
+            yield body
+
+        def close(self):
+            events.append("response-close")
+            if fault in {"response-close", "status-and-close"}:
+                fail()
+
+    class Session:
+        def get(self, url, **kwargs):
+            assert url == r.ACCESS
+            assert kwargs == {
+                "headers": {
+                    "Authorization": "Bearer SYNTHETIC_CACHED_TOKEN",
+                    "Accept": "application/json",
+                    "Accept-Encoding": "identity",
+                },
+                "allow_redirects": False,
+                "stream": True,
+                "timeout": (5, 10),
+            }
+            events.append("secret")
+            if fault in {"get", "get-and-close"}:
+                fail()
+            return Response()
+
+        def close(self):
+            events.append("session-close")
+            if fault in {"session-close", "get-and-close"}:
+                fail()
+
+    monkeypatch.setattr(e, "session", Session)
+
+
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("get", d.SECRET_TRANSPORT),
+        ("body", d.SECRET_TRANSPORT),
+        ("403", d.SECRET_TRANSPORT),
+        ("404", d.SECRET_TRANSPORT),
+        ("500", d.SECRET_TRANSPORT),
+        ("redirect", d.SECRET_TRANSPORT),
+        ("oversize", d.SECRET_TRANSPORT),
+        ("elapsed", d.SECRET_TRANSPORT),
+        ("json", d.SECRET_ENVELOPE),
+        ("duplicate-json", d.SECRET_ENVELOPE),
+        ("response-close", d.UNCLASSIFIED),
+        ("session-close", d.UNCLASSIFIED),
+        ("status-and-close", d.UNCLASSIFIED),
+        ("get-and-close", d.UNCLASSIFIED),
+    ],
+)
+def test_terminal_secret_request_diagnosis_is_bounded_and_redacted(
+    tmp_path, monkeypatch, capsys, case, expected
+):
+    auth, _, events = setup_reader(tmp_path, monkeypatch, set())
+    status = int(case) if case in {"403", "404", "500"} else 200
+    if case in {"redirect", "status-and-close"}:
+        status = 302
+    body = json.dumps(encoded_secret(synthetic_dsn().encode())).encode()
+    if case == "oversize":
+        body = b"x" * 16385
+    elif case == "json":
+        body = b"{SYNTHETIC_RAW_SECRET_BODY"
+    elif case == "duplicate-json":
+        body = b'{"payload":{},"payload":{"data":"SYNTHETIC_SECRET"}}'
+    secret_response(monkeypatch, events, body, status=status, fault=case)
+    if case == "elapsed":
+        clock = iter((0, 15))
+        monkeypatch.setattr(w, "monotonic", lambda: next(clock))
+    recorder = e.Recorder(tmp_path / "receipt")
+    with pytest.raises(p.ReleaseError, match="^WIF_EXACT_READER_PROOF_UNAVAILABLE$"):
+        r.permission_preflight(auth, recorder, e.Window(), auth.env)
+    value = json.loads((recorder.root / "permission-preflight-stop.json").read_bytes())
+    assert value["diagnosis"] == expected
+    assert value["state"] == "INCONCLUSIVE"
+    assert value["image_publication_permitted"] is False and value["no_retry"] is True
+    assert set(value) == set(old_receipt()) | {"phase", "diagnosis"}
+    assert events.count("secret") == 1 and events.count("session-close") == 1
+    assert events.count("response-close") == (
+        0 if case in {"get", "get-and-close"} else 1
+    )
+    if status != 200:
+        assert "secret-body" not in events
+    assert "proxy-start" not in events and "connect" not in events
+    assert_redacted(json.dumps(value))
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("version", d.SECRET_ENVELOPE),
+        ("extra-key", d.SECRET_ENVELOPE),
+        ("payload", d.SECRET_ENVELOPE),
+        ("missing-data", d.SECRET_ENVELOPE),
+        ("base64", d.SECRET_ENVELOPE),
+        ("empty", d.SECRET_ENVELOPE),
+        ("decoded-size", d.SECRET_ENVELOPE),
+        ("utf8", d.SECRET_ENVELOPE),
+        ("parse", d.READER_DSN),
+        ("host", d.READER_DSN),
+        ("dbname", d.READER_DSN),
+        ("user", d.READER_DSN),
+        ("password", d.READER_DSN),
+        ("port", d.READER_DSN),
+        ("sslmode", d.READER_DSN),
+        ("options", d.READER_DSN),
+    ],
+)
+def test_terminal_secret_validation_diagnosis_no_proxy_or_database(
+    tmp_path, monkeypatch, capsys, case, expected
+):
+    auth, _, events = setup_reader(tmp_path, monkeypatch, set())
+    text = synthetic_dsn()
+    if case == "parse":
+        text = "SYNTHETIC_INVALID_DSN"
+    elif case in {"host", "dbname", "user", "password"}:
+        old = {
+            "host": "/cloudsql/" + r.INSTANCE,
+            "dbname": r.DATABASE,
+            "user": r.ROLE,
+            "password": "SYNTHETIC_PASSWORD",
+        }[case]
+        text = text.replace(case + "=" + old, case + "=SYNTHETIC_WRONG_TARGET")
+        if case == "password":
+            text = text.replace("password=SYNTHETIC_WRONG_TARGET", "password=''")
+    elif case in {"port", "sslmode", "options"}:
+        text += " " + case + "=SYNTHETIC_FORBIDDEN"
+    doc = encoded_secret(text.encode())
+    if case == "version":
+        doc["name"] = r.SECRET.removesuffix("1") + "2"
+    elif case == "extra-key":
+        doc["SYNTHETIC_SECRET"] = "SYNTHETIC_SECRET"
+    elif case == "payload":
+        doc["payload"] = []
+    elif case == "missing-data":
+        doc["payload"] = {}
+    elif case == "base64":
+        doc["payload"]["data"] = "SYNTHETIC_NOT_BASE64!"
+    elif case in {"empty", "decoded-size", "utf8"}:
+        raw = {"empty": b"", "decoded-size": b"x" * 8193, "utf8": b"\xff"}[case]
+        doc = encoded_secret(raw)
+    secret_response(monkeypatch, events, json.dumps(doc).encode())
+    recorder = e.Recorder(tmp_path / "receipt")
+    with pytest.raises(p.ReleaseError):
+        r.permission_preflight(auth, recorder, e.Window(), auth.env)
+    value = json.loads((recorder.root / "permission-preflight-stop.json").read_bytes())
+    assert value == dict(old_receipt(), phase=d.SECRET, diagnosis=expected)
+    assert events.count("secret") == 1
+    assert "proxy-start" not in events and "connect" not in events
+    assert_redacted(json.dumps(value))
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize(
+    "code", [None, [], {}, "SYNTHETIC_SECRET", "/fake/private", "https://fake.invalid"]
+)
+def test_unknown_secret_diagnosis_and_overlap_never_retained(code):
+    with d.scope() as state:
+        with pytest.raises(Fault):
+            with d.observe(d.SECRET, diagnosis=code):
+                fail()
+    assert d.secret_diagnosis(state) == d.UNCLASSIFIED
+    assert state._diagnosis == d.UNCLASSIFIED
+    with d.scope() as state:
+        with pytest.raises(Fault):
+            with d.observe(d.SECRET, diagnosis=d.SECRET_TRANSPORT):
+                with d.observe(d.SECRET, diagnosis=d.SECRET_ENVELOPE):
+                    fail()
+    assert d.label(state) == d.secret_diagnosis(state) == d.UNCLASSIFIED
+
+
+def test_entry_and_reader_receipts_have_one_same_terminal_diagnosis(
+    tmp_path, monkeypatch, capsys
+):
+    auth, _, events = setup_reader(tmp_path, monkeypatch, set())
+    secret_response(monkeypatch, events, b"{SYNTHETIC_SECRET")
+    recorder = e.Recorder(tmp_path / "receipt")
+    monkeypatch.setattr(e, "Recorder", lambda path: recorder)
+    monkeypatch.setattr(w, "Auth", lambda env: auth)
+    assert w.main(["--operation", "permission-preflight", "--output", "synthetic"]) == 1
+    values = [
+        json.loads((recorder.root / name).read_bytes())
+        for name in ("entry-stop.json", "permission-preflight-stop.json")
+    ]
+    for value in values:
+        assert value["phase"] == d.SECRET and value["diagnosis"] == d.SECRET_ENVELOPE
+        assert (
+            value["state"] == "INCONCLUSIVE"
+            and value["image_publication_permitted"] is False
+        )
+        assert_redacted(json.dumps(value))
+    assert (
+        events.count("secret") == 1
+        and "proxy-start" not in events
+        and "connect" not in events
+    )
+    assert capsys.readouterr() == ("", "INCONCLUSIVE_STOP_NO_RETRY\n")
+
+
+def test_success_path_unchanged_one_get_and_response_session_cleanup(
+    tmp_path, monkeypatch
+):
+    auth, conn, events = setup_reader(tmp_path, monkeypatch, set())
+    secret_response(
+        monkeypatch,
+        events,
+        json.dumps(encoded_secret(synthetic_dsn().encode())).encode(),
+    )
+    recorder = e.Recorder(tmp_path / "receipt")
+    result = r.permission_preflight(auth, recorder, e.Window(), auth.env)
+    assert result["state"] == "EXACT_INSTANCE_READER_PREFLIGHT_PASSED"
+    assert "diagnosis" not in result and "phase" not in result
+    assert result["catalogue_NSE_NAV_tag_rows_read"] == 0
+    assert result["control_heads"] == "NOT_OBSERVED" and result["retries"] == 0
+    assert (
+        events.count("secret")
+        == events.count("connect")
+        == events.count("proxy-start")
+        == 1
+    )
+    assert events.count("response-close") == events.count("session-close") == 1
+    assert conn.closed
+    assert not (recorder.root / "permission-preflight-stop.json").exists()
+
+
+def test_second_closed_exact_secret_receipts_unchanged():
+    # Safe canonical fixtures reconstructed from the pinned source; these hashes
+    # are independently retained in the 48967218881/1 addendum, not fetched anew.
+    root = Path(__file__).parent / "fixtures/fl03_preflight/exact_secret_v1"
+    hashes = {
+        "entry-stop.json": "5f4d6a859f30abfee09a2b91452739436a75f6d9a7b862805b6fed8d1084adbd",
+        "permission-preflight-stop.json": "4e7368d3ca2842886feb1fabe4c0a16c241a6ffd5e339c3f54fb52b057a606c0",
+    }
+    for name, digest in hashes.items():
+        raw = (root / name).read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == digest
+        old = json.loads(raw)
+        assert old["phase"] == d.SECRET and "diagnosis" not in old
+        new = dict(old, diagnosis=d.UNCLASSIFIED)
+        assert {k: v for k, v in new.items() if k != "diagnosis"} == old

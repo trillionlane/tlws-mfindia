@@ -165,10 +165,13 @@ class Auth:
     def secret(self):
         self.revalidate()
         started = monotonic()
-        with e.session() as client:
+        with phases.observe(phases.SECRET, diagnosis=phases.SECRET_TRANSPORT):
+            client = e.session()
+        response = None
+        try:
             token = self.command("auth", "print-access-token")
-            with phases.observe(phases.SECRET):
-                with client.get(
+            with phases.observe(phases.SECRET, diagnosis=phases.SECRET_TRANSPORT):
+                response = client.get(
                     reader.ACCESS,
                     headers={
                         "Authorization": "Bearer " + token,
@@ -178,17 +181,25 @@ class Auth:
                     allow_redirects=False,
                     stream=True,
                     timeout=(5, 10),
-                ) as response:
-                    p.require(response.status_code == 200, "WIF_READER_SECRET_ACCESS")
-                    raw = bytearray()
-                    for block in response.iter_content(4096):
-                        p.require(
-                            len(raw) + len(block) <= 16384
-                            and monotonic() - started < 15,
-                            "WIF_READER_SECRET_BOUND",
-                        )
-                        raw.extend(block)
-                    return json.loads(raw, object_pairs_hook=e.unique)
+                )
+                p.require(response.status_code == 200, "WIF_READER_SECRET_ACCESS")
+                raw = bytearray()
+                for block in response.iter_content(4096):
+                    p.require(
+                        len(raw) + len(block) <= 16384 and monotonic() - started < 15,
+                        "WIF_READER_SECRET_BOUND",
+                    )
+                    raw.extend(block)
+            with phases.observe(phases.SECRET, diagnosis=phases.SECRET_ENVELOPE):
+                return json.loads(raw, object_pairs_hook=e.unique)
+        finally:
+            try:
+                with phases.observe(phases.CLEANUP):
+                    if response is not None:
+                        response.close()
+            finally:
+                with phases.observe(phases.CLEANUP):
+                    client.close()
 
 
 def schedules(metadata, recorder, window):
@@ -487,6 +498,7 @@ def main(argv=None):
                         "state": "INCONCLUSIVE",
                         "reason": "WIF_PREFLIGHT_STOP_NO_RETRY",
                         "phase": phases.label(diagnostic),
+                        "diagnosis": phases.secret_diagnosis(diagnostic),
                         "image_publication_permitted": False,
                     },
                 )
