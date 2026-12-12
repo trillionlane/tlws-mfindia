@@ -182,14 +182,35 @@ class Auth:
                     stream=True,
                     timeout=(5, 10),
                 )
-                p.require(response.status_code == 200, "WIF_READER_SECRET_ACCESS")
-                raw = bytearray()
-                for block in response.iter_content(4096):
+            with phases.observe(phases.SECRET):
+                # Malformed/unknown status is not a completed HTTP observation.
+                status = response.status_code
+                p.require(
+                    type(status) is int and 100 <= status <= 599, "WIF_READER_SECRET_STATUS_UNKNOWN"
+                )
+            if status != 200:
+                diagnosis = {403: phases.SECRET_HTTP_403, 404: phases.SECRET_HTTP_404}.get(
+                    status, phases.SECRET_HTTP_OTHER
+                )
+                with phases.observe(phases.SECRET, diagnosis=diagnosis):
+                    raise p.ReleaseError("WIF_READER_SECRET_ACCESS")
+            raw, end = bytearray(), object()
+            with phases.observe(phases.SECRET, diagnosis=phases.SECRET_TRANSPORT):
+                chunks = iter(response.iter_content(4096))
+            while True:
+                # Continuing the same response stream, never a request retry.
+                with phases.observe(phases.SECRET, diagnosis=phases.SECRET_TRANSPORT):
+                    block = next(chunks, end)
+                if block is end:
+                    break
+                with phases.observe(phases.SECRET):
+                    p.require(type(block) is bytes, "WIF_READER_SECRET_CHUNK_UNKNOWN")
+                with phases.observe(phases.SECRET, diagnosis=phases.SECRET_RESPONSE_BOUND):
                     p.require(
                         len(raw) + len(block) <= 16384 and monotonic() - started < 15,
                         "WIF_READER_SECRET_BOUND",
                     )
-                    raw.extend(block)
+                raw.extend(block)
             with phases.observe(phases.SECRET, diagnosis=phases.SECRET_ENVELOPE):
                 return json.loads(raw, object_pairs_hook=e.unique)
         finally:
