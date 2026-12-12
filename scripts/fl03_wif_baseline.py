@@ -15,6 +15,7 @@ import fl03_readonly_evidence as e
 import fl03_scheduler_inventory as scheduler
 import fl03_wif_reader as reader
 import prepare_fl03_release as p
+import fl03_preflight_phases as phases
 
 REPO = "trillionlane/tlws-mfindia"
 DEPLOYER = "tlws-mf-data-deploy-dev@trillionlane-dev.iam.gserviceaccount.com"
@@ -126,64 +127,68 @@ class Auth:
         )
 
     def revalidate(self):
-        p.require(self.binding() == self.binding_hash, "WIF_BINDING_DRIFT")
+        with phases.observe(phases.BINDING):
+            p.require(self.binding() == self.binding_hash, "WIF_BINDING_DRIFT")
 
     def command(self, *args):
         p.require(args == ("auth", "print-access-token"), "WIF_AUTH_COMMAND")
         self.revalidate()
         if self._token is None:
-            child = {
-                k: self.env[k]
-                for k in ("HOME", "PATH", "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE")
-            }
-            child.update(
-                CLOUDSDK_CORE_PROJECT="trillionlane-dev",
-                CLOUDSDK_CORE_DISABLE_PROMPTS="1",
-            )
-            result = subprocess.run(
-                ["gcloud", "auth", "print-access-token", "--quiet"],
-                env=child,
-                capture_output=True,
-                timeout=30,
-            )
-            p.require(
-                result.returncode == 0
-                and not result.stderr.strip()
-                and len(result.stdout) <= 16384,
-                "WIF_AUTH_UNAVAILABLE",
-            )
-            self._token = result.stdout.decode().strip()
-            p.require(
-                re.fullmatch(r"[A-Za-z0-9._~+/=-]{1,16384}", self._token),
-                "WIF_AUTH_SHAPE",
-            )
+            with phases.observe(phases.TOKEN):
+                child = {
+                    k: self.env[k]
+                    for k in ("HOME", "PATH", "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE")
+                }
+                child.update(
+                    CLOUDSDK_CORE_PROJECT="trillionlane-dev",
+                    CLOUDSDK_CORE_DISABLE_PROMPTS="1",
+                )
+                result = subprocess.run(
+                    ["gcloud", "auth", "print-access-token", "--quiet"],
+                    env=child,
+                    capture_output=True,
+                    timeout=30,
+                )
+                p.require(
+                    result.returncode == 0
+                    and not result.stderr.strip()
+                    and len(result.stdout) <= 16384,
+                    "WIF_AUTH_UNAVAILABLE",
+                )
+                self._token = result.stdout.decode().strip()
+                p.require(
+                    re.fullmatch(r"[A-Za-z0-9._~+/=-]{1,16384}", self._token),
+                    "WIF_AUTH_SHAPE",
+                )
         return self._token
 
     def secret(self):
         self.revalidate()
         started = monotonic()
         with e.session() as client:
-            with client.get(
-                reader.ACCESS,
-                headers={
-                    "Authorization": "Bearer "
-                    + self.command("auth", "print-access-token"),
-                    "Accept": "application/json",
-                    "Accept-Encoding": "identity",
-                },
-                allow_redirects=False,
-                stream=True,
-                timeout=(5, 10),
-            ) as response:
-                p.require(response.status_code == 200, "WIF_READER_SECRET_ACCESS")
-                raw = bytearray()
-                for block in response.iter_content(4096):
-                    p.require(
-                        len(raw) + len(block) <= 16384 and monotonic() - started < 15,
-                        "WIF_READER_SECRET_BOUND",
-                    )
-                    raw.extend(block)
-                return json.loads(raw, object_pairs_hook=e.unique)
+            token = self.command("auth", "print-access-token")
+            with phases.observe(phases.SECRET):
+                with client.get(
+                    reader.ACCESS,
+                    headers={
+                        "Authorization": "Bearer " + token,
+                        "Accept": "application/json",
+                        "Accept-Encoding": "identity",
+                    },
+                    allow_redirects=False,
+                    stream=True,
+                    timeout=(5, 10),
+                ) as response:
+                    p.require(response.status_code == 200, "WIF_READER_SECRET_ACCESS")
+                    raw = bytearray()
+                    for block in response.iter_content(4096):
+                        p.require(
+                            len(raw) + len(block) <= 16384
+                            and monotonic() - started < 15,
+                            "WIF_READER_SECRET_BOUND",
+                        )
+                        raw.extend(block)
+                    return json.loads(raw, object_pairs_hook=e.unique)
 
 
 def schedules(metadata, recorder, window):
@@ -430,6 +435,7 @@ def main(argv=None):
     parser.add_argument("--build-attempt", type=int)
     args = parser.parse_args(argv)
     recorder = None
+    diagnostic = None
     try:
         if args.operation == "permission-preflight":
             p.require(
@@ -445,8 +451,10 @@ def main(argv=None):
                 "WIF_PREFLIGHT_ARGUMENTS",
             )
             recorder, window = e.Recorder(args.output), e.Window()
-            auth = Auth(os.environ)
-            reader.permission_preflight(auth, recorder, window, os.environ)
+            with phases.scope() as diagnostic:
+                with phases.observe(phases.BINDING):
+                    auth = Auth(os.environ)
+                reader.permission_preflight(auth, recorder, window, os.environ)
         else:
             p.require(
                 all(
@@ -472,14 +480,18 @@ def main(argv=None):
         return 0
     except Exception:
         if recorder is not None:
-            recorder.json(
-                "entry-stop.json",
-                {
-                    "state": "INCONCLUSIVE",
-                    "reason": "WIF_PREFLIGHT_STOP_NO_RETRY",
-                    "image_publication_permitted": False,
-                },
-            )
+            try:
+                recorder.json(
+                    "entry-stop.json",
+                    {
+                        "state": "INCONCLUSIVE",
+                        "reason": "WIF_PREFLIGHT_STOP_NO_RETRY",
+                        "phase": phases.label(diagnostic),
+                        "image_publication_permitted": False,
+                    },
+                )
+            except Exception:
+                phases.unexpected(diagnostic)
         print("INCONCLUSIVE_STOP_NO_RETRY", file=sys.stderr)
         return 1
 

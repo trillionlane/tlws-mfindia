@@ -17,6 +17,7 @@ from psycopg.rows import dict_row
 from psycopg.pq import TransactionStatus
 
 import prepare_fl03_release as p
+import fl03_preflight_phases as phases
 
 INSTANCE = "trillionlane-dev:asia-south1:tlws-mf-data-dev"
 SECRET = "projects/trillionlane-dev/secrets/tlws-mf-review-read-dsn-dev/versions/1"
@@ -42,31 +43,32 @@ EXPECTED = dict(
 
 
 def parameters(doc):
-    p.require(
-        type(doc) is dict
-        and doc.get("name") == SECRET
-        and set(doc) <= {"name", "payload"}
-        and type(doc.get("payload")) is dict
-        and set(doc["payload"]) <= {"data", "dataCrc32c"},
-        "WIF_READER_SECRET_TARGET",
-    )
-    raw = base64.b64decode(doc["payload"]["data"], validate=True)
-    p.require(0 < len(raw) <= 8192, "WIF_READER_SECRET_BOUND")
-    try:
-        value = conninfo_to_dict(raw.decode().strip())
-    finally:
-        del raw
-    p.require(
-        set(value) <= {"host", "port", "dbname", "user", "password", "sslmode"}
-        and value.get("host") == "/cloudsql/" + INSTANCE
-        and value.get("dbname") == DATABASE
-        and value.get("user") == ROLE
-        and value.get("password")
-        and value.get("port", "5432") == "5432"
-        and value.get("sslmode", "disable") == "disable",
-        "WIF_READER_DSN_TARGET",
-    )
-    return value
+    with phases.observe(phases.SECRET):
+        p.require(
+            type(doc) is dict
+            and doc.get("name") == SECRET
+            and set(doc) <= {"name", "payload"}
+            and type(doc.get("payload")) is dict
+            and set(doc["payload"]) <= {"data", "dataCrc32c"},
+            "WIF_READER_SECRET_TARGET",
+        )
+        raw = base64.b64decode(doc["payload"]["data"], validate=True)
+        p.require(0 < len(raw) <= 8192, "WIF_READER_SECRET_BOUND")
+        try:
+            value = conninfo_to_dict(raw.decode().strip())
+        finally:
+            del raw
+        p.require(
+            set(value) <= {"host", "port", "dbname", "user", "password", "sslmode"}
+            and value.get("host") == "/cloudsql/" + INSTANCE
+            and value.get("dbname") == DATABASE
+            and value.get("user") == ROLE
+            and value.get("password")
+            and value.get("port", "5432") == "5432"
+            and value.get("sslmode", "disable") == "disable",
+            "WIF_READER_DSN_TARGET",
+        )
+        return value
 
 
 def proxy_path(env):
@@ -153,130 +155,146 @@ def acquire(auth, window, env):
     lease, args = Lease(), {}
     try:
         auth.revalidate()
-        p.require(
-            not any(k.startswith("PG") and v for k, v in env.items()),
-            "WIF_LIBPQ_OVERRIDE",
-        )
-        path = proxy_path(env)
+        with phases.observe(phases.BINDING):
+            p.require(
+                not any(k.startswith("PG") and v for k, v in env.items()),
+                "WIF_LIBPQ_OVERRIDE",
+            )
+        with phases.observe(phases.PROXY):
+            path = proxy_path(env)
         args = parameters(auth.secret())
         auth.revalidate()
-        listen = port()
-        child = {
-            "PATH": "/usr/bin:/bin",
-            "HOME": env["HOME"],
-            "GOOGLE_APPLICATION_CREDENTIALS": str(auth.credential_file),
-        }
-        lease.proof.update(
-            instance=INSTANCE,
-            database=DATABASE,
-            reader=ROLE,
-            proxy_binary_sha256=PROXY_SHA,
-            credential_binding_sha256=auth.binding_hash,
-        )
-        lease.proof["proxy_attempts"] = 1
-        lease.process = subprocess.Popen(
-            [
-                str(path),
-                "--credentials-file=" + str(auth.credential_file),
-                "--address=127.0.0.1",
-                "--port=" + str(listen),
-                "--max-connections=1",
-                "--structured-logs",
-                INSTANCE,
-            ],
-            env=child,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-        )
-        ready(lease.process, window)
-        args.update(
-            host="127.0.0.1",
-            port=str(listen),
-            sslmode="disable",
-            gssencmode="disable",
-            connect_timeout=max(1, int(window.remaining(8))),
-            application_name="mfdata-fl03-projection-readonly-v1",
-            options="-c default_transaction_read_only=on -c statement_timeout=5000 -c lock_timeout=1000 -c transaction_timeout=15000",
-        )
-        lease.proof["connection_attempts"] = 1
-        lease.connection = psycopg.connect(
-            **args, autocommit=True, row_factory=dict_row
-        )
-        args.clear()
-        info = lease.connection.info
-        p.require(
-            info.host == "127.0.0.1"
-            and str(info.port) == str(listen)
-            and info.dbname == DATABASE
-            and info.user == ROLE,
-            "WIF_READER_CONNECTION_TARGET",
-        )
-        p.require(lease.process.poll() is None, "WIF_PROXY_EXITED")
+        with phases.observe(phases.PROXY):
+            listen = port()
+            child = {
+                "PATH": "/usr/bin:/bin",
+                "HOME": env["HOME"],
+                "GOOGLE_APPLICATION_CREDENTIALS": str(auth.credential_file),
+            }
+            lease.proof.update(
+                instance=INSTANCE,
+                database=DATABASE,
+                reader=ROLE,
+                proxy_binary_sha256=PROXY_SHA,
+                credential_binding_sha256=auth.binding_hash,
+            )
+            lease.proof["proxy_attempts"] = 1
+            lease.process = subprocess.Popen(
+                [
+                    str(path),
+                    "--credentials-file=" + str(auth.credential_file),
+                    "--address=127.0.0.1",
+                    "--port=" + str(listen),
+                    "--max-connections=1",
+                    "--structured-logs",
+                    INSTANCE,
+                ],
+                env=child,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+            ready(lease.process, window)
+        with phases.observe(phases.CONNECT):
+            args.update(
+                host="127.0.0.1",
+                port=str(listen),
+                sslmode="disable",
+                gssencmode="disable",
+                connect_timeout=max(1, int(window.remaining(8))),
+                application_name="mfdata-fl03-projection-readonly-v1",
+                options="-c default_transaction_read_only=on -c statement_timeout=5000 -c lock_timeout=1000 -c transaction_timeout=15000",
+            )
+            lease.proof["connection_attempts"] = 1
+            lease.connection = psycopg.connect(
+                **args, autocommit=True, row_factory=dict_row
+            )
+            args.clear()
+            info = lease.connection.info
+            p.require(
+                info.host == "127.0.0.1"
+                and str(info.port) == str(listen)
+                and info.dbname == DATABASE
+                and info.user == ROLE,
+                "WIF_READER_CONNECTION_TARGET",
+            )
+        with phases.observe(phases.PROXY):
+            p.require(lease.process.poll() is None, "WIF_PROXY_EXITED")
         auth.revalidate()
         yield lease
     except Exception:
         raise p.ReleaseError("WIF_READER_INCONCLUSIVE") from None
     finally:
         args.clear()
-        lease.cleanup()
+        with phases.observe(phases.CLEANUP):
+            lease.cleanup()
 
 
 def identity_only(conn, window):
     """Closed SQL inventory: BEGIN, identity/settings SELECT, ROLLBACK only."""
-    p.require(
-        conn.autocommit
-        and conn.row_factory is dict_row
-        and conn.info.transaction_status == TransactionStatus.IDLE,
-        "WIF_PREFLIGHT_SESSION",
-    )
+    with phases.observe(phases.IDENTITY):
+        p.require(
+            conn.autocommit
+            and conn.row_factory is dict_row
+            and conn.info.transaction_status == TransactionStatus.IDLE,
+            "WIF_PREFLIGHT_SESSION",
+        )
     try:
-        window.remaining()
-        conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        rows = conn.execute(IDENTITY).fetchmany(2)
-        p.require(
-            len(rows) == 1 and rows[0] == EXPECTED, "WIF_PREFLIGHT_IDENTITY_SETTINGS"
-        )
-        window.remaining()
-        return dict(EXPECTED)
+        with phases.observe(phases.IDENTITY):
+            window.remaining()
+            conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            rows = conn.execute(IDENTITY).fetchmany(2)
+            p.require(
+                len(rows) == 1 and rows[0] == EXPECTED,
+                "WIF_PREFLIGHT_IDENTITY_SETTINGS",
+            )
+            window.remaining()
+            return dict(EXPECTED)
     finally:
-        conn.rollback()
-        p.require(
-            conn.info.transaction_status == TransactionStatus.IDLE,
-            "WIF_PREFLIGHT_ROLLBACK",
-        )
+        with phases.observe(phases.IDENTITY):
+            conn.rollback()
+            p.require(
+                conn.info.transaction_status == TransactionStatus.IDLE,
+                "WIF_PREFLIGHT_ROLLBACK",
+            )
 
 
 def permission_preflight(auth, recorder, window, env, *, acquire_reader=acquire):
-    # No collector, metadata, OCI, scheduler or publication callback is accepted.
-    try:
-        with acquire_reader(auth, window, env) as lease:
-            proof = identity_only(lease.connection, window)
-        p.require(
-            lease.proof["connection_closed"]
-            and lease.proof["proxy_stopped"]
-            and lease.proof.get("connection_attempts") == 1
-            and lease.proof.get("proxy_attempts") == 1,
-            "WIF_READER_CLEANUP_UNCERTAIN",
-        )
-        receipt = {
-            "state": "EXACT_INSTANCE_READER_PREFLIGHT_PASSED",
-            "identity_settings": proof,
-            "transport": lease.proof,
-            "queries_sha256": hashlib.sha256(IDENTITY.encode()).hexdigest(),
-            "catalogue_NSE_NAV_tag_rows_read": 0,
-            "control_heads": "NOT_OBSERVED",
-            "retries": 0,
-        }
-        recorder.json("permission-preflight-result.json", receipt)
-        return receipt
-    except Exception:
-        recorder.json(
-            "permission-preflight-stop.json",
-            {
-                "state": "INCONCLUSIVE",
-                "reason": "WIF_EXACT_READER_PROOF_UNAVAILABLE",
-                "no_retry": True,
-                "image_publication_permitted": False,
-            },
-        )
-        raise p.ReleaseError("WIF_EXACT_READER_PROOF_UNAVAILABLE") from None
+    with phases.scope() as diagnostic:
+        # No collector, metadata, OCI, scheduler or publication callback is accepted.
+        try:
+            with acquire_reader(auth, window, env) as lease:
+                proof = identity_only(lease.connection, window)
+            with phases.observe(phases.CLEANUP):
+                p.require(
+                    lease.proof["connection_closed"]
+                    and lease.proof["proxy_stopped"]
+                    and lease.proof.get("connection_attempts") == 1
+                    and lease.proof.get("proxy_attempts") == 1,
+                    "WIF_READER_CLEANUP_UNCERTAIN",
+                )
+            receipt = {
+                "state": "EXACT_INSTANCE_READER_PREFLIGHT_PASSED",
+                "identity_settings": proof,
+                "transport": lease.proof,
+                "queries_sha256": hashlib.sha256(IDENTITY.encode()).hexdigest(),
+                "catalogue_NSE_NAV_tag_rows_read": 0,
+                "control_heads": "NOT_OBSERVED",
+                "retries": 0,
+            }
+            recorder.json("permission-preflight-result.json", receipt)
+            return receipt
+        except Exception:
+            try:
+                recorder.json(
+                    "permission-preflight-stop.json",
+                    {
+                        "state": "INCONCLUSIVE",
+                        "reason": "WIF_EXACT_READER_PROOF_UNAVAILABLE",
+                        "phase": phases.label(diagnostic),
+                        "no_retry": True,
+                        "image_publication_permitted": False,
+                    },
+                )
+            except Exception:
+                phases.unexpected(diagnostic)
+            raise p.ReleaseError("WIF_EXACT_READER_PROOF_UNAVAILABLE") from None
