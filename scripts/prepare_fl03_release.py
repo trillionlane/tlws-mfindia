@@ -17,6 +17,7 @@ import re
 
 import release_admission as release
 import fl03_jobs_inventory as jobs_inventory
+import fl03_scheduler_inventory as scheduler_inventory
 
 # Historical aliases retained only for the separately versioned legacy collector/client.
 # Fresh planning below NEVER selects a candidate from these constants.
@@ -250,6 +251,12 @@ def validate_snapshot(snapshot, candidate):
             except jobs_inventory.InventoryError as exc:
                 raise ReleaseError(str(exc)) from None
             response = {}  # Derived rows, never a fabricated original envelope.
+        elif key == "schedules" and ("format" in inventory or "pages" in inventory):
+            try:
+                rows = scheduler_inventory.validate(inventory)
+            except scheduler_inventory.InventoryError as exc:
+                raise ReleaseError(str(exc)) from None
+            response = {}
         else:
             response = inventory["response"]
             rows = response.get(response_key, [])
@@ -532,7 +539,7 @@ def _build_evidence(proof, run_id, attempt):
             pushes[repository] = found[1]
     require(set(pushes) == {REGISTRY, REGISTRY + "-review-tools"}, "FL03_BUILD_DIGEST_MISSING")
     return {"documents": api.docs, "log_sha256": {k: hashlib.sha256(v.encode()).hexdigest()
-            for k, v in logs.items()}, "app_digest": pushes[REGISTRY]}
+            for k, v in logs.items()}, "app_digest": pushes[REGISTRY], "tools_digest": pushes[REGISTRY + "-review-tools"]}
 
 
 def oci_fields(observation, source):
