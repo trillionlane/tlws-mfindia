@@ -8,7 +8,7 @@ import re
 import zlib
 from collections import Counter, defaultdict
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, Inexact, Rounded, localcontext
 from importlib.metadata import version
 from pathlib import Path
 
@@ -195,9 +195,14 @@ def _ter(manifest_ref):
         component_checks = {}
         for prefix, plan in local_ter.PLANS:
             values = [amounts[prefix + "_" + m[0]] for m in local_ter.MEASURES]
-            residual = (
-                None if any(v is None for v in values) else sum(values[:4], Decimal(0)) - values[4]
-            )
+            with localcontext() as context:
+                context.prec = 128
+                context.traps[Inexact] = context.traps[Rounded] = True
+                residual = (
+                    None
+                    if any(v is None for v in values)
+                    else sum(values[:4], Decimal(0)) - values[4]
+                )
             component_checks[plan] = {
                 "state": "UNAVAILABLE"
                 if residual is None

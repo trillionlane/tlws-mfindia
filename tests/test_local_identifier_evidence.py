@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import zlib
+from decimal import localcontext
 from pathlib import Path
 
 import pytest
@@ -584,3 +585,23 @@ def test_nonfinite_duplicate_json_and_bad_catalogue_date_are_terminal(tmp_path):
     body["catalogue"] = write(tmp_path / "catalogue.json", doc)
     with pytest.raises(ValueError):
         tool.prepare(update_manifest(ref, body))
+
+
+def test_component_residual_is_exact_under_low_precision_caller(tmp_path):
+    sample = row(
+        r_ber=1.2345,
+        r_brokerage=0.0055,
+        r_transaction_cost=0.01,
+        r_statutory_levies=0.02,
+        r_ter=1.27,
+    )
+    ref, _ = bundle(tmp_path, records=[sample])
+    normal = tool.prepare(ref)
+    with localcontext() as context:
+        context.prec = 2
+        narrow = tool.prepare(ref)
+    assert narrow["ter-records.json"][0]["component_checks"]["REGULAR"] == {
+        "state": "EXACT",
+        "residual": "0.0000",
+    }
+    assert tool.encoded(normal) == tool.encoded(narrow)
