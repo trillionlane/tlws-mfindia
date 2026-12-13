@@ -158,7 +158,9 @@ def bundle(tmp_path, *, records=None, xml=None, catalogue=None):
         )
     research = write(tmp_path / "research.json", {"sources": sources})
     index_capture = write(tmp_path / "index-capture.json", capture({"originals": index_originals}))
-    directory_raw = tool.DIRECTORY_FRAGMENT.encode()
+    directory_raw = json.dumps({
+        "mf_id": "22", "mf_name": "SBI Mutual Fund", "amc_name": "SBI Funds Management Limited"
+    }, separators=(",", ":")).replace('"', '\\"').encode()
     directory = write(tmp_path / "directory.html", directory_raw)
     directory_capture = write(
         tmp_path / "directory-capture.json",
@@ -402,6 +404,85 @@ def test_wrong_parent_directory_relation_stops(tmp_path):
     )
     with pytest.raises(tool.Invalid, match="ISSUER_DIRECTORY_FIELD_RELATION"):
         tool.prepare(update_manifest(ref, body))
+
+
+
+@pytest.mark.parametrize("field", ["mf_id", "mf_name", "amc_name"])
+@pytest.mark.parametrize("mutation", ["changed", "missing", "duplicate", "malformed"])
+def test_exact_issuer_tuple_rejects_rehashed_capture_before_claims_or_complete(
+    tmp_path, monkeypatch, field, mutation
+):
+    ref, body = bundle(tmp_path)
+    expected = {
+        "mf_id": "22", "mf_name": "SBI Mutual Fund", "amc_name": "SBI Funds Management Limited"
+    }
+    pairs = list(expected.items())
+    if mutation == "changed":
+        pairs = [(k, "23" if k == "mf_id" else "Wrong Manager") if k == field else (k, v)
+                 for k, v in pairs]
+    elif mutation == "missing":
+        pairs = [(k, v) for k, v in pairs if k != field]
+    elif mutation == "duplicate":
+        pairs.append((field, expected[field]))
+    else:
+        pairs = [(k, [v]) if k == field else (k, v) for k, v in pairs]
+    text = "{" + ",".join(json.dumps(k) + ":" + json.dumps(v) for k, v in pairs) + "}"
+    if mutation == "changed" and field == "amc_name":
+        # The exploit changes ONLY amc_name, not mf_id/mf_name or any other input.
+        assert dict(pairs) == {**expected, "amc_name": "Wrong Manager"}
+    raw = text.replace('"', '\\"').encode()
+    scope = body["issuer_scope"]
+    scope["directory_original"] = write(tmp_path / "directory.html", raw)
+    doc = capture(original(scope["directory_original"], raw, url=tool.DIRECTORY_URL))
+    scope["directory_capture"] = write(tmp_path / "directory-capture.json", doc)
+    # No false pass from stale hashes: both reviewed relationship checks succeed.
+    evidence = tool._capture(doc)
+    assert tool._embedded(evidence, tool.XML_LIMIT) == raw
+    assert tool.pinned(scope["directory_original"], tool.XML_LIMIT) == raw
+    ref = update_manifest(ref, body)
+
+    def no_claim(*args, **kwargs):
+        pytest.fail("issuer admission must stop before any child claim")
+
+    monkeypatch.setattr(tool, "_claim", no_claim)
+    with pytest.raises(tool.Invalid, match="ISSUER_DIRECTORY_FIELD_RELATION"):
+        tool.run_local(ref["path"], ref["sha256"], ref["bytes"], tmp_path / "output")
+    assert not (tmp_path / "output").exists()
+    assert not (tmp_path / "output/COMPLETE.json").exists()
+
+
+@pytest.mark.parametrize("kind", ["duplicate_record", "invalid_JSON", "escaped_duplicate_key"])
+def test_issuer_witness_ambiguous_or_malformed_stops_before_complete(tmp_path, monkeypatch, kind):
+    ref, body = bundle(tmp_path)
+    scope = body["issuer_scope"]
+    raw = Path(scope["directory_original"]["path"]).read_bytes()
+    if kind == "duplicate_record":
+        raw += raw
+    elif kind == "invalid_JSON":
+        raw = raw[:-1]
+    else:
+        # JSON spelling differences cannot conceal duplicate amc_name keys.
+        text = raw.decode().replace('\\"', '"')
+        text = text[:-1] + ',"amc\\u005fname":"SBI Funds Management Limited"}'
+        raw = text.replace('"', '\\"').encode()
+    scope["directory_original"] = write(tmp_path / "directory.html", raw)
+    doc = capture(original(scope["directory_original"], raw, url=tool.DIRECTORY_URL))
+    scope["directory_capture"] = write(tmp_path / "directory-capture.json", doc)
+    assert tool._embedded(tool._capture(doc), tool.XML_LIMIT) == raw
+    ref = update_manifest(ref, body)
+    monkeypatch.setattr(tool, "_claim", lambda *a, **k: pytest.fail("claim before issuer admission"))
+    with pytest.raises(tool.Invalid, match="ISSUER_DIRECTORY_FIELD_RELATION"):
+        tool.run_local(ref["path"], ref["sha256"], ref["bytes"], tmp_path / "output")
+    assert not (tmp_path / "output").exists()
+
+
+def test_good_exact_three_field_issuer_tuple_retains_historical_components(tmp_path):
+    ref, body = bundle(tmp_path)
+    assert tool._issuer_scope(body["issuer_scope"])[1]["state"] == "RETAINED_DIRECTORY_SCOPE_WITNESS"
+    result = tool.prepare(ref)
+    assert result["summary.json"]["claim_assessments"] == {"historical_key_consistent": 4}
+    assert result["summary.json"]["accepted_current_links"] == 0
+    assert result["summary.json"]["publication_allowed"] is False
 
 
 def test_no_first_catalogue_slot_plan_issuer_option_choice(tmp_path):

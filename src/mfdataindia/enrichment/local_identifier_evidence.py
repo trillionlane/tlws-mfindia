@@ -24,7 +24,11 @@ FORMAT = "local-ter-issuer-candidates-v1"
 AMC = "SBI Mutual Fund"
 DIRECTORY_URL = "https://www.amfiindia.com/otherdata/scheme-details"
 SCHEMES_URL = "https://www.amfiindia.com/api/populate-scheme?MF_ID=22"
-DIRECTORY_FRAGMENT = '\\"mf_id\\":\\"22\\",\\"mf_name\\":\\"SBI Mutual Fund\\"'
+DIRECTORY_ISSUER = {
+    "mf_id": "22",
+    "mf_name": AMC,
+    "amc_name": "SBI Funds Management Limited",
+}
 XML_LIMIT = 1048576
 META_LIMIT = 4 * 1048576
 CAT_LIMIT = 16 * 1048576
@@ -136,8 +140,25 @@ def _issuer_scope(scope):
         evidence.get("url") == DIRECTORY_URL and _embedded(evidence, XML_LIMIT) == raw,
         "ISSUER_DIRECTORY_RELATION",
     )
-    text = raw.decode("utf-8")
-    require(text.count(DIRECTORY_FRAGMENT) == 1, "ISSUER_DIRECTORY_FIELD_RELATION")
+    # Decode the retained quote-escaped object, rather than accepting a
+    # two-field substring. The original/capture equality above remains required.
+    text = raw.decode("utf-8").replace('\\"', '"')
+    markers = list(re.finditer(r'"mf_id"\s*:\s*(?:"22"|22)(?=\s*[,}])', text))
+    require(len(markers) == 1, "ISSUER_DIRECTORY_FIELD_RELATION")
+
+    def unique_fields(pairs):
+        require(len(pairs) == len(dict(pairs)), "ISSUER_DIRECTORY_FIELD_RELATION")
+        return dict(pairs)
+
+    try:
+        start = text.rfind("{", 0, markers[0].start())
+        record, _ = json.JSONDecoder(object_pairs_hook=unique_fields).raw_decode(text, start)
+    except (ValueError, RecursionError):
+        raise Invalid("ISSUER_DIRECTORY_FIELD_RELATION") from None
+    require(
+        type(record) is dict and all(record.get(k) == v for k, v in DIRECTORY_ISSUER.items()),
+        "ISSUER_DIRECTORY_FIELD_RELATION",
+    )
     catalogue_capture = load_ref(scope["scheme_capture"])
     originals = _capture(catalogue_capture).get("originals")
     require(type(originals) is list and len(originals) <= 1000, "SCHEME_CAPTURE_SCHEMA")
