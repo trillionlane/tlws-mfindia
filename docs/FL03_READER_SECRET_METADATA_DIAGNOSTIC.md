@@ -7,11 +7,35 @@ the workflow. The closed preflight `49063835588/1` remains closed.
 The workflow accepts no dispatch inputs. It uses the protected `mf-data-dev`
 environment on a GitHub-hosted Ubuntu runner. The launcher binds repository ID,
 main ref, workflow SHA, checkout, attempt 1, exact project and reviewed WIF
-principal/provider. It checks the current GitHub main ref before auth and again
-before acquiring a token. The two fixed GitHub API reads and the checkout fetch
-are separate from the resource-read budget. The setup actions are pinned.
-The source guard checks Python 3.12.13, then the collector checks Cloud SDK
-580.0.0 before the SDK token step.
+principal/provider. The setup actions are pinned. The source guard checks
+Python 3.12.13, then the collector checks Cloud SDK 580.0.0 before the SDK
+token step.
+
+## Manual dispatch guard
+
+The serialized workflow requires its own manual-dispatch history to contain
+exactly the current run. It uses a fixed GitHub REST workflow filename and event
+filter, with a two-row page and no status, branch or SHA filter. All other
+dispatches count, including queued, failed and cancelled runs. The job adds
+only `actions: read` for this endpoint. It checks the current run's identity,
+workflow, repository, source SHA, main branch, event and attempt. The run
+number must be 1 in both the runner and API. GitHub increments that number
+for each new run of the workflow, so a later run fails even if the history
+page omits the earlier run. [Workflow runs API](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow) · [Run number reference](https://docs.github.com/en/actions/reference/workflows-and-actions/variables#default-environment-variables)
+
+Before WIF, and again before any SDK token work, the launcher makes one fixed
+GitHub read of the main ref and one fixed GitHub read of the dispatch history.
+Each read has a 64 KiB body cap and a 12-second watchdog. A pagination header,
+partial, malformed or unavailable result, or a mismatch stops the sequence.
+The second check must agree with the first check's workflow ID, run ID and
+source SHA. These four bounded GitHub API reads and the checkout fetch are
+separate from authentication and the three Google metadata reads.
+
+The history checks are snapshots. A dispatch visible by the second check
+stops the current run before SDK token acquisition. A dispatch arriving
+after that check has its own later run number and cannot become eligible.
+The guard relies on GitHub's workflow identity, run numbering and runner
+trust. Any new owner-authorized run requires an explicit reviewed revision.
 
 ## Metadata read budget
 

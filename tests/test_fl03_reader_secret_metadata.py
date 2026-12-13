@@ -22,6 +22,38 @@ m = importlib.util.module_from_spec(S)
 S.loader.exec_module(m)
 POISON = "SYNTHETIC_OFFLINE_POISON"
 TOKEN = "SYNTHETIC_OFFLINE_TOKEN"
+WORKFLOW_ID = 8700
+
+
+def run_row(env, *, workflow_id=WORKFLOW_ID):
+    run_id = int(env["GITHUB_RUN_ID"])
+    return {
+        "id": run_id,
+        "run_number": int(env["GITHUB_RUN_NUMBER"]),
+        "run_attempt": 1,
+        "path": m.WORKFLOW_PATH + "@main",
+        "workflow_id": workflow_id,
+        "url": f"https://api.github.com/repos/{m.REPO}/actions/runs/{run_id}",
+        "workflow_url": f"https://api.github.com/repos/{m.REPO}/actions/workflows/{workflow_id}",
+        "head_branch": "main",
+        "head_sha": env["GITHUB_SHA"],
+        "event": "workflow_dispatch",
+        "status": "in_progress",
+        "conclusion": None,
+        "repository": {"id": m.REPO_ID, "full_name": m.REPO},
+        "head_repository": {"id": m.REPO_ID, "full_name": m.REPO},
+        "display_title": POISON,
+    }
+
+
+def write_history(folder, *runs, count=None):
+    (folder / "history").write_bytes(
+        m.encoded({"total_count": len(runs) if count is None else count, "workflow_runs": runs})
+    )
+
+
+def source_marker(env):
+    return {"sha": env["GITHUB_SHA"], "run_id": env["GITHUB_RUN_ID"], "workflow_id": WORKFLOW_ID}
 
 
 @pytest.fixture
@@ -46,7 +78,8 @@ def launcher(tmp_path, monkeypatch):
         "GITHUB_WORKFLOW_REF": m.WORKFLOW,
         "GITHUB_SHA": "a" * 40,
         "GITHUB_WORKFLOW_SHA": "a" * 40,
-        "GITHUB_RUN_ID": "1",
+        "GITHUB_RUN_ID": "4001",
+        "GITHUB_RUN_NUMBER": "1",
         "EXPECTED_PROJECT": m.PROJECT,
         "EXPECTED_WIF_ACCOUNT": m.DEPLOYER,
         "EXPECTED_WIF_PROVIDER": m.PROVIDER,
@@ -75,11 +108,13 @@ def launcher(tmp_path, monkeypatch):
     auth_file.chmod(0o600)
     _, attempt = m.context(env)
     attempt.mkdir(mode=0o700)
-    (attempt / "preauth").write_text(env["GITHUB_SHA"] + "\n")
+    (attempt / "preauth").write_bytes(m.encoded(source_marker(env)))
+    write_history(tmp_path, run_row(env))
     exe = tmp_path / "fixture-sdk"
     exe.write_text(
         "#!/usr/bin/env python3\n"
         "import os, pathlib, sys, time\n"
+        f"pathlib.Path({str(tmp_path / 'fixture-sdk-invoked')!r}).touch()\n"
         f"assert 'GH_TOKEN' not in os.environ and 'ACTIONS_ID_TOKEN_REQUEST_TOKEN' not in os.environ\n"
         "assert os.environ['CLOUDSDK_CORE_LOG_HTTP'] == 'false'\n"
         "assert os.environ['CLOUDSDK_CORE_DISABLE_FILE_LOGGING'] == 'true'\n"
@@ -103,7 +138,14 @@ def launcher(tmp_path, monkeypatch):
 
     def fake_wire(method, host, path, body, cap, token, *, github=False):
         if github:
-            assert token == POISON
+            assert (method, host, body, cap, token) == (
+                "GET", "api.github.com", None, m.VERSION_BYTES, POISON
+            )
+            if path == f"/repos/{m.REPO}/actions/workflows/{m.WORKFLOW_FILE}/runs?event=workflow_dispatch&per_page=2":
+                if (tmp_path / "history_unavailable").exists():
+                    raise m.Stop("HTTP_DENIED")
+                return (tmp_path / "history").read_bytes()
+            assert path == f"/repos/{m.REPO}/git/ref/heads/main"
             return m.encoded(
                 {"ref": "refs/heads/main", "object": {"type": "commit", "sha": env["GITHUB_SHA"]}}
             )
@@ -185,7 +227,7 @@ def test_pre_auth_guard_marks_exact_source_before_wif(launcher, monkeypatch):
     monkeypatch.setattr(m, "PYTHON", os.sys.version_info[:3])
     root = attempt.with_name("new-preauth")
     m.create_attempt(env, workspace, root)
-    assert (root / "preauth").read_bytes() == (env["GITHUB_SHA"] + "\n").encode()
+    assert json.loads((root / "preauth").read_bytes()) == source_marker(env)
     assert not calls and not (root / "sdk").exists()
     monkeypatch.setattr(
         m,
@@ -200,6 +242,131 @@ def test_pre_auth_guard_marks_exact_source_before_wif(launcher, monkeypatch):
     with pytest.raises(m.Stop, match="GITHUB_MAIN_DRIFT"):
         m.create_attempt(env, workspace, (failed := attempt.with_name("failed-preauth")))
     assert not (failed / "preauth").exists()
+
+
+@pytest.mark.parametrize(
+    ("status", "conclusion"),
+    [("completed", "failure"), ("completed", "cancelled"), ("queued", None), ("completed", "success")],
+)
+def test_fresh_dispatch_cannot_pass_preauth_with_another_run(launcher, monkeypatch, capsys, status, conclusion):
+    env, _, _, _, calls, folder = launcher
+    new_env = {key: value for key, value in env.items() if key not in m.CREDENTIAL_KEYS}
+    new_env.update(GITHUB_RUN_ID="4002", GITHUB_RUN_NUMBER="2")
+    write_history(folder, run_row(new_env), {**run_row(env), "status": status, "conclusion": conclusion})
+    monkeypatch.setattr(m, "PYTHON", os.sys.version_info[:3])
+    monkeypatch.setattr(m.sys, "argv", ["fixture", "--check-source"])
+    _, new_attempt = m.context(new_env)
+    # A nonzero exit from the actual entry point keeps the workflow WIF step gated.
+    old_umask = os.umask(0o077)
+    try:
+        with monkeypatch.context() as local:
+            local.setattr(m.os, "environ", new_env)
+            assert m.main() == 1
+    finally:
+        os.umask(old_umask)
+    assert capsys.readouterr().err == "DISPATCH_HISTORY_NOT_SINGLE\n"
+    assert not (new_attempt / "preauth").exists()
+    assert not (folder / "fixture-sdk-invoked").exists() and not calls
+
+
+def test_second_dispatch_stops_even_when_history_omits_the_first(launcher, monkeypatch):
+    env, _, _, _, calls, folder = launcher
+    new_env = {key: value for key, value in env.items() if key not in m.CREDENTIAL_KEYS}
+    new_env.update(GITHUB_RUN_ID="4002", GITHUB_RUN_NUMBER="2")
+    write_history(folder, run_row(new_env))
+    workspace, attempt = m.context(new_env)
+    monkeypatch.setattr(m, "PYTHON", os.sys.version_info[:3])
+    with pytest.raises(m.Stop, match="DISPATCH_NOT_FIRST_RUN"):
+        m.create_attempt(new_env, workspace, attempt)
+    assert not (attempt / "preauth").exists()
+    assert not (folder / "fixture-sdk-invoked").exists() and not calls
+
+
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [
+        ("unavailable", "HTTP_DENIED"),
+        ("malformed", "DISPATCH_HISTORY_UNRESOLVED"),
+        ("wrong count type", "DISPATCH_HISTORY_UNRESOLVED"),
+        ("partial", "DISPATCH_HISTORY_NOT_SINGLE"),
+        ("empty", "DISPATCH_HISTORY_NOT_SINGLE"),
+        ("other run", "DISPATCH_HISTORY_BINDING"),
+        ("other workflow", "DISPATCH_HISTORY_BINDING"),
+        ("other workflow URL", "DISPATCH_HISTORY_BINDING"),
+        ("other SHA", "DISPATCH_HISTORY_BINDING"),
+        ("other ref", "DISPATCH_HISTORY_BINDING"),
+        ("other repository", "DISPATCH_HISTORY_BINDING"),
+        ("other head repository", "DISPATCH_HISTORY_BINDING"),
+        ("other event", "DISPATCH_HISTORY_BINDING"),
+        ("other attempt", "DISPATCH_HISTORY_BINDING"),
+        ("other state", "DISPATCH_HISTORY_BINDING"),
+        ("missing conclusion", "DISPATCH_HISTORY_BINDING"),
+    ],
+)
+def test_preauth_rejects_bad_history(launcher, monkeypatch, fault, reason):
+    env, workspace, attempt, _, calls, folder = launcher
+    row = run_row(env)
+    changes = {
+        "other run": run_row({**env, "GITHUB_RUN_ID": "4002"}),
+        "other workflow": {"path": ".github/workflows/another.yml@main"},
+        "other workflow URL": {"workflow_url": f"https://api.github.com/repos/{m.REPO}/actions/workflows/99"},
+        "other SHA": {"head_sha": "b" * 40},
+        "other ref": {"head_branch": "another"},
+        "other repository": {"repository": {"id": 99, "full_name": m.REPO}},
+        "other head repository": {"head_repository": {"id": m.REPO_ID, "full_name": "other/repo"}},
+        "other event": {"event": "push"},
+        "other attempt": {"run_attempt": 2},
+        "other state": {"status": "queued"},
+    }
+    if fault == "unavailable":
+        (folder / "history_unavailable").touch()
+    elif fault == "malformed":
+        (folder / "history").write_bytes(b'{"total_count":1,"workflow_runs":[')
+    elif fault == "empty":
+        write_history(folder)
+    elif fault == "partial":
+        write_history(folder, row, count=2)
+    elif fault == "wrong count type":
+        write_history(folder, row, count=True)
+    else:
+        if fault == "missing conclusion":
+            del row["conclusion"]
+        write_history(folder, {**row, **changes.get(fault, {})})
+    for key in m.CREDENTIAL_KEYS:
+        del env[key]
+    monkeypatch.setattr(m, "PYTHON", os.sys.version_info[:3])
+    root = attempt.with_name("failed-preauth")
+    with pytest.raises(m.Stop, match=reason):
+        m.create_attempt(env, workspace, root)
+    assert not (root / "preauth").exists()
+    assert not (folder / "fixture-sdk-invoked").exists() and not calls
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("second dispatch", "DISPATCH_HISTORY_NOT_SINGLE"),
+        ("workflow id drift", "PREAUTH_BINDING"),
+        ("unavailable", "HTTP_DENIED"),
+    ],
+)
+def test_history_rechecked_after_preauth_before_sdk_or_resource(launcher, monkeypatch, change, reason):
+    env, workspace, attempt, auth_file, calls, folder = launcher
+    (attempt / "preauth").unlink()
+    attempt.rmdir()
+    monkeypatch.setattr(m, "PYTHON", os.sys.version_info[:3])
+    m.create_attempt({key: value for key, value in env.items() if key not in m.CREDENTIAL_KEYS}, workspace, attempt)
+    if change == "second dispatch":
+        second = run_row({**env, "GITHUB_RUN_ID": "4002", "GITHUB_RUN_NUMBER": "2"})
+        write_history(folder, run_row(env), {**second, "status": "queued"})
+    elif change == "workflow id drift":
+        write_history(folder, run_row(env, workflow_id=99))
+    else:
+        (folder / "history_unavailable").touch()
+    assert not m.diagnose(env, workspace, attempt)
+    saved = receipt(attempt, auth_file)
+    assert saved["terminal_reason"] == reason and saved["operations"] == []
+    assert not (folder / "fixture-sdk-invoked").exists() and not calls
 
 
 def test_preexisting_receipt_stops_before_token_even_without_started_marker(launcher):
@@ -363,8 +530,27 @@ def tls_pair(tmp_path_factory):
 )
 @pytest.mark.parametrize("vector", m.METADATA, ids=lambda vector: vector[0])
 def test_one_actual_wire_request_on_tls_socket_pair(tls_pair, monkeypatch, reply, failure, vector):
-    cert, server_context = tls_pair
     _, method, _, path, body, _ = vector
+    assert_tls_request(tls_pair, monkeypatch, method, path, body, reply, failure)
+
+
+@pytest.mark.parametrize(
+    ("reply", "failure"),
+    [
+        (b"200 OK\r\nContent-Length: 2\r\n", None),
+        (
+            b'200 OK\r\nContent-Length: 2\r\nLink: <https://unreachable.invalid/>; rel="next"\r\n',
+            "DISPATCH_HISTORY_PARTIAL",
+        ),
+        (b"200 OK\r\nContent-Length: 20\r\n", "RESPONSE_INCOMPLETE"),
+    ],
+)
+def test_dispatch_history_wire_fails_closed_on_partial_response(tls_pair, monkeypatch, reply, failure):
+    assert_tls_request(tls_pair, monkeypatch, "GET", m.HISTORY_PATH, None, reply, failure, github=True)
+
+
+def assert_tls_request(tls_pair, monkeypatch, method, path, body, reply, failure, *, github=False):
+    cert, server_context = tls_pair
 
     class UnixClient(socket.socket):
         def setsockopt(self, level, option, *args):
@@ -413,9 +599,9 @@ def test_one_actual_wire_request_on_tls_socket_pair(tls_pair, monkeypatch, reply
         try:
             if failure:
                 with pytest.raises(m.Stop, match=failure):
-                    m.wire(method, host, path, body, 100, TOKEN)
+                    m.wire(method, host, path, body, 100, TOKEN, github=github)
             else:
-                assert m.wire(method, host, path, body, 100, TOKEN) == b"{}"
+                assert m.wire(method, host, path, body, 100, TOKEN, github=github) == b"{}"
         finally:
             thread.join(timeout=3)
         assert not thread.is_alive()
@@ -423,6 +609,9 @@ def test_one_actual_wire_request_on_tls_socket_pair(tls_pair, monkeypatch, reply
             f"{method} {path} HTTP/1.1\r\n".encode()
         )
         assert requests[0].split(b"\r\n\r\n", 1)[1] == (body or b"")
+        if github:
+            assert b"X-GitHub-Api-Version: 2022-11-28\r\n" in requests[0]
+            assert b"Cache-Control: no-cache\r\n" in requests[0]
         assert connects == [("localhost", 443)]
 
 
@@ -437,6 +626,9 @@ def test_complete_workflow_allowlist_and_fixed_vectors():
     workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
     assert workflow["on"] == {"workflow_dispatch": ""}
     assert workflow["permissions"] == {"contents": "read"}
+    assert workflow["concurrency"] == {
+        "group": "tlws-mf-data-fl03-reader-metadata-dev", "cancel-in-progress": "false"
+    }
     assert set(workflow["jobs"]) == {"diagnose"}
     job = workflow["jobs"]["diagnose"]
     assert job["if"] == (
@@ -444,7 +636,7 @@ def test_complete_workflow_allowlist_and_fixed_vectors():
         " && github.ref == 'refs/heads/main' && github.run_attempt == 1"
     )
     assert job["runs-on"] == "ubuntu-24.04" and job["environment"] == "mf-data-dev"
-    assert job["permissions"] == {"contents": "read", "id-token": "write"}
+    assert job["permissions"] == {"actions": "read", "contents": "read", "id-token": "write"}
     steps = job["steps"]
     script = "python -I -B scripts/fl03_reader_secret_metadata.py"
     assert [(step.get("uses"), step.get("run")) for step in steps] == [
@@ -459,6 +651,8 @@ def test_complete_workflow_allowlist_and_fixed_vectors():
     ]
     assert steps[1]["with"] == {"python-version": "3.12.13"}
     assert steps[3]["with"] == {"version": m.SDK}
+    assert steps[2]["id"] == "preauth"
+    assert steps[4]["id"] == "wif" and steps[4]["if"] == "steps.preauth.outcome == 'success'"
     assert steps[4]["with"] == {
         "project_id": "${{ vars.GCP_PROJECT_ID }}",
         "service_account": "${{ vars.GCP_TLWS_MF_DATA_DEPLOY_SERVICE_ACCOUNT }}",

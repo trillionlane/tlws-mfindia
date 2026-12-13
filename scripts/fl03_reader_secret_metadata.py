@@ -18,7 +18,12 @@ from urllib.parse import parse_qsl, urlsplit
 
 
 REPO = "trillionlane/tlws-mfindia"
-WORKFLOW = f"{REPO}/.github/workflows/diagnose-fl03-reader-secret-wif-dev.yml@refs/heads/main"
+REPO_ID = 1403671867
+WORKFLOW_FILE = "diagnose-fl03-reader-secret-wif-dev.yml"
+WORKFLOW_PATH = f".github/workflows/{WORKFLOW_FILE}"
+WORKFLOW = f"{REPO}/{WORKFLOW_PATH}@refs/heads/main"
+GITHUB_RUNS = f"/repos/{REPO}/actions"
+HISTORY_PATH = f"{GITHUB_RUNS}/workflows/{WORKFLOW_FILE}/runs?event=workflow_dispatch&per_page=2"
 PROJECT = "trillionlane-dev"
 PROJECT_NUMBER = "135678656281"
 DEPLOYER = "tlws-mf-data-deploy-dev@trillionlane-dev.iam.gserviceaccount.com"
@@ -275,6 +280,8 @@ def wire(method, host, path, body, cap, token, *, github=False):
         "User-Agent": "mfdata-fl03-reader-metadata/1",
         "Connection": "close",
     }
+    if github:
+        headers.update({"X-GitHub-Api-Version": "2022-11-28", "Cache-Control": "no-cache"})
     if body is not None:
         headers["Content-Type"] = "application/json"
     try:
@@ -293,6 +300,8 @@ def wire(method, host, path, body, cap, token, *, github=False):
                 sum(len(k) + len(v) for k, v in response.getheaders()) <= 16384,
                 "RESPONSE_HEADER_LIMIT",
             )
+            if github and path == HISTORY_PATH:
+                require(response.headers.get_all("Link") is None, "DISPATCH_HISTORY_PARTIAL")
             content_type = response.headers.get_all("Content-Type") or []
             encoding = response.headers.get_all("Content-Encoding") or []
             lengths = response.headers.get_all("Content-Length") or []
@@ -524,7 +533,7 @@ def context(env):
         and env.get("RUNNER_OS") == "Linux"
         and env.get("RUNNER_ARCH") == "X64"
         and env.get("GITHUB_REPOSITORY") == REPO
-        and env.get("GITHUB_REPOSITORY_ID") == "1403671867"
+        and env.get("GITHUB_REPOSITORY_ID") == str(REPO_ID)
         and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
         and env.get("GITHUB_REF") == "refs/heads/main"
         and env.get("GITHUB_RUN_ATTEMPT") == "1"
@@ -590,6 +599,55 @@ def github_main(token, expected):
     return True
 
 
+def github_dispatch_history(token, env):
+    raw = wire("GET", "api.github.com", HISTORY_PATH, None, VERSION_BYTES, token, github=True)
+    code = "DISPATCH_HISTORY_UNRESOLVED"
+    body = decode(raw, code)
+    count, runs = body.get("total_count"), body.get("workflow_runs")
+    require(type(count) is int and type(runs) is list, code)
+    require(count == 1 and len(runs) == 1, "DISPATCH_HISTORY_NOT_SINGLE")
+    run = runs[0]
+    require(type(run) is dict, code)
+    workflow_id = run.get("workflow_id")
+    run_id = int(env["GITHUB_RUN_ID"])
+    code = "DISPATCH_HISTORY_BINDING"
+    require(
+        type(workflow_id) is int
+        and 0 < workflow_id < 10**20
+        and type(run.get("id")) is int
+        and run["id"] == run_id
+        and run.get("url") == f"https://api.github.com{GITHUB_RUNS}/runs/{run_id}"
+        and run.get("workflow_url") == f"https://api.github.com{GITHUB_RUNS}/workflows/{workflow_id}"
+        and run.get("path") in (WORKFLOW_PATH, WORKFLOW_PATH + "@main", WORKFLOW_PATH + "@refs/heads/main")
+        and run.get("head_branch") == "main"
+        and run.get("head_sha") == env["GITHUB_SHA"]
+        and run.get("event") == "workflow_dispatch"
+        and type(run.get("run_attempt")) is int
+        and run["run_attempt"] == 1
+        and run.get("status") == "in_progress"
+        and "conclusion" in run
+        and run["conclusion"] is None,
+        code,
+    )
+    for key in ("repository", "head_repository"):
+        repo = run.get(key)
+        require(
+            type(repo) is dict
+            and type(repo.get("id")) is int
+            and repo["id"] == REPO_ID
+            and repo.get("full_name") == REPO,
+            code,
+        )
+    # A later run cannot pass if GitHub's history view omits an earlier run.
+    require(
+        type(run.get("run_number")) is int
+        and run["run_number"] == 1
+        and env.get("GITHUB_RUN_NUMBER") == "1",
+        "DISPATCH_NOT_FIRST_RUN",
+    )
+    return workflow_id
+
+
 def check_source(env, workspace):
     environ = {
         "PATH": "/usr/bin:/bin",
@@ -607,6 +665,8 @@ def check_source(env, workspace):
     require(
         watchdog(lambda: github_main(token, env["GITHUB_SHA"]), SOURCE_SECONDS), "GITHUB_MAIN_DRIFT"
     )
+    workflow_id = watchdog(lambda: github_dispatch_history(token, env), SOURCE_SECONDS)
+    return encoded({"sha": env["GITHUB_SHA"], "run_id": env["GITHUB_RUN_ID"], "workflow_id": workflow_id})
 
 
 def binding(env, workspace):
@@ -804,8 +864,7 @@ def create_attempt(env, workspace, root):
     require(not any(env.get(key) for key in CREDENTIAL_KEYS), "PREAUTH_CREDENTIAL_PRESENT")
     require(sys.version_info[:3] == PYTHON, "PYTHON_VERSION_DIFFERS")
     root.mkdir(mode=0o700)
-    check_source(env, workspace)
-    exclusive_write(root / "preauth", (env["GITHUB_SHA"] + "\n").encode())
+    exclusive_write(root / "preauth", check_source(env, workspace))
 
 
 def diagnose(env, workspace, root):
@@ -846,11 +905,11 @@ def diagnose(env, workspace, root):
         fd = os.open(root / "preauth", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as marker:
             require(
-                stat.S_ISREG(os.fstat(marker.fileno()).st_mode)
-                and marker.read(42) == (env["GITHUB_SHA"] + "\n").encode(),
+                stat.S_ISREG(os.fstat(marker.fileno()).st_mode),
                 "PREAUTH_BINDING",
             )
-        check_source(env, workspace)
+            preauth = marker.read(257)
+        require(preauth == check_source(env, workspace), "PREAUTH_BINDING")
         initial = binding(env, workspace)
         exe = sdk_executable(env)
         config.mkdir(mode=0o700)
