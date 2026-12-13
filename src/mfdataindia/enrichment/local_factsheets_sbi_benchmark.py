@@ -113,10 +113,10 @@ def registered_inputs(register, original):
         all(matches[0][key] == value for key, value in original.items()),
         "register original drift",
     )
-    return books, {key: reports[0][key] for key in original}
+    return books, reports[0]
 
 
-def lineage(plan, contract, books, report_ref):
+def lineage(plan, contract, books, report):
     refs = plan["lineage"]
     v1._shape(refs, "receipt manifest evidence")
     receipt = read_json(refs["receipt"])
@@ -142,7 +142,7 @@ def lineage(plan, contract, books, report_ref):
     require(
         manifest["version"] == v1.VERSION
         and manifest["register"] == plan["register"]
-        and manifest["report"] == report_ref
+        and manifest["report"] == report
         and manifest["implementation_sha256"] == contract["helper_sha256"][v1.__name__]
         and manifest["parser_hashes"]["SBI"]
         == contract["helper_sha256"][sbi_book.__name__]
@@ -164,7 +164,7 @@ def lineage(plan, contract, books, report_ref):
     matched = [item for item in manifest["books"] if item["path"] == original["path"]]
     require(len(matched) == 1, "v1 original lineage ambiguous")
     book = matched[0]
-    report_bytes = v1.pinned(report_ref)
+    report_bytes = v1.pinned({key: report[key] for key in ("path", "bytes", "sha256")})
     rows = list(csv.DictReader(io.StringIO(report_bytes.decode("utf-8-sig"))))
     claims = [row for row in rows if row.get("file") == original["path"]]
     require(
@@ -609,9 +609,9 @@ def prepare(plan_ref, cli):
         v1.pinned(original, limits["maximum_source_bytes"]).startswith(b"%PDF-"),
         "registered SBI original type",
     )
-    books, report_ref = registered_inputs(read_json(plan["register"]), original)
+    books, report = registered_inputs(read_json(plan["register"]), original)
     contract = implementation(cli)
-    windows, legacy = lineage(plan, contract, books, report_ref)
+    windows, legacy = lineage(plan, contract, books, report)
     receipts, counts = [], set()
     for ref in extracts:
         extraction = read_json(ref)
@@ -637,7 +637,7 @@ def prepare(plan_ref, cli):
             "version": VERSION,
             "plan": plan_ref,
             "inputs": plan,
-            "source_report": report_ref,
+            "source_report": report,
             "composition": contract,
             "composition_sha256": fingerprint(contract),
             "index_evidence": index_evidence,

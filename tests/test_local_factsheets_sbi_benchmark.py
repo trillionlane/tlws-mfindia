@@ -83,12 +83,17 @@ def dataset(folder, *, first=INLINE + "\n" + OBJECTIVE, new_support=None):
         writer = csv.DictWriter(stream, fieldnames=claim)
         writer.writeheader()
         writer.writerow(claim)
+    report_record = {
+        **ref(report),
+        "dataset": "FACTSHEETS",
+        "relative_path": "reports/synthetic.csv",
+    }
     register = save(
         folder / "register.json",
         {
             "files": [
                 {**source, "dataset": "FACTSHEETS"},
-                {**ref(report), "dataset": "FACTSHEETS"},
+                report_record,
             ]
         },
     )
@@ -147,7 +152,7 @@ def dataset(folder, *, first=INLINE + "\n" + OBJECTIVE, new_support=None):
         {
             "version": v1.VERSION,
             "register": register,
-            "report": ref(report),
+            "report": report_record,
             "plan": old_plan,
             "evidence": [ref(assessment)],
             "implementation_sha256": contract["helper_sha256"][v1.__name__],
@@ -381,6 +386,7 @@ def test_chart_location_and_optional_predecessor_marker():
         "oversized",
         "register",
         "v1-receipt",
+        "v1-report-record",
         "dependency",
         "policy",
         "ordinal",
@@ -409,6 +415,18 @@ def test_malformed_or_drifted_source_has_no_output(tmp_path, fault):
         path = Path(plan["lineage"]["receipt"]["path"])
         document = load(path)
         document["outputs"]["evidence.json"]["sha256"] = "0" * 64
+        plan["lineage"]["receipt"] = save(path, document)
+    elif fault == "v1-report-record":
+        path = Path(plan["lineage"]["manifest"]["path"])
+        document = load(path)
+        del document["report"]["relative_path"]
+        manifest = save(path, document)
+        plan["lineage"]["manifest"] = manifest
+        path = Path(plan["lineage"]["receipt"]["path"])
+        document = load(path)
+        document["outputs"]["manifest.json"] = {
+            key: manifest[key] for key in ("bytes", "sha256")
+        }
         plan["lineage"]["receipt"] = save(path, document)
     elif fault == "too-many-details":
         plan["details"].append(plan["details"][0])
