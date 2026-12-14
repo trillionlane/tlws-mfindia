@@ -16,10 +16,10 @@ from mfdataindia.enrichment.local_factsheets import _json
 
 HEX = r"[0-9a-f]{64}"
 PLAN = "CALL_PLAN.private.json"
-JOB = "tlws-mf-amc-reader-targeted-dev-a"
+JOB = target.JOB
 MAX_BINDING_BYTES = 32768
 KEYS = set(
-    "plan_sha256 operation_id source_commit wrapper_sha256 image job execution job_uid job_etag "
+    "plan_sha256 operation_id source_commit wrapper_sha256 image job job_uid job_etag "
     "start_window_start start_window_end inputs spend_decision_sha256 preflight_sha256 project "
     "region model identity task_count parallelism retries timeout_seconds prefix_unused".split()
 )
@@ -54,7 +54,7 @@ def validate_binding(raw, approved_binding_sha256, environment, now):
         or not re.fullmatch("[0-9a-f]{40}", b["source_commit"])
         or not re.fullmatch(re.escape(dev.IMAGE_REPOSITORY) + "@sha256:" + HEX, b["image"])
         or b["job"] != JOB
-        or not re.fullmatch(re.escape(b["job"]) + r"-[a-z0-9]{5}", b["execution"])
+        or not target.valid_execution(environment.get("CLOUD_RUN_EXECUTION"))
         or not all(isinstance(b[k], str) and b[k].strip() for k in ("job_uid", "job_etag"))
         or b["prefix_unused"] is not True
         or (b["project"], b["region"], b["model"], b["identity"])
@@ -74,7 +74,6 @@ def validate_binding(raw, approved_binding_sha256, environment, now):
             environment.get(k) != expected
             for k, expected in {
                 "CLOUD_RUN_JOB": b["job"],
-                "CLOUD_RUN_EXECUTION": b["execution"],
                 "CLOUD_RUN_TASK_INDEX": "0",
                 "CLOUD_RUN_TASK_ATTEMPT": "0",
                 "CLOUD_RUN_TASK_COUNT": "1",
@@ -142,6 +141,7 @@ def execute(raw, environment, *, approved_binding_sha256=None):
                 cases,
                 approved_plan_sha256=binding["plan_sha256"],
                 transport=transport,
+                execution=environment["CLOUD_RUN_EXECUTION"],
                 ledger=runner.GCSLedger(operation, access, session=storage, profile=target.PROFILE),
             )
             state = result["state"]

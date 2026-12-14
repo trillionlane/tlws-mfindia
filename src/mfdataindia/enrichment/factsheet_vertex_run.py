@@ -411,6 +411,7 @@ def execute_reviewed(
     ledger,
     monotonic=time.monotonic,
     profile="legacy",
+    execution=None,
 ):
     """Library seam only. No CLI/HTTP/job activates it in preparation or Sprint 1."""
     result = {
@@ -440,6 +441,12 @@ def execute_reviewed(
 
     try:
         contract = reviewed_profile(profile)
+        if execution is not None:
+            require(
+                profile == "amc-targeted-source-question-v1"
+                and contract.valid_execution(execution),
+                "OPERATION_INVALID",
+            )
         if profile == "amc-targeted-source-question-v1":
             from copy import deepcopy
 
@@ -488,6 +495,7 @@ def execute_reviewed(
                 "plan_sha256": approved_plan_sha256,
                 "operation_id": plan["operation_id"],
                 "state": "SPENT_BEFORE_ANY_MODEL_CALL",
+                **({"execution": execution} if execution is not None else {}),
             },
         )
         result.update(

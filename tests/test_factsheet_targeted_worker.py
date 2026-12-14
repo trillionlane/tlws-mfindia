@@ -23,7 +23,6 @@ def prepared():
         wrapper_sha256=w._sha(w.Path(w.__file__).read_bytes()),
         image=image,
         job=job,
-        execution=job + "-abcde",
         job_uid="uid",
         job_etag="etag",
         start_window_start="2098-01-01T00:00:00Z",
@@ -47,7 +46,7 @@ def prepared():
     ]
     env = dict(
         CLOUD_RUN_JOB=job,
-        CLOUD_RUN_EXECUTION=b["execution"],
+        CLOUD_RUN_EXECUTION=job + "-abcde",
         CLOUD_RUN_TASK_INDEX="0",
         CLOUD_RUN_TASK_ATTEMPT="0",
         CLOUD_RUN_TASK_COUNT="1",
@@ -133,6 +132,7 @@ def test_worker_offline(prepared, monkeypatch, stage):
     def runtime(*args, **kwargs):
         calls.append("execute")
         assert kwargs["approved_plan_sha256"] == b["plan_sha256"]
+        assert kwargs["execution"] == env["CLOUD_RUN_EXECUTION"]
         return {
             "state": {
                 "duplicate": "RESERVATION_UNCONFIRMED",
@@ -185,7 +185,19 @@ def test_cli_passes_external_pin_and_cleans_output(prepared, tmp_path, monkeypat
 def test_other_job_cannot_be_authorized_by_consistent_environment(prepared):
     b, env, _ = prepared
     b["job"] = env["CLOUD_RUN_JOB"] = "tlws-mf-targeted-other"
-    b["execution"] = env["CLOUD_RUN_EXECUTION"] = b["job"] + "-abcde"
+    env["CLOUD_RUN_EXECUTION"] = b["job"] + "-abcde"
+    raw, pin = freeze(b)
+    with pytest.raises(ValueError):
+        w.validate_binding(raw, pin, env, NOW)
+
+
+@pytest.mark.parametrize("execution", [None, "other-abcde", w.JOB + "-ABC12", w.JOB + "-abcd/"])
+def test_worker_rejects_missing_or_malformed_injected_execution(prepared, execution):
+    b, env, _ = prepared
+    if execution is None:
+        env.pop("CLOUD_RUN_EXECUTION")
+    else:
+        env["CLOUD_RUN_EXECUTION"] = execution
     raw, pin = freeze(b)
     with pytest.raises(ValueError):
         w.validate_binding(raw, pin, env, NOW)
