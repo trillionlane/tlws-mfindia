@@ -177,6 +177,7 @@ def intent(tmp_path, r):
     s.prepare(root, raw, sha, env, Session([Response(dict(total_count=0, artifacts=[]))]))
     artifact = Response(
         dict(
+            id=42,
             name="vertex-setup-intent-" + sha,
             workflow_run=dict(id=123),
             digest="sha256:" + "f" * 64,
@@ -504,7 +505,8 @@ def test_workflow_actual_order_and_exclusive_steps():
     ]:
         block = text.split("      - name: " + name, 1)[1].split("      - ", 1)[0]
         assert "inputs.operation != 'vertex-targeted-setup-mutating'" in block
-    assert "actions: write" not in text and "actions: read" not in text
+    assert "actions: write" not in text
+    assert text.count("actions: read") == 1
     assert "vertex-setup/INTENT.json" in text
     assert (
         "vertex-setup-recipe.json"
@@ -573,6 +575,7 @@ def test_failure_receipt_cannot_persist_never_returns_success(tmp_path, monkeypa
 @pytest.mark.parametrize(
     "field,value",
     [
+        ("id", 999),
         ("expired", True),
         ("name", "other"),
         ("digest", "sha256:" + "0" * 64),
@@ -619,3 +622,62 @@ def test_workflow_never_puts_private_recipe_in_environment_or_command():
     assert "${{ inputs.setup_recipe_json }}" not in text
     assert 'os.environ["GITHUB_EVENT_PATH"]' in text
     assert '"vertex-setup-recipe.json").write_bytes' in text
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://api.github.com/repos/other/repo/actions/artifacts/42",
+        s.API + "/42/zip",
+        s.API + "?per_page=100",
+        s.API + "?name=vertex-setup-intent-" + "a" * 64 + "&per_page=100&page=2",
+        "https://api.github.com/repos/trillionlane/tlws-mfindia/actions/workflows/x/dispatches",
+        s.API + "/42?other=1",
+    ],
+)
+def test_github_scope_no_dispatch_download_or_cross_repo(url):
+    session = Session([])
+    with pytest.raises(s.i.Stop, match="GITHUB_SCOPE"):
+        s.github(session, {"GH_TOKEN": "synthetic"}, url)
+    assert not session.calls
+
+
+def test_github_transport_is_existing_token_get_only():
+    session = Session([Response(dict(total_count=0, artifacts=[]))])
+    s.github(
+        session,
+        {"GH_TOKEN": "existing-only"},
+        s.API + "?name=vertex-setup-intent-" + "a" * 64 + "&per_page=100",
+    )
+    method, url, kwargs = session.calls[0]
+    assert method == "GET" and url.startswith(s.API + "?")
+    assert kwargs["headers"]["Authorization"] == "Bearer existing-only"
+    assert kwargs["allow_redirects"] is False
+
+
+def test_workflow_permission_delta_is_only_job_actions_read():
+    import subprocess
+
+    text = (ROOT / ".github/workflows/capture-fl03-baseline-wif-dev.yml").read_text()
+    old = subprocess.check_output(
+        [
+            "git",
+            "show",
+            "7fe3c8469a8355b510f62a772990e4b4444756dd:.github/workflows/capture-fl03-baseline-wif-dev.yml",
+        ],
+        cwd=ROOT,
+        text=True,
+    )
+
+    def permissions(value):
+        top = value.split("permissions:\n", 1)[1].split("\nconcurrency:", 1)[0]
+        job = value.split("    permissions:\n", 1)[1].split("    env:", 1)[0]
+        return top, [
+            x.strip() for x in job.splitlines() if x.strip() and not x.strip().startswith("#")
+        ]
+
+    before, after = permissions(old), permissions(text)
+    assert before[0] == after[0]
+    assert after[1] == before[1] + ["actions: read"]
+    assert "secrets." not in text and "PAT_TOKEN" not in text
+    assert "GH_TOKEN: ${{ github.token }}" in text

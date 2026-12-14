@@ -79,13 +79,20 @@ a created resource or held object may remain. Retain the original intent through
 its authorized one-hour window (workflow retention90 days); do not delete it.
 Administrative artifact deletion is outside this guarantee.
 
-The existing github.token must support bounded artifact-list and exact-artifact
-GET. Source declares contents:read and id-token:write, with no actions:read; the
-required artifact-read capability is therefore NOT provided by this workflow
-permission declaration. No live access was tested. This is a concrete dispatch
-blocker until separately resolved through a reviewed authority decision, not a
-claim of execution readiness. Workflow adds NO permission. Denied or incomplete
-history stops before WIF. Do not repair permissions, add PAT or bypass history. An expired/prior artifact still spends the recipe. A new approved
+The source proposal adds only job-scoped `actions: read` to the existing
+contents:read/id-token:write declaration, using existing github.token. Top-level
+permissions are unchanged. GitHub grants this read permission for the job, not
+conditionally per operation; no actions write/dispatch permission is added. The
+adapter itself allows only GET of the exact existing-repository artifact list
+filtered by recipe hash, or numeric artifact metadata ID. It cannot download an
+archive, cross repositories, write/delete artifacts or dispatch a workflow.
+List completeness requires total_count == retained length <=100, exact name and
+no next Link. Any prior result stops. Exact artifact ID/name/digest/current run
+and unexpired state are required before auth. Denied/incomplete access stops;
+no PAT/new credential/fallback. This is a source/policy proposal for independent
+review, not a live grant or observed access claim. The earlier v1 source packet
+records the absent permission and remains historical unchanged.
+An expired/prior artifact still spends the recipe. A new approved
 read-only reconcile recipe is distinct, never a retry of the original action.
 
 Cloud bounds: 24 requests, 180s total, 1MiB per response, 4MiB aggregate; LRO at

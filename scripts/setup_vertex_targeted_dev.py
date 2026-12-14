@@ -559,7 +559,8 @@ def execute(root, raw, approved, env, github_session, auth_factory, cloud_sessio
     )
     art = github(github_session, env, API + "/" + aid)
     need(
-        str(art.get("workflow_run", {}).get("id")) == env["GITHUB_RUN_ID"]
+        str(art.get("id")) == aid
+        and str(art.get("workflow_run", {}).get("id")) == env["GITHUB_RUN_ID"]
         and art.get("name") == intent["artifact_name"]
         and art.get("digest") == "sha256:" + adigest
         and art.get("expired") is False,

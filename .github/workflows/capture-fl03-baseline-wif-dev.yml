@@ -53,6 +53,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      # Source proposal only: bounded existing-repo durable-intent metadata GET.
+      actions: read
     env:
       EXPECTED_PROJECT: ${{ vars.GCP_PROJECT_ID }}
       EXPECTED_WIF_ACCOUNT: ${{ vars.GCP_TLWS_MF_DATA_DEPLOY_SERVICE_ACCOUNT }}
