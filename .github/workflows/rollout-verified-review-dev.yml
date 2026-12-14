@@ -165,6 +165,46 @@ jobs:
           docker build --build-arg VCS_REF="$RELEASE_CANDIDATE_SHA" --file Dockerfile.review-tools --tag "$tools_image" .
           docker push "$tools_image"
           docker image inspect "$tools_image" --format '{{index .RepoDigests 0}}' >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify installed targeted worker in published app image
+        if: inputs.operation == 'prepare-image'
+        run: |
+          set -euo pipefail
+          app_repo="asia-south1-docker.pkg.dev/trillionlane-dev/tlws-mf-data-dev/mfdataindia"
+          app_image="$app_repo:review-$RELEASE_CANDIDATE_SHA"
+          app_digest="$(docker image inspect "$app_image" --format '{{json .RepoDigests}}' | APP_REPO="$app_repo" python3 -c '
+          import json, os, re, sys
+          rows = json.load(sys.stdin)
+          expected = re.escape(os.environ["APP_REPO"]) + r"@sha256:[0-9a-f]{64}"
+          if type(rows) is not list or len(rows) != 1 or type(rows[0]) is not str or not re.fullmatch(expected, rows[0]):
+              raise SystemExit("published app digest absent or ambiguous")
+          print(rows[0])')"
+          docker image inspect "$app_digest" >/dev/null
+          installed="$(docker run --rm --pull=never --network=none --read-only --cap-drop=ALL \
+            --security-opt=no-new-privileges --entrypoint /app/.venv/bin/python "$app_digest" \
+            -I -c 'from pathlib import Path; import hashlib,json; p=Path("/app/.venv/lib/python3.12/site-packages/mfdataindia/enrichment/factsheet_targeted_worker.py"); assert p.is_file() and not p.is_symlink(); b=p.read_bytes(); print(json.dumps({"path":str(p),"sha256":hashlib.sha256(b).hexdigest(),"bytes":len(b)},sort_keys=True))')"
+          export TARGETED_APP_DIGEST="$app_digest" INSTALLED_TARGETED_WORKER_JSON="$installed"
+          receipt="$(python3 -c '
+          import hashlib, json, os, re
+          from pathlib import Path
+          raw = os.environ["INSTALLED_TARGETED_WORKER_JSON"]
+          if len(raw.encode()) > 512:
+              raise SystemExit("installed worker receipt too large")
+          found = json.loads(raw)
+          path = "/app/.venv/lib/python3.12/site-packages/mfdataindia/enrichment/factsheet_targeted_worker.py"
+          source = Path("src/mfdataindia/enrichment/factsheet_targeted_worker.py").read_bytes()
+          sha = hashlib.sha256(source).hexdigest()
+          digest = os.environ["TARGETED_APP_DIGEST"]
+          commit = os.environ["RELEASE_CANDIDATE_SHA"]
+          if (type(found) is not dict or set(found) != {"path", "sha256", "bytes"}
+                  or found["path"] != path or found["sha256"] != sha
+                  or type(found["bytes"]) is not int or found["bytes"] != len(source)
+                  or not re.fullmatch(r"asia-south1-docker[.]pkg[.]dev/trillionlane-dev/tlws-mf-data-dev/mfdataindia@sha256:[0-9a-f]{64}", digest)
+                  or not re.fullmatch(r"[0-9a-f]{40}", commit)):
+              raise SystemExit("installed targeted worker differs from admitted source")
+          print(json.dumps({"source_commit": commit, "app_digest": digest,
+                            "worker_sha256": sha, "worker_bytes": len(source),
+                            "installed_matches_source": True}, sort_keys=True, separators=(",", ":")))')"
+          printf '%s\n' "$receipt" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Start pinned Cloud SQL proxy for approved source only
         if: inputs.operation == 'execute'
         run: |

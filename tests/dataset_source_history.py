@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 
 from insights_admin_invoker_history import previous as insights_admin_previous
+from vertex_image_hash_history import previous as image_hash_previous
 
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCER_DEPENDENCY_BASE = '4b2244fbe45d90bc315b4ba48f2967d6869db002'
@@ -20,6 +21,7 @@ PRODUCER_DEPENDENCIES = {
 
 def source_native_previous(path, data):
     assert type(data) is bytes
+    data = image_hash_previous(path, data)
     # Intentional current API/schema/contract change. Validate complete bytes
     # before restoring the reviewed predecessor for old release assertions.
     name = Path(path).resolve().relative_to(ROOT).as_posix() if Path(path).resolve().is_relative_to(ROOT) else None
