@@ -1,0 +1,390 @@
+"""Real inspector seams with synthetic responses only, no WIF or network."""
+
+import hashlib
+import importlib.util
+from pathlib import Path
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location(
+    "inspector", ROOT / "scripts/inspect_vertex_targeted_dev.py"
+)
+i = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(i)
+
+
+def manifest():
+    return dict(
+        project=i.PROJECT,
+        job=i.JOB,
+        service_account=i.SA,
+        operation="op-amcreader-targeted-20980101a",
+        source_commit="a" * 40,
+        image=None,
+        objects=[],
+        job_template_sha256=None,
+        job_uid=None,
+        job_etag=None,
+        observer_provider="projects/123/locations/global/workloadIdentityPools/reviewed/providers/fixed",
+        observer_source_commit="b" * 40,
+    )
+
+
+class Response:
+    def __init__(self, status, obj):
+        self.status_code = status
+        self.data = i.canonical(obj)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        pass
+
+    def iter_content(self, n):
+        yield self.data
+
+
+class Session:
+    def __init__(self, status=200, token=False):
+        self.calls = []
+        self.status = status
+        self.token = token
+
+    def get(self, url, **kw):
+        self.calls.append(url)
+        assert kw["allow_redirects"] is False
+        if "/jobs/" in url:
+            return Response(404, {})
+        if "iam.googleapis" in url:
+            return Response(self.status, {"email": i.SA})
+        return Response(200, {"nextPageToken": "second"} if self.token else {})
+
+
+def setup(m=None, session=None, phase="pre"):
+    m = m or manifest()
+    raw = i.canonical(m)
+    m, p = i.contract(raw, hashlib.sha256(raw).hexdigest(), phase)
+    return i.Inspector(m, p, phase, session or Session(), "synthetic")
+
+
+def test_expected_absence_is_not_readiness():
+    r = setup().run()
+    assert (
+        r["state"] == "EXPECTED_SETUP_ABSENCE"
+        and not r["execution_allowed"]
+        and r["effective_model_IAM"] == "UNKNOWN"
+    )
+
+
+def test_403_not_absence():
+    with pytest.raises(i.Stop, match="ACCESS_UNKNOWN"):
+        setup(session=Session(status=403)).run()
+
+
+def test_incomplete_page_stops():
+    with pytest.raises(i.Stop, match="INCOMPLETE"):
+        setup(session=Session(token=True)).run()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://evil.invalid",
+        "https://run.googleapis.com/v2/" + i.JOB + ":run",
+        "https://secretmanager.googleapis.com/v1/x",
+        "https://storage.googleapis.com/storage/v1/b/x/o?alt=media",
+    ],
+)
+def test_fixed_get_allowlist(url):
+    s = Session()
+    obj = setup(session=s)
+    with pytest.raises(i.Stop, match="URL_FORBIDDEN"):
+        obj.get(url)
+    assert not s.calls
+
+
+@pytest.mark.parametrize(
+    "field,value", [("job", "wrong"), ("project", "wrong"), ("service_account", "other")]
+)
+def test_wrong_target_before_any_transport(field, value):
+    m = manifest()
+    m[field] = value
+    with pytest.raises(i.Stop, match="TARGET"):
+        setup(m)
+
+
+def test_manifest_hash_mismatch():
+    with pytest.raises(i.Stop, match="MANIFEST_HASH"):
+        i.contract(i.canonical(manifest()), "0" * 64, "pre")
+
+
+def test_post_missing_pins_stops():
+    with pytest.raises(i.Stop, match="SETUP_INCOMPLETE"):
+        setup(phase="post")
+
+
+def test_preexisting_job_reconciliation():
+    class Existing(Session):
+        def get(self, url, **kw):
+            return Response(200, {"name": i.JOB})
+
+    with pytest.raises(i.Stop, match="RECONCILE_EXISTING"):
+        setup(session=Existing()).run()
+
+
+def test_real_workflow_inspector_has_exclusive_preauth_and_no_proxy():
+    text = (ROOT / ".github/workflows/capture-fl03-baseline-wif-dev.yml").read_text()
+    assert text.index("Validate exact inspector provider") < text.index(
+        "google-github-actions/auth@v2"
+    )
+    assert "if: inputs.operation != 'vertex-metadata-inspect'" in text
+    assert text.index("exit 0", text.index("One read-only operation")) < text.index(
+        "args=(--operation"
+    )
+    assert "path: ${{ runner.temp }}/fl03-baseline/" in text
+    assert (
+        "vertex-inspection-manifest.json" not in text[text.index("uses: actions/upload-artifact") :]
+    )
+
+
+def test_exact_provider_and_source_not_nonempty_variable():
+    m = manifest()
+    env = dict(
+        GITHUB_REPOSITORY="trillionlane/tlws-mfindia",
+        GITHUB_REPOSITORY_ID="1403671867",
+        GITHUB_REF="refs/heads/main",
+        GITHUB_RUN_ATTEMPT="1",
+        EXPECTED_WIF_PROVIDER=m["observer_provider"],
+        GITHUB_SHA=m["observer_source_commit"],
+        EXPECTED_PROJECT=i.PROJECT,
+        EXPECTED_WIF_ACCOUNT="tlws-mf-data-deploy-dev@trillionlane-dev.iam.gserviceaccount.com",
+    )
+    i.preauth(m, env)
+    for key in ["EXPECTED_WIF_PROVIDER", "GITHUB_SHA"]:
+        with pytest.raises(i.Stop, match="WIF_PIN"):
+            i.preauth(m, {**env, key: "nonempty-but-wrong"})
+
+
+def test_output_collision_before_auth(tmp_path):
+    with pytest.raises(FileExistsError):
+        i.main(
+            [
+                "--phase",
+                "pre",
+                "--manifest",
+                str(tmp_path / "missing"),
+                "--manifest-sha256",
+                "0" * 64,
+                "--output",
+                str(tmp_path),
+            ]
+        )
+
+
+def test_time_bound_before_request():
+    obj = setup()
+    obj.started -= 121
+    with pytest.raises(i.Stop, match="TIME_BOUND"):
+        obj.get(obj.job_url)
+
+
+def test_no_raw_error_receipt(tmp_path):
+    bad = tmp_path / "manifest"
+    bad.write_text("TOKEN_PASSWORD_SECRET")
+    out = tmp_path / "out"
+    assert (
+        i.main(
+            [
+                "--phase",
+                "pre",
+                "--manifest",
+                str(bad),
+                "--manifest-sha256",
+                "0" * 64,
+                "--output",
+                str(out),
+            ]
+        )
+        == 1
+    )
+    assert "TOKEN_PASSWORD_SECRET" not in (out / "RECEIPT.json").read_text()
+
+
+def test_actual_workflow_command_branch_excludes_collector(tmp_path):
+    import os
+    import subprocess
+
+    text = (ROOT / ".github/workflows/capture-fl03-baseline-wif-dev.yml").read_text()
+    block = (
+        text.split("      - name: One read-only operation with no follow-on\n", 1)[1]
+        .split("      - name:", 1)[0]
+        .split("        run: |\n", 1)[1]
+    )
+    block = "\n".join(line[10:] for line in block.splitlines())
+    fake = tmp_path / "uv"
+    fake.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\"\n")
+    fake.chmod(0o700)
+    env = {
+        **os.environ,
+        "PATH": str(tmp_path) + ":/usr/bin:/bin",
+        "RUNNER_TEMP": str(tmp_path),
+        "OPERATION": "vertex-metadata-inspect",
+        "INSPECTION_MANIFEST": "{}",
+        "INSPECTION_PHASE": "pre",
+        "INSPECTION_HASH": "0" * 64,
+    }
+    result = subprocess.run(["/bin/bash", "-c", block], env=env, capture_output=True, text=True)
+    assert result.returncode == 0
+    assert "inspect_vertex_targeted_dev.py" in result.stdout
+    assert "fl03_wif_baseline.py" not in result.stdout
+    assert "proxy" not in result.stdout and "secret" not in result.stdout
+
+
+def post_fixture():
+    m = manifest()
+    m["objects"] = [
+        {
+            "name": "amc-reader-vertex/targeted-v1/" + m["operation"] + "/inputs/plan.json",
+            "generation": "12",
+            "size": 20,
+            "crc32c": "AAAAAA==",
+        }
+    ]
+    m["job_uid"], m["job_etag"] = "uid-reviewed", "etag-reviewed"
+    config = {"config": {"Labels": {"org.opencontainers.image.revision": m["source_commit"]}}}
+    config_raw = i.canonical(config)
+    config_hash = hashlib.sha256(config_raw).hexdigest()
+    platform = {
+        "schemaVersion": 2,
+        "config": {"digest": "sha256:" + config_hash, "size": len(config_raw)},
+    }
+    platform_raw = i.canonical(platform)
+    platform_hash = hashlib.sha256(platform_raw).hexdigest()
+    index = {
+        "schemaVersion": 2,
+        "manifests": [
+            {
+                "digest": "sha256:" + platform_hash,
+                "size": len(platform_raw),
+                "platform": {"os": "linux", "architecture": "amd64"},
+            }
+        ],
+    }
+    m["image"] = {
+        "index": hashlib.sha256(i.canonical(index)).hexdigest(),
+        "platform": platform_hash,
+        "config": config_hash,
+    }
+    image = "asia-south1-docker.pkg.dev/" + i.REPO + "@sha256:" + m["image"]["index"]
+    template = {
+        "taskCount": 1,
+        "parallelism": 1,
+        "template": {
+            "maxRetries": 0,
+            "timeout": "1500s",
+            "serviceAccount": i.SA,
+            "containers": [
+                {
+                    "image": image,
+                    "command": ["python", "-m", "mfdataindia.enrichment.factsheet_targeted_worker"],
+                    "args": ["--help"],
+                    "env": [
+                        {"name": "DEPLOYMENT_GIT_SHA", "value": m["source_commit"]},
+                        {"name": "MFDATA_VERTEX_IMAGE", "value": image},
+                    ],
+                }
+            ],
+        },
+    }
+    m["job_template_sha256"] = hashlib.sha256(i.canonical(template)).hexdigest()
+    job = {
+        "name": i.JOB,
+        "uid": m["job_uid"],
+        "etag": m["job_etag"],
+        "conditions": [{"type": "Ready", "state": "CONDITION_SUCCEEDED"}],
+        "template": template,
+    }
+
+    class Post(Session):
+        def get(self, url, **kwargs):
+            self.calls.append(url)
+            if url.endswith(i.JOB):
+                return Response(200, job)
+            if "/executions?" in url:
+                return Response(200, {})
+            if "iam.googleapis" in url:
+                return Response(200, {"email": i.SA})
+            if "/o?" in url:
+                return Response(200, {})
+            if "/o/" in url:
+                return Response(200, {"bucket": i.BUCKET, **m["objects"][0], "size": "20"})
+            if url.endswith(m["image"]["index"]):
+                return Response(200, index)
+            if url.endswith(platform_hash):
+                return Response(200, platform)
+            if url.endswith(config_hash):
+                return Response(200, config)
+            raise AssertionError("unexpected URL")
+
+    return m, job, Post(), config
+
+
+def test_post_exact_unarmed_metadata_and_source_chain():
+    m, _, session, _ = post_fixture()
+    result = setup(m, session, "post").run()
+    assert result["state"] == "UNARMED_METADATA_MATCH"
+    assert result["installed_wrapper_hash"] == "NOT_OBSERVED_METADATA_ONLY"
+    assert not result["execution_allowed"]
+
+
+@pytest.mark.parametrize("bad", ["uid", "etag", "ready", "armed", "env", "task", "secret-env"])
+def test_post_actual_job_faults(bad):
+    m, job, session, _ = post_fixture()
+    container = job["template"]["template"]["containers"][0]
+    if bad in {"uid", "etag"}:
+        job[bad] = "wrong"
+    elif bad == "ready":
+        job["conditions"] = []
+    elif bad == "armed":
+        container["args"] = ["--binding", "paid.json", "--approved-binding-sha256", "0" * 64]
+    elif bad == "env":
+        container["env"][0]["value"] = "wrong"
+    elif bad == "task":
+        job["template"]["taskCount"] = 2
+    else:
+        container["env"].append({"name": "CLOUD_RUN_EXECUTION", "value": "caller-spoof"})
+    if bad not in {"uid", "etag", "ready"}:
+        m["job_template_sha256"] = hashlib.sha256(i.canonical(job["template"])).hexdigest()
+    with pytest.raises(i.Stop):
+        setup(m, session, "post").run()
+
+
+def test_oci_tamper_fails():
+    m, _, session, config = post_fixture()
+    config["config"]["Labels"]["org.opencontainers.image.revision"] = "wrong"
+    with pytest.raises(i.Stop, match="IMAGE_DRIFT"):
+        setup(m, session, "post").run()
+
+
+def test_timeout_has_no_second_request():
+    class Timeout(Session):
+        def get(self, url, **kwargs):
+            self.calls.append(url)
+            raise TimeoutError("secret token")
+
+    session = Timeout()
+    with pytest.raises(TimeoutError):
+        setup(session=session).run()
+    assert len(session.calls) == 1
+
+
+def test_oversize_stops_without_partial_receipt():
+    class Large(Session):
+        def get(self, url, **kwargs):
+            return Response(200, {"x": "x" * 1048576})
+
+    obj = setup(session=Large())
+    with pytest.raises(i.Stop, match="BYTE_BOUND"):
+        obj.get(obj.sa_url)
+    assert not obj.receipts
