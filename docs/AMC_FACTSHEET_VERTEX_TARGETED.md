@@ -1,0 +1,15 @@
+# One-question factsheet comparison
+
+The offline adapter prepares one text-only Vertex request for either closing AUM or the primary benchmark of one named source scheme. The version is independent of the legacy six-field benchmark. The caller supplies the externally reviewed question SHA-256 and exact retained decoder receipt bytes. The question binds the original SHA-256, receipt SHA-256, physical page, text SHA-256, exact heading line, scoped line interval and requested metric. The section must already have been independently selected from the exact original.
+
+\`prepare_question\` verifies the decoder engine, policy, dependency and text bindings. It uses the original physical page and the existing \`sp1\` line identifiers. Its output contains only the targeted question, scoped text, prompt and provider schema. It contains no answer key, parser outputs, catalogue identifiers or canonical variant. \`compare_reply\` reconstitutes citations from source text and returns a candidate, explicit gap, conflict or hold. Empty replies, wrong targets and malformed or duplicate replies are reported separately.
+
+Closing AUM requires one explicit label and a same-line amount and unit. Detached values and AAUM never supply AUM. The literal currency marker is preserved. An absent or undecodable currency marker leaves currency normalization unresolved. For example, an extracted backtick is not interpreted as INR. A reported page date remains separate from an independently printed AUM-effective day. The benchmark validator requires a unique primary label and the full cited value, including its recognized continuation. A candidate carries unresolved canonical identity and no publication eligibility.
+
+Ten questions remain the fixed reviewed roster. The adapter caps generation output and thinking at 2,048 tokens. Planned token counting and observed usage are checked separately from the inference budget. An input estimate or a post-response usage check cannot guarantee a hard pre-submission billing cap.
+
+## Runtime as a separate review
+
+This source adapter performs no dispatch and has no credential or storage access. \`factsheet_vertex_run.reviewed_profile\` and \`GCSLedger\` currently recognize only the historical profiles, and \`factsheet_vertex_dev\` is pinned to the existing nine-case comparison. A separately reviewed runtime change requires a literal new profile, a fresh exact ten-question manifest and private prefix, and separate exact method request bindings. It can reuse the existing attached identity, HTTP transport, create-only ledger, hard process timer, no-retry loop and archive readback. A spent or ambiguous plan stays inspect-only.
+
+Before activation, verify current source and image/wrapper hashes, model entitlement and standard rates, pinned object generations, selected-page processor permissions, review of all source and reference spans, no-overlap ledger and job state, an absolute UTC window, and a defensible pre-call cost ceiling or approved residual-risk disposition. The provider schema is exercised offline and requires its own live acceptance evidence under separate authority.
