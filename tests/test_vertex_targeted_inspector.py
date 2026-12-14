@@ -133,8 +133,10 @@ def test_manifest_hash_mismatch():
 
 
 def test_post_missing_pins_stops():
+    m = manifest()
+    m["phase"] = "post"
     with pytest.raises(i.Stop, match="SETUP_INCOMPLETE"):
-        setup(phase="post")
+        setup(m, phase="post")
 
 
 def test_preexisting_job_reconciliation():

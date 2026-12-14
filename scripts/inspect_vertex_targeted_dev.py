@@ -56,6 +56,7 @@ def canonical(value):
 def contract(raw, expected, phase):
     require(hashlib.sha256(raw).hexdigest() == expected, "MANIFEST_HASH")
     m = json.loads(raw, object_pairs_hook=unique)
+    require(isinstance(m, dict) and m.get("phase") == phase, "MANIFEST_PHASE")
     require(
         set(m)
         == {
