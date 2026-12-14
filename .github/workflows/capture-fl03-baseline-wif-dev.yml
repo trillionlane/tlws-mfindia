@@ -55,6 +55,7 @@ jobs:
       INSPECTION_PHASE: ${{ inputs.inspection_phase }}
       INSPECTION_MANIFEST: ${{ inputs.inspection_manifest_json }}
       INSPECTION_HASH: ${{ inputs.inspection_manifest_sha256 }}
+      APPROVED_INSPECTION_HASH: ${{ vars.VERTEX_INSPECTION_APPROVED_MANIFEST_SHA256 }}
       VERIFY_RUN: ${{ inputs.verify_run }}
       VERIFY_ATTEMPT: ${{ inputs.verify_attempt }}
       BUILD_RUN: ${{ inputs.build_run }}
@@ -84,6 +85,8 @@ jobs:
             [[ "$INSPECTION_PHASE" == "pre" || "$INSPECTION_PHASE" == "post" ]]
             [[ "$INSPECTION_HASH" =~ ^[0-9a-f]{64}$ ]]
             test -n "$INSPECTION_MANIFEST"
+            [[ "$APPROVED_INSPECTION_HASH" =~ ^[0-9a-f]{64}$ ]]
+            test "$INSPECTION_HASH" = "$APPROVED_INSPECTION_HASH"
           elif [[ "$OPERATION" == "permission-preflight" ]]; then
             test -z "$VERIFY_RUN$VERIFY_ATTEMPT$BUILD_RUN$BUILD_ATTEMPT"
           else

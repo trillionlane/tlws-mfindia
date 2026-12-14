@@ -17,6 +17,20 @@ REPO = "trillionlane-dev/tlws-mf-data-dev/mfdataindia"
 REGISTRY = "https://asia-south1-docker.pkg.dev/v2/" + REPO
 SHA = r"[0-9a-f]{64}"
 
+INPUT_NAMES = (
+    "CALL_PLAN.private.json",
+    "q-7c5b0e8c238acc43fdb89173060ac383c8d65b123b805ad4783b17791acd0509.private.json",
+    "q-d3115f33d6df93097798128b3d617bc1e343666b8d3bbc48b0357d3409625104.private.json",
+    "q-be8d15dfd1f70c3ebd3e8ff5f32c67526ac5b2b59b707db0c33d059fa710233c.private.json",
+    "q-af15e1de002277814466bd5a249af65ddaca665fc787e13adff65b0829720295.private.json",
+    "q-022044f91ed9657457852c3afa854d2de51fd1df77ac0c3b810672fc5b929965.private.json",
+    "q-169c8b41b5fabc848382efa103d67086b0ae89f9d17e1c89ce5789cd05fd273c.private.json",
+    "q-eeb0bf58cb1e2a1c184dc99dc5cbd0943eeb8ce35ddb5b109ae6e0edae6aecf6.private.json",
+    "q-6837a032319451dedf35fde6a5e9778d332bc1c4469819f2921542ced4557b63.private.json",
+    "q-3f04d92e225a36604d64f915bea8294fd03a2253656182156239acc320fa4073.private.json",
+    "q-97f86c51f072208e6a25577837c8583de1b178c174068ef3c20f332181393c4c.private.json",
+)
+
 
 class Stop(ValueError):
     pass
@@ -75,10 +89,10 @@ def contract(raw, expected, phase):
         "WIF_PIN",
     )
     prefix = "amc-reader-vertex/targeted-v1/" + m["operation"] + "/"
-    require(isinstance(m["objects"], list) and len(m["objects"]) <= 41, "OBJECT_BOUND")
+    require(isinstance(m["objects"], list) and len(m["objects"]) == 11, "OBJECT_BOUND")
     names = set()
     for row in m["objects"]:
-        require(set(row) == {"name", "generation", "size", "crc32c"}, "OBJECT_SHAPE")
+        require(set(row) == {"name", "generation", "size", "crc32c", "sha256"}, "OBJECT_SHAPE")
         require(
             row["name"].startswith(prefix + "inputs/")
             and ".." not in row["name"]
@@ -86,6 +100,9 @@ def contract(raw, expected, phase):
             "OBJECT_TARGET",
         )
         names.add(row["name"])
+        require(
+            isinstance(row["sha256"], str) and re.fullmatch(SHA, row["sha256"]), "SOURCE_SHA_PIN"
+        )
         require(
             row["generation"] is None or re.fullmatch(r"[1-9][0-9]*", row["generation"]),
             "GENERATION",
@@ -97,6 +114,7 @@ def contract(raw, expected, phase):
         require(
             row["crc32c"] is None or re.fullmatch(r"[A-Za-z0-9+/]{6}==", row["crc32c"]), "CHECKSUM"
         )
+    require(names == {prefix + "inputs/" + name for name in INPUT_NAMES}, "INPUT_ROSTER")
     image = m["image"]
     require(
         image is None
@@ -335,12 +353,19 @@ class Inspector:
             "state": "EXPECTED_SETUP_ABSENCE" if self.phase == "pre" else "UNARMED_METADATA_MATCH",
             "effective_model_IAM": "UNKNOWN",
             "installed_wrapper_hash": "NOT_OBSERVED_METADATA_ONLY",
+            "input_sha256_basis": "SOURCE_BOUND_APPROVED_MANIFEST_NOT_CONTENT_READ",
             "execution_allowed": False,
             "observations": self.receipts,
         }
 
 
-def preauth(m, env):
+def preauth(m, env, manifest_sha256):
+    require(
+        isinstance(env.get("APPROVED_INSPECTION_HASH"), str)
+        and re.fullmatch(SHA, env["APPROVED_INSPECTION_HASH"])
+        and manifest_sha256 == env["APPROVED_INSPECTION_HASH"],
+        "APPROVAL_UNBOUND",
+    )
     require(
         env.get("GITHUB_REPOSITORY") == "trillionlane/tlws-mfindia"
         and env.get("GITHUB_REPOSITORY_ID") == "1403671867"
@@ -374,7 +399,7 @@ def main(argv=None):
             data = args.manifest.read_bytes()
             require(len(data) <= 65536, "MANIFEST_BOUND")
             m, _ = contract(data, args.manifest_sha256, args.phase)
-            preauth(m, os.environ)
+            preauth(m, os.environ, args.manifest_sha256)
             return 0
         except BaseException:
             return 1
@@ -384,7 +409,7 @@ def main(argv=None):
         raw = args.manifest.read_bytes()
         require(len(raw) <= 65536, "MANIFEST_BOUND")
         m, prefix = contract(raw, args.manifest_sha256, args.phase)
-        preauth(m, os.environ)
+        preauth(m, os.environ, args.manifest_sha256)
         from fl03_wif_baseline import Auth
         import requests
 
@@ -428,7 +453,10 @@ def main(argv=None):
             "URL_FORBIDDEN",
             "MANIFEST_BOUND",
             "INVALID_JSON",
+            "SOURCE_SHA_PIN",
+            "INPUT_ROSTER",
             "WIF_PIN",
+            "APPROVAL_UNBOUND",
         }
         result = {
             "state": str(error)

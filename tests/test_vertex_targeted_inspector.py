@@ -21,7 +21,17 @@ def manifest():
         operation="op-amcreader-targeted-20980101a",
         source_commit="a" * 40,
         image=None,
-        objects=[],
+        objects=[
+            {
+                "name": "amc-reader-vertex/targeted-v1/op-amcreader-targeted-20980101a/inputs/"
+                + name,
+                "generation": None,
+                "size": None,
+                "crc32c": None,
+                "sha256": "d" * 64,
+            }
+            for name in i.INPUT_NAMES
+        ],
         job_template_sha256=None,
         job_uid=None,
         job_etag=None,
@@ -54,6 +64,8 @@ class Session:
     def get(self, url, **kw):
         self.calls.append(url)
         assert kw["allow_redirects"] is False
+        if "/o/" in url:
+            return Response(404, {})
         if "/jobs/" in url:
             return Response(404, {})
         if "iam.googleapis" in url:
@@ -160,10 +172,11 @@ def test_exact_provider_and_source_not_nonempty_variable():
         EXPECTED_PROJECT=i.PROJECT,
         EXPECTED_WIF_ACCOUNT="tlws-mf-data-deploy-dev@trillionlane-dev.iam.gserviceaccount.com",
     )
-    i.preauth(m, env)
+    env["APPROVED_INSPECTION_HASH"] = "c" * 64
+    i.preauth(m, env, "c" * 64)
     for key in ["EXPECTED_WIF_PROVIDER", "GITHUB_SHA"]:
         with pytest.raises(i.Stop, match="WIF_PIN"):
-            i.preauth(m, {**env, key: "nonempty-but-wrong"})
+            i.preauth(m, {**env, key: "nonempty-but-wrong"}, "c" * 64)
 
 
 def test_output_collision_before_auth(tmp_path):
@@ -243,14 +256,8 @@ def test_actual_workflow_command_branch_excludes_collector(tmp_path):
 
 def post_fixture():
     m = manifest()
-    m["objects"] = [
-        {
-            "name": "amc-reader-vertex/targeted-v1/" + m["operation"] + "/inputs/plan.json",
-            "generation": "12",
-            "size": 20,
-            "crc32c": "AAAAAA==",
-        }
-    ]
+    for row in m["objects"]:
+        row.update(generation="12", size=20, crc32c="AAAAAA==")
     m["job_uid"], m["job_etag"] = "uid-reviewed", "etag-reviewed"
     config = {"config": {"Labels": {"org.opencontainers.image.revision": m["source_commit"]}}}
     config_raw = i.canonical(config)
@@ -318,7 +325,21 @@ def post_fixture():
             if "/o?" in url:
                 return Response(200, {})
             if "/o/" in url:
-                return Response(200, {"bucket": i.BUCKET, **m["objects"][0], "size": "20"})
+                return Response(
+                    200,
+                    {
+                        "bucket": i.BUCKET,
+                        **next(
+                            row
+                            for row in m["objects"]
+                            if __import__("urllib.parse", fromlist=["unquote"]).unquote(
+                                url.split("/o/", 1)[1].split("?", 1)[0]
+                            )
+                            == row["name"]
+                        ),
+                        "size": "20",
+                    },
+                )
             if url.endswith(m["image"]["index"]):
                 return Response(200, index)
             if url.endswith(platform_hash):
@@ -426,6 +447,7 @@ def legacy_guard(operation, overrides):
         "INSPECTION_PHASE": "none",
         "INSPECTION_MANIFEST": "",
         "INSPECTION_HASH": "",
+        "APPROVED_INSPECTION_HASH": "a" * 64,
         "VERIFY_RUN": "",
         "VERIFY_ATTEMPT": "",
         "BUILD_RUN": "",
@@ -492,3 +514,46 @@ def test_inspector_dispatch_valid_fields_pass_guard():
         )
         == 0
     )
+
+
+@pytest.mark.parametrize("bad", ["missing", "extra", "wrong-id", "oracle", "missing-sha"])
+def test_exact_eleven_input_roster(bad):
+    m = manifest()
+    if bad == "missing":
+        m["objects"].pop()
+    elif bad == "extra":
+        m["objects"].append(dict(m["objects"][0]))
+    elif bad == "wrong-id":
+        m["objects"][1]["name"] = (
+            m["objects"][1]["name"].split("/inputs/")[0]
+            + "/inputs/q-"
+            + ("0" * 64)
+            + ".private.json"
+        )
+    elif bad == "oracle":
+        m["objects"][1]["name"] = (
+            m["objects"][1]["name"].split("/inputs/")[0] + "/inputs/oracle.private.json"
+        )
+    else:
+        del m["objects"][0]["sha256"]
+    with pytest.raises(i.Stop):
+        setup(m)
+
+
+def test_post_reads_all_eleven_exact_generations():
+    m, _, session, _ = post_fixture()
+    result = setup(m, session, "post").run()
+    assert len([url for url in session.calls if "/o/" in url]) == 11
+    assert result["input_sha256_basis"] == "SOURCE_BOUND_APPROVED_MANIFEST_NOT_CONTENT_READ"
+
+
+def test_dispatch_cannot_self_approve_manifest_pair():
+    fields = {
+        "INSPECTION_PHASE": "pre",
+        "INSPECTION_MANIFEST": "forged",
+        "INSPECTION_HASH": "a" * 64,
+        "APPROVED_INSPECTION_HASH": "",
+    }
+    assert legacy_guard("vertex-metadata-inspect", fields) != 0
+    fields["APPROVED_INSPECTION_HASH"] = "b" * 64
+    assert legacy_guard("vertex-metadata-inspect", fields) != 0
