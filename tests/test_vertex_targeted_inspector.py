@@ -165,9 +165,12 @@ def test_real_workflow_inspector_has_exclusive_preauth_and_no_proxy():
         "args=(--operation"
     )
     assert "path: ${{ runner.temp }}/fl03-baseline/" in text
-    assert (
-        "vertex-inspection-manifest.json" not in text[text.index("uses: actions/upload-artifact") :]
-    )
+    # Intent is now uploaded before WIF; inspect actual upload blocks, not all
+    # subsequent workflow commands (which legitimately read the private manifest).
+    for block in text.split("uses: actions/upload-artifact")[1:]:
+        upload = block.split("      - ", 1)[0]
+        assert "vertex-inspection-manifest.json" not in upload
+        assert "path:" in upload
 
 
 def test_exact_provider_and_source_not_nonempty_variable():
