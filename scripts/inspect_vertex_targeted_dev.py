@@ -264,6 +264,7 @@ class Inspector:
                 "RECONCILE_EXISTING",
             )
         account = self.get(self.sa_url)
+        require(account is not None, "MISSING_IDENTITY_SETUP")
         require(
             account is not None
             and account[0].get("email") == SA
@@ -420,6 +421,7 @@ def main(argv=None):
             "JOB_NOT_READY",
             "JOB_ARMED",
             "SA_UNKNOWN",
+            "MISSING_IDENTITY_SETUP",
             "OBJECT_DRIFT",
             "IMAGE_DRIFT",
             "IMAGE_SOURCE",

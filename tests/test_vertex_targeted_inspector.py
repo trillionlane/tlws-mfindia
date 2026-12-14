@@ -388,3 +388,107 @@ def test_oversize_stops_without_partial_receipt():
     with pytest.raises(i.Stop, match="BYTE_BOUND"):
         obj.get(obj.sa_url)
     assert not obj.receipts
+
+
+@pytest.mark.parametrize("operation", ["permission-preflight", "collect"])
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("INSPECTION_PHASE", "pre"),
+        ("INSPECTION_PHASE", "post"),
+        ("INSPECTION_MANIFEST", "{}"),
+        ("INSPECTION_HASH", "a" * 64),
+    ],
+)
+def test_legacy_rejects_each_inspector_input_before_wif(operation, field, value):
+    assert legacy_guard(operation, {field: value}) != 0
+
+
+def legacy_guard(operation, overrides):
+    import os
+    import subprocess
+
+    text = (ROOT / ".github/workflows/capture-fl03-baseline-wif-dev.yml").read_text()
+    block = (
+        text.split("      - name: Validate fixed target before WIF\n", 1)[1]
+        .split("      - name:", 1)[0]
+        .split("        run: |\n", 1)[1]
+    )
+    block = "\n".join(line[10:] for line in block.splitlines())
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    env = {
+        **os.environ,
+        "EXPECTED_PROJECT": i.PROJECT,
+        "EXPECTED_WIF_ACCOUNT": "tlws-mf-data-deploy-dev@trillionlane-dev.iam.gserviceaccount.com",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_SHA": head,
+        "OPERATION": operation,
+        "INSPECTION_PHASE": "none",
+        "INSPECTION_MANIFEST": "",
+        "INSPECTION_HASH": "",
+        "VERIFY_RUN": "",
+        "VERIFY_ATTEMPT": "",
+        "BUILD_RUN": "",
+        "BUILD_ATTEMPT": "",
+    }
+    if operation == "collect":
+        env.update(VERIFY_RUN="1", VERIFY_ATTEMPT="1", BUILD_RUN="1", BUILD_ATTEMPT="1")
+    env.update(overrides)
+    return subprocess.run(
+        ["/bin/bash", "-c", block], cwd=ROOT, env=env, capture_output=True
+    ).returncode
+
+
+@pytest.mark.parametrize("operation", ["permission-preflight", "collect"])
+def test_old_mode_defaults_still_pass_pre_wif_guard(operation):
+    assert legacy_guard(operation, {}) == 0
+
+
+@pytest.mark.parametrize("phase", ["pre", "post"])
+def test_fixed_required_benchmark_sa_404_is_explicit_stop(phase):
+    if phase == "post":
+        m, _, session, _ = post_fixture()
+    else:
+        m, session = manifest(), Session()
+    original = session.get
+
+    def get(url, **kwargs):
+        if "iam.googleapis" in url:
+            return Response(404, {})
+        return original(url, **kwargs)
+
+    session.get = get
+    with pytest.raises(i.Stop, match="MISSING_IDENTITY_SETUP"):
+        setup(m, session, phase).run()
+
+
+@pytest.mark.parametrize("operation", ["permission-preflight", "collect"])
+def test_old_mode_mixed_inspector_fields_reject(operation):
+    assert (
+        legacy_guard(
+            operation,
+            {"INSPECTION_PHASE": "post", "INSPECTION_MANIFEST": "{}", "INSPECTION_HASH": "a" * 64},
+        )
+        != 0
+    )
+
+
+@pytest.mark.parametrize("field", ["VERIFY_RUN", "VERIFY_ATTEMPT", "BUILD_RUN", "BUILD_ATTEMPT"])
+def test_inspector_rejects_each_legacy_input(field):
+    fields = {
+        "INSPECTION_PHASE": "pre",
+        "INSPECTION_MANIFEST": "{}",
+        "INSPECTION_HASH": "a" * 64,
+        field: "1",
+    }
+    assert legacy_guard("vertex-metadata-inspect", fields) != 0
+
+
+def test_inspector_dispatch_valid_fields_pass_guard():
+    assert (
+        legacy_guard(
+            "vertex-metadata-inspect",
+            {"INSPECTION_PHASE": "pre", "INSPECTION_MANIFEST": "{}", "INSPECTION_HASH": "a" * 64},
+        )
+        == 0
+    )

@@ -74,6 +74,11 @@ jobs:
           test "$EXPECTED_WIF_ACCOUNT" = "tlws-mf-data-deploy-dev@trillionlane-dev.iam.gserviceaccount.com"
           test "$GITHUB_RUN_ATTEMPT" = "1"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [[ "$OPERATION" != "vertex-metadata-inspect" ]]; then
+            test "${INSPECTION_PHASE:-none}" = "none"
+            test -z "${INSPECTION_MANIFEST:-}"
+            test -z "${INSPECTION_HASH:-}"
+          fi
           if [[ "$OPERATION" == "vertex-metadata-inspect" ]]; then
             test -z "$VERIFY_RUN$VERIFY_ATTEMPT$BUILD_RUN$BUILD_ATTEMPT"
             [[ "$INSPECTION_PHASE" == "pre" || "$INSPECTION_PHASE" == "post" ]]
