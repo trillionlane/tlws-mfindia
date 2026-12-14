@@ -81,6 +81,7 @@ REASONS = frozenset(
         "LEDGER_METADATA_BOUND",
         "LEDGER_GENERATION_UNVERIFIED",
         "LEDGER_OUTCOME_UNCONFIRMED",
+        "LEDGER_WRITE_BUDGET_EXHAUSTED",
         "PLAN_BINDING_DIFFERS",
         "PLAN_SOURCE_OR_PAYLOAD_DRIFT",
         "LIVE_DURABLE_LEDGER_REQUIRED",
@@ -233,7 +234,31 @@ def reviewed_profile(name):
         from mfdataindia.enrichment import hdfc_review_vertex
 
         return hdfc_review_vertex
+    if name == "amc-targeted-source-question-v1":
+        from mfdataindia.enrichment import factsheet_targeted_runtime
+
+        return factsheet_targeted_runtime
     raise Stop("PROFILE_FORBIDDEN")
+
+
+def ledger_limit(profile):
+    # Closed, source-owned limits. Never derived from a supplied manifest.
+    reviewed_profile(profile)
+    return {"legacy": 39, "hdfc-pro-review-v1": 7, "amc-targeted-source-question-v1": 43}[profile]
+
+
+def ledger_prefix(profile, operation_id):
+    reviewed_profile(profile)
+    if profile == "amc-targeted-source-question-v1":
+        pattern, prefix = r"op-amcreader-targeted-[0-9]{8}[a-z]", "amc-reader-vertex/targeted-v1/"
+    elif profile == "legacy":
+        pattern, prefix = r"op-amcreader-s2-[0-9]{8}[a-z]", PREFIX
+    else:
+        pattern, prefix = r"op-hdfc-pro-review-[0-9]{8}[a-z]", "hdfc-review-pro/v1/"
+    require(
+        isinstance(operation_id, str) and v.re.fullmatch(pattern, operation_id), "OPERATION_INVALID"
+    )
+    return prefix + operation_id + "/"
 
 
 class VertexHTTP:
@@ -248,7 +273,11 @@ class VertexHTTP:
 
     def call(self, method, body):
         require(method in {"countTokens", "generateContent"}, "METHOD_FORBIDDEN")
-        raw = v.canonical(body)
+        if self.profile_name == "amc-targeted-source-question-v1":
+            require(type(body) is bytes, "REQUEST_BYTE_BOUND")
+            raw = body  # Exact approved method bytes; no post-intent derivation.
+        else:
+            raw = v.canonical(body)
         require(len(raw) <= v.MAX_REQUEST, "REQUEST_BYTE_BOUND")
         timeout = 30 if method == "countTokens" else 90
         failure = None
@@ -320,15 +349,10 @@ class GCSLedger:
 
     def __init__(self, operation_id, access, *, session=None, profile="legacy"):
         require(access.email == IDENTITY, "ATTACHED_IDENTITY_MISMATCH")
-        reviewed_profile(profile)
-        pattern, prefix = (
-            (r"op-amcreader-s2-[0-9]{8}[a-z]", PREFIX) if profile == "legacy"
-            else (r"op-hdfc-pro-review-[0-9]{8}[a-z]", "hdfc-review-pro/v1/")
-        )
-        require(v.re.fullmatch(pattern, operation_id), "OPERATION_INVALID")
+        self.prefix = ledger_prefix(profile, operation_id) + "ledger/"
         self.profile_name = profile
         self.operation_id = operation_id
-        self.prefix = prefix + operation_id + "/ledger/"
+        self.create_attempts = 0
         self.access = access
         self.session = session or requests.Session()
         self.session.trust_env = False
@@ -338,6 +362,12 @@ class GCSLedger:
         require(v.re.fullmatch(r"[a-z0-9-]+\.json", name), "LEDGER_NAME_FORBIDDEN")
         raw = v.canonical(value)
         require(len(raw) <= 1024 * 1024, "LEDGER_BYTE_BOUND")
+        if self.profile_name == "amc-targeted-source-question-v1":
+            require(
+                self.create_attempts < ledger_limit(self.profile_name),
+                "LEDGER_WRITE_BUDGET_EXHAUSTED",
+            )
+            self.create_attempts += 1  # Includes uncertain attempts; never reset/retry.
         try:
             with self.session.post(
                 "https://storage.googleapis.com/upload/storage/v1/b/" + ARCHIVE_BUCKET + "/o",
@@ -373,7 +403,13 @@ class GCSLedger:
 
 
 def execute_reviewed(
-    plan, cases, *, approved_plan_sha256, transport, ledger, monotonic=time.monotonic,
+    plan,
+    cases,
+    *,
+    approved_plan_sha256,
+    transport,
+    ledger,
+    monotonic=time.monotonic,
     profile="legacy",
 ):
     """Library seam only. No CLI/HTTP/job activates it in preparation or Sprint 1."""
@@ -393,8 +429,32 @@ def execute_reviewed(
         "results": [],
     }
     started = monotonic()
+
+    def create_record(name, value):
+        try:
+            ledger.create(name, value)
+        except BaseException:
+            if profile == "amc-targeted-source-question-v1":
+                result["journal_write_uncertain"] = True
+            raise
+
     try:
         contract = reviewed_profile(profile)
+        if profile == "amc-targeted-source-question-v1":
+            from copy import deepcopy
+
+            # Snapshot before callbacks/auth/storage; never dispatch mutable caller bodies.
+            plan, cases = deepcopy(plan), deepcopy(cases)
+            result.update(
+                completion_marker_persisted=False,
+                stop_marker_persisted=False,
+                journal_write_uncertain=False,
+            )
+            require(
+                transport.profile_name == ledger.profile_name == profile
+                and ledger.operation_id == plan["operation_id"],
+                "PROFILE_FORBIDDEN",
+            )
         require(
             plan.get("plan_sha256")
             == approved_plan_sha256
@@ -422,7 +482,7 @@ def execute_reviewed(
         result.update(
             stage="reservation", effect="UNKNOWN_PRIOR_OPERATION", disposition="INSPECT_ONLY"
         )
-        ledger.create(
+        create_record(
             "operation.json",
             {
                 "plan_sha256": approved_plan_sha256,
@@ -450,12 +510,20 @@ def execute_reviewed(
                     "BATCH_WINDOW_EXPIRED",
                 )
                 result.update(stage=method, case_id=cid)
-                ledger.create(
+                if profile == "amc-targeted-source-question-v1":
+                    request_key = (
+                        "vertex_count_request" if method == "countTokens" else "vertex_request"
+                    )
+                    body = case[request_key + "_raw"].encode("utf-8")
+                    request_sha = case[request_key + "_sha256"]
+                else:
+                    body, request_sha = case["vertex_request"], case["vertex_request_sha256"]
+                create_record(
                     cid + "-" + method.lower() + "-intent.json",
                     {
                         "plan_sha256": approved_plan_sha256,
                         "source_sha256": case["source_sha256"],
-                        "request_sha256": case["vertex_request_sha256"],
+                        "request_sha256": request_sha,
                         "method": method,
                     },
                 )
@@ -464,13 +532,15 @@ def execute_reviewed(
                     result["paid_submissions"] += 1
                 result.update(effect="SUBMISSION_POSSIBLE", unknown_submission_possible=True)
                 rpc_started = monotonic() if profile != "legacy" else None
-                response = transport.call(method, case["vertex_request"])
+                response = transport.call(method, body)
                 result.update(effect="RESPONSE_RECEIVED", unknown_submission_possible=False)
                 if method == "generateContent":
                     result["known_response_count"] += 1
                 if profile != "legacy":
-                    result.setdefault("phase_seconds", {})[method] = format(monotonic() - rpc_started, ".6f")
-                ledger.create(cid + "-" + method.lower() + "-response.json", response)
+                    result.setdefault("phase_seconds", {})[method] = format(
+                        monotonic() - rpc_started, ".6f"
+                    )
+                create_record(cid + "-" + method.lower() + "-response.json", response)
                 if method == "countTokens":
                     tokens = response.get("totalTokens")
                     require(
@@ -478,7 +548,9 @@ def execute_reviewed(
                         "COUNT_ESTIMATE_OVER_BOUND",
                     )
                 else:
-                    require(response.get("modelVersion") == contract.MODEL, "MODEL_VERSION_MISMATCH")
+                    require(
+                        response.get("modelVersion") == contract.MODEL, "MODEL_VERSION_MISMATCH"
+                    )
                     usage = response.get("usageMetadata", {})
                     prompt, output, thinking = (
                         usage.get("promptTokenCount"),
@@ -491,6 +563,12 @@ def execute_reviewed(
                         and output + thinking <= contract.MAX_OUTPUT,
                         "USAGE_BOUND_UNVERIFIED",
                     )
+                    if profile == "amc-targeted-source-question-v1":
+                        # Reuse the adapter's strict positive actual-input bound,
+                        # including count/generation correspondence, before reply validation.
+                        from mfdataindia.enrichment import factsheet_targeted
+
+                        factsheet_targeted.validate_usage(tokens, prompt, output, thinking)
                     candidates = response.get("candidates", [])
                     require(
                         len(candidates) == 1 and candidates[0].get("finishReason") == "STOP",
@@ -503,17 +581,22 @@ def execute_reviewed(
                         and isinstance(parts[0].get("text"), str),
                         "MODEL_TEXT_SCHEMA_UNVERIFIED",
                     )
-                    result["results"].append(contract.compare_reply(case, parts[0]["text"].encode()))
+                    result["results"].append(
+                        contract.compare_reply(case, parts[0]["text"].encode())
+                    )
                     if profile != "legacy":
                         result["model_usage"] = {
-                            "prompt_tokens": prompt, "output_tokens": output,
+                            "prompt_tokens": prompt,
+                            "output_tokens": output,
                             "thinking_tokens": thinking,
                         }
             result.update(state="RESPONSE_CAPTURED_PENDING_REVIEW", effect="RESPONSE_RECEIVED")
         result.update(state="COMPLETED_CANDIDATES_ONLY", disposition="NO_REPLAY_REVIEW_ONLY")
         if profile != "legacy":
             result["elapsed_seconds"] = format(monotonic() - started, ".6f")
-        ledger.create("completed.json", {k: val for k, val in result.items() if k != "results"})
+        create_record("completed.json", {k: val for k, val in result.items() if k != "results"})
+        if profile == "amc-targeted-source-question-v1":
+            result["completion_marker_persisted"] = True
     except BaseException as error:
         result["reason"] = (
             str(error)
@@ -534,10 +617,16 @@ def execute_reviewed(
             "INSPECT_ONLY" if result["stage"] != "validation" else "CORRECT_LOCAL_CANDIDATE"
         )
         try:
-            if result["stage"] != "validation":
-                ledger.create(
+            if profile == "amc-targeted-source-question-v1" and result["stage"] == "reservation":
+                # Reservation may belong to a prior completed/uncertain run.
+                # Do not append a 44th record to its spent prefix.
+                result["stop_marker_skipped"] = "RESERVATION_UNCONFIRMED"
+            elif result["stage"] != "validation":
+                create_record(
                     "stopped.json", {k: val for k, val in result.items() if k != "results"}
                 )
+                if profile == "amc-targeted-source-question-v1":
+                    result["stop_marker_persisted"] = True
         except BaseException:
             result["diagnostic_persistence_failed"] = True
     return result

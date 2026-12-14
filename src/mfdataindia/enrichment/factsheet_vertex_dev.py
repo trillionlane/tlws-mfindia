@@ -325,12 +325,14 @@ class ObservedVertex(runner.VertexHTTP):
 class Storage:
     """One fixed archive prefix, exact input generations; no list/delete/retry."""
 
-    def __init__(self, access):
+    def __init__(self, access, *, profile="legacy", operation_id=None):
         self.access = access
+        self.profile = profile
+        prefix = runner.ledger_prefix(profile, OPERATION if operation_id is None else operation_id)
         self.session = runner.requests.Session()
         self.session.trust_env = False
         self.session.mount("https://", runner.requests.adapters.HTTPAdapter(max_retries=0))
-        self.prefix = runner.PREFIX + OPERATION + "/"
+        self.prefix = prefix
         self.creates = 0
 
     def inputs(self, runtime):
@@ -364,7 +366,7 @@ class Storage:
         return self.session.mount(*args)
 
     def post(self, url, **kwargs):
-        require(self.creates < 39, "STORAGE_BUDGET_EXHAUSTED")
+        require(self.creates < runner.ledger_limit(self.profile), "STORAGE_BUDGET_EXHAUSTED")
         require(
             url
             == "https://storage.googleapis.com/upload/storage/v1/b/" + runner.ARCHIVE_BUCKET + "/o"
@@ -416,7 +418,9 @@ def execute(runtime, environment, context, *, clock=now):
     )
     stamp = clock()
     require(
-        parse_time(runtime["start_window_start"]) <= stamp < parse_time(runtime["start_window_end"]),
+        parse_time(runtime["start_window_start"])
+        <= stamp
+        < parse_time(runtime["start_window_end"]),
         "RUNTIME_START_NOT_ADMITTED",
     )
     # V2 admits one process start, not a completion deadline. Even a start just
