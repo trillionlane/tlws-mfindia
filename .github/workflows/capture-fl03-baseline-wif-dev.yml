@@ -6,7 +6,7 @@ on:
       operation:
         description: "Separate exact-instance reader preflight or admitted baseline collection"
         type: choice
-        options: [permission-preflight, collect]
+        options: [permission-preflight, collect, vertex-metadata-inspect]
         required: true
       verify_run:
         description: "Collection only: automatic current-main FULL Verify run"
@@ -19,6 +19,15 @@ on:
         type: string
       build_attempt:
         description: "Collection only: image publication attempt"
+        type: string
+
+      inspection_phase:
+        type: choice
+        options: [none, pre, post]
+        default: none
+      inspection_manifest_json:
+        type: string
+      inspection_manifest_sha256:
         type: string
 
 permissions:
@@ -43,6 +52,10 @@ jobs:
       EXPECTED_WIF_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
       GH_TOKEN: ${{ github.token }}
       OPERATION: ${{ inputs.operation }}
+      INSPECTION_PHASE: ${{ inputs.inspection_phase }}
+      INSPECTION_MANIFEST: ${{ inputs.inspection_manifest_json }}
+      INSPECTION_HASH: ${{ inputs.inspection_manifest_sha256 }}
+      APPROVED_INSPECTION_HASH: ${{ vars.VERTEX_INSPECTION_APPROVED_MANIFEST_SHA256 }}
       VERIFY_RUN: ${{ inputs.verify_run }}
       VERIFY_ATTEMPT: ${{ inputs.verify_attempt }}
       BUILD_RUN: ${{ inputs.build_run }}
@@ -62,7 +75,19 @@ jobs:
           test "$EXPECTED_WIF_ACCOUNT" = "tlws-mf-data-deploy-dev@trillionlane-dev.iam.gserviceaccount.com"
           test "$GITHUB_RUN_ATTEMPT" = "1"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          if [[ "$OPERATION" == "permission-preflight" ]]; then
+          if [[ "$OPERATION" != "vertex-metadata-inspect" ]]; then
+            test "${INSPECTION_PHASE:-none}" = "none"
+            test -z "${INSPECTION_MANIFEST:-}"
+            test -z "${INSPECTION_HASH:-}"
+          fi
+          if [[ "$OPERATION" == "vertex-metadata-inspect" ]]; then
+            test -z "$VERIFY_RUN$VERIFY_ATTEMPT$BUILD_RUN$BUILD_ATTEMPT"
+            [[ "$INSPECTION_PHASE" == "pre" || "$INSPECTION_PHASE" == "post" ]]
+            [[ "$INSPECTION_HASH" =~ ^[0-9a-f]{64}$ ]]
+            test -n "$INSPECTION_MANIFEST"
+            [[ "$APPROVED_INSPECTION_HASH" =~ ^[0-9a-f]{64}$ ]]
+            test "$INSPECTION_HASH" = "$APPROVED_INSPECTION_HASH"
+          elif [[ "$OPERATION" == "permission-preflight" ]]; then
             test -z "$VERIFY_RUN$VERIFY_ATTEMPT$BUILD_RUN$BUILD_ATTEMPT"
           else
             test "$OPERATION" = "collect"
@@ -70,6 +95,12 @@ jobs:
               [[ "$value" =~ ^[1-9][0-9]*$ ]]
             done
           fi
+      - name: Validate exact inspector provider and source before WIF
+        if: inputs.operation == 'vertex-metadata-inspect'
+        run: |
+          set -euo pipefail
+          printf '%s' "$INSPECTION_MANIFEST" > "$RUNNER_TEMP/vertex-inspection-manifest.json"
+          python scripts/inspect_vertex_targeted_dev.py --validate-only --phase "$INSPECTION_PHASE" --manifest "$RUNNER_TEMP/vertex-inspection-manifest.json" --manifest-sha256 "$INSPECTION_HASH" --output "$RUNNER_TEMP/fl03-baseline"
       - uses: google-github-actions/auth@v2
         with:
           create_credentials_file: true
@@ -78,6 +109,7 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
       - uses: google-github-actions/setup-gcloud@v2
       - name: Obtain existing pinned proxy artifact
+        if: inputs.operation != 'vertex-metadata-inspect'
         run: |
           set -euo pipefail
           curl --fail --silent --show-error --connect-timeout 5 --max-time 30 --max-filesize 67108864 https://storage.googleapis.com/cloud-sql-connectors/cloud-sql-proxy/v2.18.2/cloud-sql-proxy.linux.amd64 -o "$RUNNER_TEMP/fl03-cloud-sql-proxy"
@@ -90,6 +122,11 @@ jobs:
       - name: One read-only operation with no follow-on
         run: |
           set -euo pipefail
+          if [[ "$OPERATION" == "vertex-metadata-inspect" ]]; then
+            printf '%s' "$INSPECTION_MANIFEST" > "$RUNNER_TEMP/vertex-inspection-manifest.json"
+            uv run python scripts/inspect_vertex_targeted_dev.py --phase "$INSPECTION_PHASE" --manifest "$RUNNER_TEMP/vertex-inspection-manifest.json" --manifest-sha256 "$INSPECTION_HASH" --output "$RUNNER_TEMP/fl03-baseline"
+            exit 0
+          fi
           args=(--operation "$OPERATION" --output "$RUNNER_TEMP/fl03-baseline")
           if [[ "$OPERATION" == "collect" ]]; then
             args+=(--verify-run "$VERIFY_RUN" --verify-attempt "$VERIFY_ATTEMPT" --build-run "$BUILD_RUN" --build-attempt "$BUILD_ATTEMPT")

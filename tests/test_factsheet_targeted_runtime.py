@@ -455,7 +455,7 @@ def test_spent_operation_reservation_cannot_append_record44(cases):
     session = Once()
     transport = Transport()
 
-    def invoke():
+    def invoke(execution):
         ledger = runner.GCSLedger(
             OP,
             runner.Access(runner.IDENTITY, "synthetic"),
@@ -468,11 +468,16 @@ def test_spent_operation_reservation_cannot_append_record44(cases):
             approved_plan_sha256=plan["plan_sha256"],
             transport=transport,
             ledger=ledger,
+            execution=execution,
         )
 
-    assert invoke()["comparison_persisted"]
+    first = runtime.JOB + "-abcde"
+    assert invoke(first)["comparison_persisted"]
+    assert session.posts[0][1]["params"]["ifGenerationMatch"] == "0"
+    assert v.decode(session.posts[0][1]["data"])["execution"] == first
+    assert v.decode(session.posts[-1][1]["data"])["execution"] == first
     names = set(session.names)
-    result = invoke()
+    result = invoke(runtime.JOB + "-fghij")
     assert len(transport.calls) == 20  # no second model submission
     assert len(session.posts) == 44  # last is failed reservation, not record44
     assert session.names == names and len(names) == 43
@@ -486,3 +491,26 @@ def test_logical_question_identity_separate_from_guard_compatible_journal_name(c
     assert comparison["question_ids"] == [c["question_id"] for c in cases]
     assert all(c["question_id"].startswith("q_") and c["id"].startswith("q-") for c in cases)
     assert result["comparison_persisted"]
+
+
+def test_unknown_execution_reservation_stops_before_provider_dispatch(cases):
+    plan = plan_for(cases)
+    session = JournalSession(fail=(1,))
+    ledger = runner.GCSLedger(
+        OP, runner.Access(runner.IDENTITY, "synthetic"), profile=runtime.PROFILE, session=session
+    )
+    transport = Transport()
+    execution = runtime.JOB + "-abcde"
+    result = runtime.execute(
+        plan,
+        cases,
+        approved_plan_sha256=plan["plan_sha256"],
+        transport=transport,
+        ledger=ledger,
+        execution=execution,
+    )
+    assert not transport.calls
+    assert len(session.posts) == 1
+    assert v.decode(session.posts[0][1]["data"])["execution"] == execution
+    assert result["stop_marker_skipped"] == "RESERVATION_UNCONFIRMED"
+    assert not result["comparison_persisted"]

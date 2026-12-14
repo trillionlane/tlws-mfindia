@@ -13,6 +13,7 @@ from mfdataindia.enrichment import factsheet_targeted as targeted, factsheet_ver
 from mfdataindia.review.policy import fingerprint
 
 PROFILE = targeted.FORMAT
+JOB = "tlws-mf-amc-reader-targeted-dev-a"
 MODEL = targeted.MODEL
 ENDPOINT = v.ENDPOINT
 MAX_RPC = 20
@@ -209,7 +210,16 @@ def compare_reply(case, raw):
     return targeted.compare_reply(verify_prepared(case), raw)
 
 
-def execute(plan, cases, *, approved_plan_sha256, transport, ledger, monotonic=None):
+def valid_execution(execution):
+    return (
+        isinstance(execution, str)
+        and v.re.fullmatch(v.re.escape(JOB) + r"-[a-z0-9]{5}", execution) is not None
+    )
+
+
+def execute(
+    plan, cases, *, approved_plan_sha256, transport, ledger, monotonic=None, execution=None
+):
     """Explicit library seam for future reviewed wiring; never a CLI/worker."""
     from copy import deepcopy
     from mfdataindia.enrichment import factsheet_vertex_run as runner
@@ -223,6 +233,7 @@ def execute(plan, cases, *, approved_plan_sha256, transport, ledger, monotonic=N
         transport=transport,
         ledger=ledger,
         profile=PROFILE,
+        execution=execution,
         **kwargs,
     )
     result["comparison_persisted"] = False
@@ -236,6 +247,7 @@ def execute(plan, cases, *, approved_plan_sha256, transport, ledger, monotonic=N
             {
                 "format": "amc-targeted-comparison-v1",
                 "plan_sha256": approved_plan_sha256,
+                **({"execution": execution} if execution is not None else {}),
                 "question_ids": [case["question_id"] for case in cases],
                 "statuses": [item["status"] for item in result["results"]],
                 "facts_accepted": False,
