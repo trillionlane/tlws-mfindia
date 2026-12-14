@@ -68,6 +68,7 @@ def contract(raw, expected, phase):
             "source_commit",
             "image",
             "objects",
+            "binding_object",
             "job_template_sha256",
             "job_uid",
             "job_etag",
@@ -117,6 +118,38 @@ def contract(raw, expected, phase):
             row["crc32c"] is None or re.fullmatch(r"[A-Za-z0-9+/]{6}==", row["crc32c"]), "CHECKSUM"
         )
     require(names == {prefix + "inputs/" + name for name in INPUT_NAMES}, "INPUT_ROSTER")
+    binding = m["binding_object"]
+    require(
+        isinstance(binding, dict)
+        and set(binding) == {"name", "generation", "size", "crc32c", "sha256"},
+        "BINDING_SHAPE",
+    )
+    require(
+        binding["name"] == prefix + "binding/runtime.json"
+        and (
+            (phase == "pre" and binding["sha256"] is None)
+            or (isinstance(binding["sha256"], str) and re.fullmatch(SHA, binding["sha256"]))
+        ),
+        "BINDING_TARGET",
+    )
+    require(
+        binding["generation"] is None or re.fullmatch(r"[1-9][0-9]*", binding["generation"]),
+        "GENERATION",
+    )
+    require(
+        binding["size"] is None
+        or (type(binding["size"]) is int and 0 < binding["size"] <= 33554432),
+        "OBJECT_BOUND",
+    )
+    require(
+        binding["crc32c"] is None or re.fullmatch(r"[A-Za-z0-9+/]{6}==", binding["crc32c"]),
+        "CHECKSUM",
+    )
+    if phase == "post":
+        require(
+            all(binding[k] is not None for k in ("generation", "size", "crc32c", "sha256")),
+            "SETUP_INCOMPLETE",
+        )
     image = m["image"]
     require(
         image is None
@@ -169,7 +202,8 @@ class Inspector:
             self.ledger_url,
         }
         self.object_urls = []
-        for row in m["objects"]:
+        self.metadata_rows = [*m["objects"], m["binding_object"]]
+        for row in self.metadata_rows:
             url = (
                 "https://storage.googleapis.com/storage/v1/b/"
                 + BUCKET
@@ -258,6 +292,26 @@ class Inspector:
                 "JOB_DRIFT",
             )
             c = containers[0]
+            directory = "amc-reader-vertex/targeted-v1/" + self.m["operation"] + "/binding"
+            require(
+                t.get("volumes")
+                == [
+                    {
+                        "name": "targeted-runtime-binding",
+                        "gcs": {
+                            "bucket": BUCKET,
+                            "readOnly": True,
+                            "mountOptions": ["only-dir=" + directory],
+                        },
+                    }
+                ],
+                "BINDING_MOUNT",
+            )
+            require(
+                c.get("volumeMounts")
+                == [{"name": "targeted-runtime-binding", "mountPath": "/private"}],
+                "BINDING_MOUNT",
+            )
             env = {x.get("name"): x.get("value") for x in c.get("env", [])}
             require(
                 len(env) == len(c.get("env", []))
@@ -293,7 +347,7 @@ class Inspector:
         )
         ledger = self.get(self.ledger_url)
         require(ledger is not None and not ledger[0].get("items", []), "RECONCILE_EXISTING")
-        for row, url in zip(self.m["objects"], self.object_urls, strict=True):
+        for row, url in zip(self.metadata_rows, self.object_urls, strict=True):
             obj = self.get(url)
             if self.phase == "pre":
                 require(obj is None, "RECONCILE_EXISTING")
@@ -458,6 +512,9 @@ def main(argv=None):
             "INVALID_JSON",
             "SOURCE_SHA_PIN",
             "INPUT_ROSTER",
+            "BINDING_SHAPE",
+            "BINDING_TARGET",
+            "BINDING_MOUNT",
             "WIF_PIN",
             "APPROVAL_UNBOUND",
         }

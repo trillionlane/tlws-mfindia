@@ -33,6 +33,13 @@ def manifest():
             }
             for name in i.INPUT_NAMES
         ],
+        binding_object={
+            "name": "amc-reader-vertex/targeted-v1/op-amcreader-targeted-20980101a/binding/runtime.json",
+            "generation": None,
+            "size": None,
+            "crc32c": None,
+            "sha256": "e" * 64,
+        },
         job_template_sha256=None,
         job_uid=None,
         job_etag=None,
@@ -260,7 +267,7 @@ def test_actual_workflow_command_branch_excludes_collector(tmp_path):
 def post_fixture():
     m = manifest()
     m["phase"] = "post"
-    for row in m["objects"]:
+    for row in [*m["objects"], m["binding_object"]]:
         row.update(generation="12", size=20, crc32c="AAAAAA==")
     m["job_uid"], m["job_etag"] = "uid-reviewed", "etag-reviewed"
     config = {"config": {"Labels": {"org.opencontainers.image.revision": m["source_commit"]}}}
@@ -308,6 +315,21 @@ def post_fixture():
             ],
         },
     }
+    template["template"]["volumes"] = [
+        {
+            "name": "targeted-runtime-binding",
+            "gcs": {
+                "bucket": i.BUCKET,
+                "readOnly": True,
+                "mountOptions": [
+                    "only-dir=amc-reader-vertex/targeted-v1/" + m["operation"] + "/binding"
+                ],
+            },
+        }
+    ]
+    template["template"]["containers"][0]["volumeMounts"] = [
+        {"name": "targeted-runtime-binding", "mountPath": "/private"}
+    ]
     m["job_template_sha256"] = hashlib.sha256(i.canonical(template)).hexdigest()
     job = {
         "name": i.JOB,
@@ -335,7 +357,7 @@ def post_fixture():
                         "bucket": i.BUCKET,
                         **next(
                             row
-                            for row in m["objects"]
+                            for row in [*m["objects"], m["binding_object"]]
                             if __import__("urllib.parse", fromlist=["unquote"]).unquote(
                                 url.split("/o/", 1)[1].split("?", 1)[0]
                             )
@@ -547,7 +569,9 @@ def test_exact_eleven_input_roster(bad):
 def test_post_reads_all_eleven_exact_generations():
     m, _, session, _ = post_fixture()
     result = setup(m, session, "post").run()
-    assert len([url for url in session.calls if "/o/" in url]) == 11
+    assert (
+        len([url for url in session.calls if "/o/" in url]) == 12
+    )  # eleven request inputs plus the distinct binding object
     assert result["input_sha256_basis"] == "SOURCE_BOUND_APPROVED_MANIFEST_NOT_CONTENT_READ"
 
 
@@ -568,3 +592,78 @@ def test_approved_pre_manifest_cannot_be_reinterpreted_as_post():
     raw = i.canonical(m)
     with pytest.raises(i.Stop, match="MANIFEST_PHASE"):
         i.contract(raw, hashlib.sha256(raw).hexdigest(), "post")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "missing",
+        "writable",
+        "wrong-dir",
+        "extra-option",
+        "wrong-bucket",
+        "extra-volume",
+        "missing-mount",
+        "extra-mount",
+        "wrong-path",
+        "armed",
+    ],
+)
+def test_exact_binding_mount_independent_of_template_hash(bad):
+    m, job, session, _ = post_fixture()
+    t = job["template"]["template"]
+    c = t["containers"][0]
+    if bad == "missing":
+        del t["volumes"]
+    elif bad == "writable":
+        t["volumes"][0]["gcs"]["readOnly"] = False
+    elif bad == "wrong-dir":
+        t["volumes"][0]["gcs"]["mountOptions"] = ["only-dir=wrong"]
+    elif bad == "extra-option":
+        t["volumes"][0]["gcs"]["mountOptions"].append("implicit-dirs")
+    elif bad == "wrong-bucket":
+        t["volumes"][0]["gcs"]["bucket"] = "wrong"
+    elif bad == "extra-volume":
+        t["volumes"].append({"name": "other", "gcs": {"bucket": i.BUCKET}})
+    elif bad == "missing-mount":
+        del c["volumeMounts"]
+    elif bad == "extra-mount":
+        c["volumeMounts"].append({"name": "other", "mountPath": "/other"})
+    elif bad == "wrong-path":
+        c["volumeMounts"][0]["mountPath"] = "/elsewhere"
+    else:
+        c["args"] = ["--binding", "/private/runtime.json", "--approved-binding-sha256", "e" * 64]
+    m["job_template_sha256"] = hashlib.sha256(i.canonical(job["template"])).hexdigest()
+    with pytest.raises(i.Stop):
+        setup(m, session, "post").run()
+
+
+@pytest.mark.parametrize("bad", ["name", "generation", "size", "crc32c"])
+def test_separate_binding_object_metadata_mismatch(bad):
+    m, _, session, _ = post_fixture()
+    original = session.get
+
+    def get(url, **kwargs):
+        result = original(url, **kwargs)
+        if "runtime.json" in url:
+            data = __import__("json").loads(result.data)
+            data[bad] = "wrong"
+            return Response(200, data)
+        return result
+
+    session.get = get
+    with pytest.raises(i.Stop, match="OBJECT_DRIFT"):
+        setup(m, session, "post").run()
+
+
+def test_binding_cannot_be_an_oracle_or_request_object():
+    m = manifest()
+    m["binding_object"]["name"] = m["objects"][0]["name"]
+    with pytest.raises(i.Stop, match="BINDING_TARGET"):
+        setup(m)
+
+
+def test_pre_binding_future_hash_may_be_unknown():
+    m = manifest()
+    m["binding_object"]["sha256"] = None
+    assert setup(m).run()["state"] == "EXPECTED_SETUP_ABSENCE"
