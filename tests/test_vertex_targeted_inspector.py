@@ -15,6 +15,7 @@ spec.loader.exec_module(i)
 
 def manifest():
     return dict(
+        phase="pre",
         project=i.PROJECT,
         job=i.JOB,
         service_account=i.SA,
@@ -256,6 +257,7 @@ def test_actual_workflow_command_branch_excludes_collector(tmp_path):
 
 def post_fixture():
     m = manifest()
+    m["phase"] = "post"
     for row in m["objects"]:
         row.update(generation="12", size=20, crc32c="AAAAAA==")
     m["job_uid"], m["job_etag"] = "uid-reviewed", "etag-reviewed"
@@ -557,3 +559,10 @@ def test_dispatch_cannot_self_approve_manifest_pair():
     assert legacy_guard("vertex-metadata-inspect", fields) != 0
     fields["APPROVED_INSPECTION_HASH"] = "b" * 64
     assert legacy_guard("vertex-metadata-inspect", fields) != 0
+
+
+def test_approved_pre_manifest_cannot_be_reinterpreted_as_post():
+    m = manifest()
+    raw = i.canonical(m)
+    with pytest.raises(i.Stop, match="MANIFEST_PHASE"):
+        i.contract(raw, hashlib.sha256(raw).hexdigest(), "post")

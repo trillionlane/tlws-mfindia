@@ -59,6 +59,7 @@ def contract(raw, expected, phase):
     require(
         set(m)
         == {
+            "phase",
             "project",
             "job",
             "service_account",
@@ -432,6 +433,7 @@ def main(argv=None):
             "BYTE_BOUND",
             "MANIFEST_HASH",
             "MANIFEST_SHAPE",
+            "MANIFEST_PHASE",
             "TARGET",
             "OBJECT_BOUND",
             "OBJECT_SHAPE",
