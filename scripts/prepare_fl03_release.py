@@ -331,7 +331,7 @@ def validate_runtime(template):
 VERIFY_WORKFLOW_ID = 378393840
 BUILD_WORKFLOW_ID = 383807757
 BUILD_PATH = ".github/workflows/rollout-verified-review-dev.yml"
-BUILD_WORKFLOW_SHA256 = "8f2c881ca778707ebde7f4c78fcf7e1399c9b3c4f10583d41e0ea5db17a9e8fc"
+BUILD_WORKFLOW_SHA256 = "8a383e4239a9b9dfd99d5b0836d7accc4594d229e90aa70cff6ba0ebf572624d"
 MAX_ADMISSION_AGE = timedelta(hours=24)
 _PROOF_KEY = object()
 

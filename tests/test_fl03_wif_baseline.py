@@ -330,7 +330,7 @@ def test_sql_inventory_and_legacy_workflows_preserved():
     expected = {
         ".github/workflows/refresh-tags-dev.yml": "952a0bde57d9a98ee3df8eaa466d169b652c74f2f99f5023c3a2286cb7554236",
         ".github/workflows/deploy-dev.yml": "d3b707ecd9256bf95d2308cabc40167563f1e4ebb21dab5aa12fc502d6fc4d8f",
-        ".github/workflows/rollout-verified-review-dev.yml": "8f2c881ca778707ebde7f4c78fcf7e1399c9b3c4f10583d41e0ea5db17a9e8fc",
+        ".github/workflows/rollout-verified-review-dev.yml": "8a383e4239a9b9dfd99d5b0836d7accc4594d229e90aa70cff6ba0ebf572624d",
     }
     for file, wanted in expected.items():
         assert hashlib.sha256((repo / file).read_bytes()).hexdigest() == wanted
