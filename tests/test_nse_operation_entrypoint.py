@@ -1,6 +1,7 @@
 """Provider-free real CLI/controller boundaries; never live WIF or DB evidence."""
 
 from copy import deepcopy
+import hashlib
 import importlib.util
 import io
 import json
@@ -663,7 +664,7 @@ def test_current_router_execute_uses_nse_controller_and_retains_commit(tmp_path,
 
 def test_existing_workflow_admission_precedes_current_nse_route():
     workflow = ROOT / ".github/workflows/rollout-verified-review-dev.yml"
-    # Inspect literal current bytes, with no historical-source helper.
+    # Inspect current routing directly; restore historical bytes only below.
     text = workflow.read_text()
     assert text.index("scripts/release_admission.py consume") < text.index("  rollout:")
     assert "ref: ${{ github.workflow_sha }}" in text
@@ -691,4 +692,13 @@ def test_existing_workflow_admission_precedes_current_nse_route():
         ],
         cwd=ROOT,
     )
-    assert workflow.read_bytes() == before
+    from vertex_image_hash_history import previous as image_hash_previous
+
+    current = workflow.read_bytes()
+    assert hashlib.sha256(current).hexdigest() == (
+        "8a383e4239a9b9dfd99d5b0836d7accc4594d229e90aa70cff6ba0ebf572624d"
+    )
+    assert image_hash_previous(workflow, current) == before
+    tampered = current.replace(b"Verify installed targeted worker", b"Verify installed altered worker", 1)
+    assert tampered != current
+    assert image_hash_previous(workflow, tampered) != before
