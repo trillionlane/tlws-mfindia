@@ -1,0 +1,64 @@
+name: Operate targeted Vertex DEV
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Fixed targeted launch or read-only inspection
+        type: choice
+        options: [launch, inspect]
+        default: inspect
+        required: true
+
+concurrency:
+  group: vertex-targeted-dev-fixed-job
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  operator:
+    if: github.repository_id == '1403671867' && github.repository == 'trillionlane/tlws-mfindia' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    environment: mf-data-dev
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EXPECTED_PROJECT: ${{ vars.GCP_PROJECT_ID }}
+      EXPECTED_WIF_ACCOUNT: ${{ vars.GCP_TLWS_MF_DATA_DEPLOY_SERVICE_ACCOUNT }}
+      EXPECTED_WIF_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      TARGETED_RUNJOB_READY: ${{ vars.VERTEX_TARGETED_RUNJOB_READY_JSON }}
+      APPROVED_TARGETED_RUNJOB_READY_SHA256: ${{ vars.APPROVED_TARGETED_RUNJOB_READY_SHA256 }}
+      TARGETED_ACTION: ${{ inputs.action }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate protected readiness and current main before WIF
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          TARGETED_CURRENT_MAIN="$(gh api repos/trillionlane/tlws-mfindia/branches/main --jq .commit.sha)"
+          export TARGETED_CURRENT_MAIN
+          python scripts/operate_vertex_targeted_dev.py validate
+          printf 'TARGETED_CURRENT_MAIN=%s\n' "$TARGETED_CURRENT_MAIN" >> "$GITHUB_ENV"
+          python -m pip install --disable-pip-version-check uv==0.11.3
+          uv sync --frozen --all-extras
+      - uses: google-github-actions/auth@v2
+        with:
+          create_credentials_file: true
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          service_account: ${{ vars.GCP_TLWS_MF_DATA_DEPLOY_SERVICE_ACCOUNT }}
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Run fixed operator
+        run: uv run --no-sync python scripts/operate_vertex_targeted_dev.py "$TARGETED_ACTION"
