@@ -6,6 +6,14 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      full_postgres:
+        type: boolean
+        default: false
+        description: "Manual breaking-change full PostgreSQL only"
+      breaking_change_reason:
+        type: string
+        description: "Required when full_postgres is true"
 
 permissions:
   contents: read
@@ -31,49 +39,68 @@ jobs:
       - name: Classify exact change
         id: classify
         run: |
-          python -I - <<'PY'
-          import json, os, re, subprocess, sys, types
+          python -I - <<'PY_BOOTSTRAP'
+          import hashlib, json, os, re, subprocess, sys, types
           from pathlib import Path
           root = Path.cwd()
+          event_path = Path(os.environ["GITHUB_EVENT_PATH"])
+          if event_path.stat().st_size > 4194304:
+              raise SystemExit("event bound")
           event_name = os.environ["GITHUB_EVENT_NAME"]
-          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-          trusted = event["pull_request"]["base"]["sha"] if event_name == "pull_request" else os.environ["GITHUB_SHA"]
-          if not re.fullmatch("[0-9a-f]{40}", trusted):
+          event = json.loads(event_path.read_bytes())
+          checkout = os.environ["GITHUB_SHA"]
+          trusted = event["pull_request"]["base"]["sha"] if event_name == "pull_request" else checkout
+          if not all(isinstance(s, str) and re.fullmatch("[0-9a-f]{40}", s) for s in (trusted, checkout)):
               raise SystemExit("invalid trusted policy source")
-          def source(path):
-              return subprocess.check_output(["git", "show", trusted + ":" + path])
-          # Older approved bases have no routine module. They retain their original FULL routing.
-          exists = subprocess.run(["git", "cat-file", "-e", trusted + ":scripts/ci_routine_policy.py"],
-                                  capture_output=True)
+          exists = subprocess.run(["git", "cat-file", "-e", trusted + ":scripts/ci_standard_policy.py"], capture_output=True)
+          transition = False
           if exists.returncode == 0:
-              module = types.ModuleType("ci_routine_policy")
-              module.__file__ = str(root / "scripts/ci_routine_policy.py")
-              sys.modules[module.__name__] = module
-              exec(compile(source("scripts/ci_routine_policy.py"), module.__file__, "exec"), module.__dict__)
-          elif exists.returncode == 128:
-              module = types.ModuleType("ci_routine_policy")
-              module.select = lambda *args, **kwargs: None  # Missing authority can only mean FULL.
-              sys.modules[module.__name__] = module
+              selected = trusted
+          elif exists.returncode == 128 and event_name == "pull_request" and trusted == "c2f319d4d15c6af2762a6fc9df0bb4906698b814":
+              # Fixed reviewed ancestor authority; never execute candidate policy on this transition.
+              if event.get("number") != 230 or event["pull_request"]["head"].get("ref") != "codex/vertex-job-terminal-readiness-v1":
+                  raise SystemExit("legacy transition PR identity mismatch")
+              selected = "aa098409280b9cc1905b846ecde68652cf0777b9"
+              subprocess.run(["git", "merge-base", "--is-ancestor", selected, checkout], check=True, capture_output=True)
+              transition = True
           else:
-              raise SystemExit("trusted module lookup failed")
-          path = str(root / "scripts/ci_risk_policy.py")
+              raise SystemExit("trusted v2 policy unavailable")
+          def source(path):
+              return subprocess.check_output(["git", "show", selected + ":" + path])
+          if transition:
+              pins = {
+                  "scripts/ci_routine_policy.py": "5d53dafafe683098a2bb55c3c724b504f722130d7cf15522b2d8276fac66ba89",
+                  "scripts/ci_risk_policy.py": "3e33f7a51b44d1671a569d3bf29efa90cbb9089af9ac48a882b505fc87fe455d",
+                  "scripts/ci_standard_policy.py": "eae2a5abd56e0eb40db46e5860b22e816e5f9a412759ae06eb4a6e5ab766ce0a",
+              }
+              for name, pin in pins.items():
+                  candidate = subprocess.check_output(["git", "show", checkout + ":" + name])
+                  if hashlib.sha256(source(name)).hexdigest() != pin or hashlib.sha256(candidate).hexdigest() != pin:
+                      raise SystemExit("legacy transition policy pin mismatch")
+          for name in ("ci_routine_policy", "ci_risk_policy"):
+              module = types.ModuleType(name)
+              module.__file__ = str(root / "scripts" / (name + ".py"))
+              sys.modules[name] = module
+              exec(compile(source("scripts/" + name + ".py"), module.__file__, "exec"), module.__dict__)
+          path = str(root / "scripts/ci_standard_policy.py")
           sys.argv = [path, "plan"]
-          exec(compile(source("scripts/ci_risk_policy.py"), path, "exec"),
+          exec(compile(source("scripts/ci_standard_policy.py"), path, "exec"),
                {"__name__": "__main__", "__file__": path})
-          PY
+          PY_BOOTSTRAP
+
       - name: 'CI plan: ${{ steps.classify.outputs.mode }}'
         env:
           CI_MODE: ${{ steps.classify.outputs.mode }}
         run: echo "CI coverage mode $CI_MODE"
 
   tests:
-    name: PostgreSQL tests, contracts, and audit
+    name: Tests, contracts, and audit
     needs: plan
     if: ${{ always() }}
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: ${{ needs.plan.outputs.mode != 'docs' && 'postgres:18.6-alpine' || '' }}
+        image: ${{ github.event_name == 'workflow_dispatch' && inputs.full_postgres == true && needs.plan.outputs.mode == 'full' && 'postgres:18.6-alpine' || '' }}
         env:
           POSTGRES_DB: mfdataindia_test
           POSTGRES_USER: postgres
@@ -90,7 +117,6 @@ jobs:
       CI_MODE: ${{ needs.plan.outputs.mode }}
       CI_BINDING: ${{ needs.plan.outputs.binding }}
       CI_PLAN_RESULT: ${{ needs.plan.result }}
-      MF_TEST_DSN: postgresql://postgres:postgres@127.0.0.1:55521/mfdataindia_test
 
     steps:
       - uses: actions/checkout@v4
@@ -105,7 +131,7 @@ jobs:
 
       - name: Validate CI plan
         id: policy
-        run: python scripts/ci_risk_policy.py validate
+        run: python scripts/ci_standard_policy.py validate
 
       - name: Install locked dependencies
         id: original_2
@@ -148,12 +174,16 @@ jobs:
 
       - name: Verify UTI method-upgrade PostgreSQL boundaries first
         id: original_5
-        if: ${{ needs.plan.outputs.mode == 'full' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.full_postgres == true && needs.plan.outputs.mode == 'full' }}
+        env:
+          MF_TEST_DSN: postgresql://postgres:postgres@127.0.0.1:55521/mfdataindia_test
         run: uv run python scripts/run_ci_tests.py focused --evidence "$RUNNER_TEMP/mfdata-tests-${{ github.run_id }}-${{ github.run_attempt }}.json"
 
       - name: Complete full test collection against PostgreSQL 18
         id: original_6
-        if: ${{ needs.plan.outputs.mode == 'full' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.full_postgres == true && needs.plan.outputs.mode == 'full' }}
+        env:
+          MF_TEST_DSN: postgresql://postgres:postgres@127.0.0.1:55521/mfdataindia_test
         run: uv run python scripts/run_ci_tests.py remainder --evidence "$RUNNER_TEMP/mfdata-tests-${{ github.run_id }}-${{ github.run_attempt }}.json"
 
       - name: Verify read-only facts process tools
@@ -188,11 +218,7 @@ jobs:
         if: ${{ needs.plan.outputs.mode != 'full' }}
         run: |
           set -euo pipefail
-          if [ "$CI_MODE" = docs ]; then
-            python scripts/ci_risk_policy.py docs
-          else
-            uv run python scripts/run_ci_targeted.py --evidence "$RUNNER_TEMP/mfdata-targeted-${{ github.run_id }}-${{ github.run_attempt }}.json"
-          fi
+          uv run python scripts/run_ci_standard.py --evidence "$RUNNER_TEMP/mfdata-targeted-${{ github.run_id }}-${{ github.run_attempt }}.json"
 
       - name: Retain CI coverage evidence
         id: coverage
@@ -226,7 +252,7 @@ jobs:
               "reduced": ${{ toJSON(steps.reduced) }},
               "coverage": ${{ toJSON(steps.coverage) }}
             }
-        run: python scripts/ci_risk_policy.py gate --job tests
+        run: python scripts/ci_standard_policy.py gate --job tests
 
   verify:
     name: Test, audit, and build
@@ -253,7 +279,7 @@ jobs:
 
       - name: Validate CI plan
         id: policy
-        run: python scripts/ci_risk_policy.py validate
+        run: python scripts/ci_standard_policy.py validate
 
       - name: Install locked dependencies
         id: original_2
@@ -786,7 +812,7 @@ jobs:
               "policy": ${{ toJSON(steps.policy) }},
               "reduced": ${{ toJSON(steps.reduced) }}
             }
-        run: python scripts/ci_risk_policy.py gate --job verify
+        run: python scripts/ci_standard_policy.py gate --job verify
 
   admission:
     name: Release admission

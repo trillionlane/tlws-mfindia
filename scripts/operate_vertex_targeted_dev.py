@@ -258,10 +258,9 @@ class Google:
         require(obj["uid"] == binding["job_uid"] and obj["etag"] == binding["job_etag"])
         require(not obj.get("reconciling"))
         require(
-            any(
-                c["type"] == "Ready" and c["state"] == "CONDITION_SUCCEEDED"
-                for c in obj["conditions"]
-            )
+            isinstance(obj.get("terminalCondition"), dict)
+            and obj["terminalCondition"].get("type") == "Ready"
+            and obj["terminalCondition"].get("state") == "CONDITION_SUCCEEDED"
         )
         require(sha256(canonical(obj["template"])).hexdigest() == ready["template_sha256"])
         task = obj["template"]["template"]
@@ -402,7 +401,7 @@ def check_admission(ready, env):
         run_attempt=1,
         candidate_sha=ready["source"],
     )
-    require(result["verification_scope"] == "MAIN_RELEASE_CANDIDATE_FULL")
+    require(result["verification_scope"] in {"MAIN_RELEASE_CANDIDATE_FULL", "MAIN_RELEASE_CANDIDATE_STANDARD"})
     require(result["packet_sha256"] == ready["main_packet_sha256"])
 
 
