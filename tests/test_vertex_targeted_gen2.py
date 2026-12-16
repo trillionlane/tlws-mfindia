@@ -38,12 +38,15 @@ def observed():
     return m, prefix, template
 
 
-def test_original_request_and_only_exact_observed_pair(tmp_path):
+def test_original_request_and_observed_readback_require_their_own_pins(tmp_path):
     m, prefix, template = observed()
     original = copy.deepcopy(template)
     original["template"].pop("executionEnvironment")
     m["job_template_sha256"] = REQUEST
     s.validate_template(original, m, prefix)
+    with pytest.raises(s.i.Stop, match="JOB_PIN"):
+        s.validate_template(template, m, prefix, readback=True)
+    m["job_template_sha256"] = ACTUAL
     s.validate_template(template, m, prefix, readback=True)
     job = dict(name=s.i.JOB, uid=m["job_uid"], etag=m["job_etag"],
                terminalCondition=dict(type="Ready", state="CONDITION_SUCCEEDED"), template=template)
@@ -88,13 +91,15 @@ class AfterJobGuards(Exception):
 
 
 @pytest.mark.parametrize("consumer", ["inspector", "launcher"])
-@pytest.mark.parametrize("drift", [None, "GEN1", "extra"])
+@pytest.mark.parametrize("drift", [None, "GEN1", "extra", "stale_pin"])
 def test_actual_read_consumers_keep_exact_approved_actual_pin(consumer, drift):
     m, prefix, template = observed()
     if drift == "GEN1":
         template["template"]["executionEnvironment"] = "EXECUTION_ENVIRONMENT_GEN1"
     elif drift == "extra":
         template["template"]["unreviewed"] = True
+    if drift == "stale_pin":
+        m["job_template_sha256"] = REQUEST
     job = dict(name=s.i.JOB, uid=m["job_uid"], etag=m["job_etag"],
                terminalCondition=dict(type="Ready", state="CONDITION_SUCCEEDED"), template=template)
     calls = []
@@ -128,7 +133,7 @@ def test_actual_read_consumers_keep_exact_approved_actual_pin(consumer, drift):
                        start_window_start="2026-12-16T14:30:00+00:00",
                        start_window_end="2026-12-16T15:30:00+00:00")
         def invoke():
-            return reader.verify_ready(s.i.JOB, dict(template_sha256=ACTUAL), binding)
+            return reader.verify_ready(s.i.JOB, dict(template_sha256=m["job_template_sha256"]), binding)
         rejected = ValueError
     with pytest.raises(AfterJobGuards if drift is None else rejected):
         invoke()
