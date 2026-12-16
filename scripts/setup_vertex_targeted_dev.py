@@ -24,6 +24,7 @@ ACTIONS = {
     "create-binding",
 }
 WRITES = {"create-input", "create-job", "create-binding"}
+REQUEST_TEMPLATE_SHA256 = "b0fa8de546ee7d7f32fe999911d11a587a6fffd831f0228449fedc9d5581fc7e"
 # Closed observed provider shape: original request plus exactly the GEN2 task field.
 OBSERVED_GEN2_TEMPLATE_SHA256 = "967685db9bf1945682b4f2b386b9da851e373d3a1f7b122dfe7be482d36912e8"
 API = "https://api.github.com/repos/trillionlane/tlws-mfindia/actions/artifacts"
@@ -154,13 +155,14 @@ def payload(r, m):
 
 
 def validate_template(template, m, prefix, *, readback=False):
+    need(type(readback) is bool, "JOB_SCOPE")
     need(
         isinstance(template, dict) and set(template) == {"taskCount", "parallelism", "template"},
         "JOB_SCOPE",
     )
     t = template["template"]
     fields = {"serviceAccount", "maxRetries", "timeout", "containers", "volumes"}
-    gen2 = readback and "executionEnvironment" in t
+    gen2 = readback
     need(set(t) == fields | ({"executionEnvironment"} if gen2 else set()), "JOB_SCOPE")
     actual_pin = digest(i.canonical(template))
     if gen2:
@@ -219,7 +221,11 @@ def validate_template(template, m, prefix, *, readback=False):
         and c["resources"] == {"limits": {"cpu": "1", "memory": "1Gi"}},
         "JOB_SCOPE",
     )
-    need(actual_pin == m["job_template_sha256"], "JOB_PIN")
+    need(
+        actual_pin == (OBSERVED_GEN2_TEMPLATE_SHA256 if readback else REQUEST_TEMPLATE_SHA256)
+        and actual_pin == m["job_template_sha256"],
+        "JOB_PIN",
+    )
 
 
 def github(session, env, url):

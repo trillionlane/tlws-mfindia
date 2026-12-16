@@ -1,6 +1,7 @@
 """Executable setup adapter and dispatch faults: synthetic providers only."""
 
 import base64
+import copy
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -17,7 +18,16 @@ from test_vertex_targeted_inspector import manifest, legacy_guard  # noqa: E402
 
 def recipe(action="read-bucket"):
     m = manifest()
-    m["image"] = dict(index="1" * 64, platform="2" * 64, config="3" * 64)
+    old_operation = m["operation"]
+    m["operation"] = "op-amcreader-targeted-20261214a"
+    m["source_commit"] = "c2f319d4d15c6af2762a6fc9df0bb4906698b814"
+    for row in [*m["objects"], m["binding_object"]]:
+        row["name"] = row["name"].replace(old_operation, m["operation"])
+    m["image"] = dict(
+        index="2dd0d789f598f9aa68c8d443e8362f61fea09d3ecc9b4cad9dba28f80922f9cd",
+        platform="cf46cbff388d1f85c579c165f2eefd7cfffc705f1a22e516d75bb43a0ad91004",
+        config="8afa2bc81539cad852627cdc98c7a8e5a64b237e9211193ee32123881929bf86",
+    )
     prefix = "amc-reader-vertex/targeted-v1/" + m["operation"] + "/"
     image = "asia-south1-docker.pkg.dev/" + s.i.REPO + "@sha256:" + m["image"]["index"]
     template = dict(
@@ -52,7 +62,10 @@ def recipe(action="read-bucket"):
             ],
         ),
     )
-    m.update(job_template_sha256=s.digest(s.i.canonical(template)), job_uid="uid", job_etag="etag")
+    assert s.digest(s.i.canonical(template)) == s.REQUEST_TEMPLATE_SHA256
+    m.update(job_template_sha256=(s.REQUEST_TEMPLATE_SHA256 if action == "create-job"
+                                else s.OBSERVED_GEN2_TEMPLATE_SHA256),
+             job_uid="uid", job_etag="etag")
     now = datetime.now(timezone.utc)
     r = dict(
         format="vertex-targeted-setup-v1",
@@ -161,13 +174,16 @@ def object_result(r, held=False):
 
 
 def job(r):
+    template = copy.deepcopy(r["job_template"] or recipe("create-job")["job_template"])
+    template["template"]["executionEnvironment"] = "EXECUTION_ENVIRONMENT_GEN2"
+    assert s.digest(s.i.canonical(template)) == s.OBSERVED_GEN2_TEMPLATE_SHA256
     return dict(
         name=s.i.JOB,
         uid="uid",
         etag="etag",
         reconciling=False,
         terminalCondition=dict(type="Ready", state="CONDITION_SUCCEEDED"),
-        template=r["job_template"],
+        template=template,
     )
 
 
@@ -318,7 +334,7 @@ def test_binding_held_at_create_and_fresh_bucket_job_checks(tmp_path):
     r = recipe("create-binding")
     root, raw, sha, env, artifact = intent(tmp_path, r)
     j = recipe("create-job")
-    # Same exact source/template pins in both synthetic recipes.
+    # Separate request B0 pin and independently approved actual GEN2 readback pin.
     obj = object_result(r, True)
     cloud = Session(
         [Response(dict(name=s.i.BUCKET)), Response(job(j)), Response(obj), Response(obj)]
@@ -342,7 +358,7 @@ def test_unsupported_bucket_stops_before_upload(tmp_path, flag):
     assert result["submission_possible"] is False and len(cloud.calls) == 1
 
 
-def test_job_create_lro_and_readback(tmp_path, monkeypatch):
+def test_job_create_lro_readback_stops_then_separate_actual_pin_reconciles(tmp_path, monkeypatch):
     monkeypatch.setattr(s.time, "sleep", lambda _: None)
     r = recipe("create-job")
     root, raw, sha, env, artifact = intent(tmp_path, r)
@@ -351,9 +367,21 @@ def test_job_create_lro_and_readback(tmp_path, monkeypatch):
         [Response(dict(name=name)), Response(dict(name=name, done=True)), Response(job(r))]
     )
     result = s.execute(root, raw, sha, env, Session([artifact]), Auth, cloud)
-    assert result["state"] == "UNARMED_JOB_OBSERVED"
+    assert result["state"] == "SETUP_STOP_INSPECT_ONLY" and result["cause"] == "JOB_PIN"
+    assert result["submission_possible"] is True
     assert len(list(root.glob("OPERATION_*.json"))) == 2
     assert [c[0] for c in cloud.calls] == ["POST", "GET", "GET"]
+    assert sum(c[0] == "POST" for c in cloud.calls) == 1
+    assert json.loads((root / "JOB_OBSERVATION.json").read_bytes())["template_sha256"] == s.OBSERVED_GEN2_TEMPLATE_SHA256
+    parent = tmp_path / "separately-approved-reconcile"
+    parent.mkdir()
+    reconcile = recipe("reconcile-job")
+    assert reconcile["manifest"]["job_template_sha256"] == s.OBSERVED_GEN2_TEMPLATE_SHA256
+    root2, raw2, sha2, env2, artifact2 = intent(parent, reconcile)
+    read_only = Session([Response(job(r))])
+    result2 = s.execute(root2, raw2, sha2, env2, Session([artifact2]), Auth, read_only)
+    assert result2["state"] == "UNARMED_JOB_OBSERVED"
+    assert [c[0] for c in read_only.calls] == ["GET"]
 
 
 @pytest.mark.parametrize(
@@ -717,7 +745,7 @@ def test_terminal_job_readback_rejects_misleading_subresource(tmp_path, terminal
 
 
 def test_job_terminal_success_without_subresource_ready(tmp_path):
-    r = recipe("create-job")
+    r = recipe("reconcile-job")
     obj = job(r)
     obj.pop("reconciling")
     obj["conditions"] = [{"type": "ResourcesAvailable", "state": "CONDITION_SUCCEEDED"}]

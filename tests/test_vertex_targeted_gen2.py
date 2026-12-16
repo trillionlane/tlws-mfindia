@@ -44,6 +44,8 @@ def test_original_request_and_observed_readback_require_their_own_pins(tmp_path)
     original["template"].pop("executionEnvironment")
     m["job_template_sha256"] = REQUEST
     s.validate_template(original, m, prefix)
+    with pytest.raises(s.i.Stop, match="JOB_SCOPE"):
+        s.validate_template(original, m, prefix, readback=True)
     with pytest.raises(s.i.Stop, match="JOB_PIN"):
         s.validate_template(template, m, prefix, readback=True)
     m["job_template_sha256"] = ACTUAL
@@ -138,3 +140,10 @@ def test_actual_read_consumers_keep_exact_approved_actual_pin(consumer, drift):
     with pytest.raises(AfterJobGuards if drift is None else rejected):
         invoke()
     assert len(calls) == (2 if drift is None else 1)
+
+
+@pytest.mark.parametrize("mode", [None, "readback", 1])
+def test_mode_is_internal_boolean_and_cannot_be_coerced(mode):
+    m, prefix, template = observed()
+    with pytest.raises(s.i.Stop, match="JOB_SCOPE"):
+        s.validate_template(template, m, prefix, readback=mode)
