@@ -344,12 +344,19 @@ def test_cli_dispatch_and_inspect_use_concrete_adapters(monkeypatch, capsys, fai
         if url == operator.RUN + operation:
             if active_failure == "operation_unknown":
                 raise TimeoutError
-            return Response({"name": operation, "metadata": {"name": execution, "uid": "e-uid"}})
+            return Response(
+                {
+                    "name": operation,
+                    "metadata": {"name": execution, "uid": "00000000-0000-0000-0000-000000000001"},
+                }
+            )
         if url == operator.RUN + execution:
             return Response(
                 {
                     "name": execution,
-                    "uid": "wrong" if active_failure == "wrong_execution" else "e-uid",
+                    "uid": "wrong"
+                    if active_failure == "wrong_execution"
+                    else "00000000-0000-0000-0000-000000000001",
                     "job": job,
                     "template": {
                         "serviceAccount": operator.inspector.SA,
@@ -638,3 +645,140 @@ def test_invalid_operation_json_keeps_phase_before_parse_failure(tmp_path, monke
     with pytest.raises(ValueError):
         cloud.run_once(operator.inspector.JOB, {})
     assert session.request.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "field,shape",
+    [
+        ("missing", "missing"),
+        *[
+            (field, shape)
+            for field in ("response", "metadata")
+            for shape in (
+                "missing",
+                "null",
+                "list",
+                "string",
+                "number",
+                "empty",
+                "bad-fields",
+                "missing-name",
+                "missing-uid",
+                "valid",
+            )
+        ],
+        ("both", "malformed"),
+        ("both", "malformed-response-valid-metadata"),
+        ("both", "valid-response-malformed-metadata"),
+    ],
+)
+def test_real_lro_nested_receipt_precedes_dereference_no_replay(
+    tmp_path, monkeypatch, field, shape
+):
+    monkeypatch.chdir(tmp_path)
+    job = operator.inspector.JOB
+    operation = job.split("/jobs/")[0] + "/operations/nested-test"
+    execution = job + "/executions/" + job.rsplit("/", 1)[1] + "-abcde"
+    uid = "00000000-0000-0000-0000-000000000001"
+    values = {
+        "null": None,
+        "list": ["TOKEN-private-body"],
+        "string": "DSN-password-private",
+        "number": 7,
+        "empty": {},
+        "bad-fields": {"name": ["private"], "uid": {"TOKEN": "secret"}, "unbounded": "x" * 10000},
+        "missing-name": {"uid": uid},
+        "missing-uid": {"name": execution},
+        "valid": {"name": execution, "uid": uid, "unbounded": "SECRET_ENV_TOKEN"},
+    }
+    reply = {"name": operation}
+    if field == "both":
+        if shape == "malformed-response-valid-metadata":
+            reply.update(response=None, metadata=values["valid"])
+        elif shape == "valid-response-malformed-metadata":
+            reply.update(response=values["valid"], metadata=[])
+        else:
+            reply.update(response=["secret"], metadata={"name": None, "uid": ["secret"]})
+    elif shape != "missing":
+        reply[field] = values[shape]
+
+    class Response:
+        status_code = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def iter_content(self, size):
+            yield operator.canonical(reply)
+
+    session = Mock()
+    session.request.return_value = Response()
+    auth = Mock()
+    auth.command.return_value = "fake-token"
+    cloud = operator.Google(auth, session, {"operation_id": "op-amcreader-targeted-20261216b"}, "1")
+    cloud.intent = {"job": job}
+    cloud.create = Mock(return_value=True)
+    if shape == "valid":
+        assert cloud.run_once(job, {}) == {"execution": execution, "uid": uid}
+    else:
+        with pytest.raises(ValueError):
+            cloud.run_once(job, {})
+    assert session.request.call_count == 2
+    cloud.create.assert_called_once()
+    rows = [
+        json.loads(path.read_bytes())
+        for path in sorted((tmp_path / "targeted-observations").glob("*.json"))
+    ]
+    observed = [row for row in rows if row["stage"] == "OPERATION" and row["dict_present"]][-1]
+    assert observed["nested"]["response"]["present"] == ("response" in reply)
+    assert observed["nested"]["metadata"]["present"] == ("metadata" in reply)
+    if shape == "valid":
+        assert observed["nested"][field]["execution"] == execution
+        assert observed["nested"][field]["execution_uid"] == uid
+    if shape == "bad-fields":
+        assert observed["nested"][field]["fields"]["name"]["type"] == "LIST"
+        assert observed["nested"][field]["fields"]["uid"]["type"] == "DICT"
+        assert (
+            "execution" not in observed["nested"][field]
+            and "execution_uid" not in observed["nested"][field]
+        )
+    content = operator.canonical(rows).decode()
+    for secret in (
+        "TOKEN-private-body",
+        "DSN-password-private",
+        "SECRET_ENV_TOKEN",
+        "unbounded",
+        "fake-token",
+    ):
+        assert secret not in content
+    assert all(len(operator.canonical(row)) <= 4096 for row in rows)
+    with pytest.raises(ValueError):
+        cloud.run_once(job, {})
+    assert session.request.call_count == 2 and cloud.create.call_count == 1
+
+
+def test_nested_diagnostic_omits_wrong_target_uid_and_depth_two_values(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    cloud = operator.Google(None, None, {"operation_id": "op-amcreader-targeted-20261216b"}, "1")
+    cloud.observe(
+        "OPERATION",
+        {
+            "response": {
+                "name": "projects/other/jobs/secret",
+                "uid": "TOKEN_SECRET",
+                "template": {"env": {"password": "never-retain"}},
+                "error": {"message": "never-retain"},
+            }
+        },
+    )
+    raw = next((tmp_path / "targeted-observations").glob("*.json")).read_bytes()
+    row = json.loads(raw)["nested"]["response"]
+    assert "execution" not in row and "execution_uid" not in row
+    assert row["fields"]["template"] == {"present": True, "type": "DICT"}
+    assert row["fields"]["error"] == {"present": True, "type": "DICT"}
+    assert (
+        b"never-retain" not in raw and b"TOKEN_SECRET" not in raw and b"projects/other" not in raw
+    )

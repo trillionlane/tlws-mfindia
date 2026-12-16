@@ -249,6 +249,51 @@ class Google:
                 v = value.get(k)
                 if isinstance(v, str) and len(v) <= 512 and re.fullmatch(pattern, v):
                     row[k] = v
+
+            # Depth-one allowlist only: never retain arbitrary nested keys/values.
+            def kind(item):
+                return {
+                    dict: "DICT",
+                    list: "LIST",
+                    str: "STRING",
+                    int: "NUMBER",
+                    float: "NUMBER",
+                    bool: "BOOLEAN",
+                    type(None): "NULL",
+                }.get(type(item), "OTHER")
+
+            execution_pattern = (
+                re.escape(inspector.JOB)
+                + "/executions/"
+                + re.escape(inspector.JOB.rsplit("/", 1)[1])
+                + r"-[a-z0-9]{5}"
+            )
+            row["nested"] = {}
+            for key in ("response", "metadata"):
+                nested = value.get(key)
+                summary = {
+                    "present": key in value,
+                    "type": kind(nested) if key in value else "ABSENT",
+                    "dict_present": type(nested) is dict,
+                }
+                if type(nested) is dict:
+                    summary["fields"] = {
+                        field: {
+                            "present": field in nested,
+                            "type": kind(nested.get(field)) if field in nested else "ABSENT",
+                        }
+                        for field in ("name", "uid", "job", "template", "error")
+                    }
+                    name, uid = nested.get("name"), nested.get("uid")
+                    if (
+                        type(name) is str
+                        and len(name) <= 512
+                        and re.fullmatch(execution_pattern, name)
+                    ):
+                        summary["execution"] = name
+                    if type(uid) is str and len(uid) <= 128 and re.fullmatch(patterns["uid"], uid):
+                        summary["execution_uid"] = uid
+                row["nested"][key] = summary
             task = value.get("template")
             containers = task.get("containers") if type(task) is dict else None
             c = (
@@ -499,8 +544,32 @@ class Google:
         )
         confirmed = self.json("GET", RUN + operation)
         self.observe("OPERATION", confirmed)
-        require(confirmed["name"] == operation and not confirmed.get("error"))
-        body = confirmed.get("response") or confirmed["metadata"]
+        require(
+            type(confirmed) is dict
+            and confirmed.get("name") == operation
+            and not confirmed.get("error")
+        )
+        for field in ("response", "metadata"):
+            require(field not in confirmed or type(confirmed[field]) is dict)
+        body = confirmed["response"] if "response" in confirmed else confirmed.get("metadata")
+        require(type(body) is dict and "name" in body and "uid" in body)
+        require(
+            type(body["name"]) is str
+            and len(body["name"]) <= 512
+            and re.fullmatch(
+                re.escape(inspector.JOB)
+                + "/executions/"
+                + re.escape(inspector.JOB.rsplit("/", 1)[1])
+                + r"-[a-z0-9]{5}",
+                body["name"],
+            )
+        )
+        require(
+            type(body["uid"]) is str
+            and re.fullmatch(
+                r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", body["uid"]
+            )
+        )
         return {"execution": body["name"], "uid": body["uid"]}
 
     def verify_execution(self, name, response, intent):
