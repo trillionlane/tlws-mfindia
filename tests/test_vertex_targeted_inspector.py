@@ -338,7 +338,7 @@ def post_fixture():
         "name": i.JOB,
         "uid": m["job_uid"],
         "etag": m["job_etag"],
-        "conditions": [{"type": "Ready", "state": "CONDITION_SUCCEEDED"}],
+        "terminalCondition": {"type": "Ready", "state": "CONDITION_SUCCEEDED"},
         "template": template,
     }
 
@@ -395,7 +395,7 @@ def test_post_actual_job_faults(bad):
     if bad in {"uid", "etag"}:
         job[bad] = "wrong"
     elif bad == "ready":
-        job["conditions"] = []
+        job["terminalCondition"] = {}
     elif bad == "armed":
         container["args"] = ["--binding", "paid.json", "--approved-binding-sha256", "0" * 64]
     elif bad == "env":
@@ -670,3 +670,29 @@ def test_pre_binding_future_hash_may_be_unknown():
     m = manifest()
     m["binding_object"]["sha256"] = None
     assert setup(m).run()["state"] == "EXPECTED_SETUP_ABSENCE"
+
+
+@pytest.mark.parametrize(
+    "terminal",
+    [
+        None,
+        [],
+        "Ready",
+        {},
+        {"type": "Ready", "state": "CONDITION_FAILED"},
+        {"type": "Ready", "state": "CONDITION_PENDING"},
+        {"type": "Other", "state": "CONDITION_SUCCEEDED"},
+    ],
+)
+def test_post_terminal_rejects_misleading_subresource(terminal):
+    m, j, session, _ = post_fixture()
+    j["terminalCondition"] = terminal
+    j["conditions"] = [{"type": "Ready", "state": "CONDITION_SUCCEEDED"}]
+    with pytest.raises(i.Stop, match="JOB_NOT_READY"):
+        setup(m, session, "post").run()
+
+
+def test_post_terminal_success_without_ready_diagnostics():
+    m, j, session, _ = post_fixture()
+    j["conditions"] = [{"type": "ResourcesAvailable", "state": "CONDITION_SUCCEEDED"}]
+    assert setup(m, session, "post").run()["state"] == "UNARMED_METADATA_MATCH"

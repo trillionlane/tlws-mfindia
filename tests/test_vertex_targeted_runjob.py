@@ -132,6 +132,10 @@ def test_binding_drift_precedes_every_effect(case):
         "invoke_unknown",
         "operation_unknown",
         "wrong_execution",
+        "terminal_missing",
+        "terminal_failed",
+        "terminal_malformed",
+        "terminal_wrong_type",
     ],
 )
 def test_cli_dispatch_and_inspect_use_concrete_adapters(monkeypatch, capsys, failure):
@@ -302,7 +306,21 @@ def test_cli_dispatch_and_inspect_use_concrete_adapters(monkeypatch, capsys, fai
                     "uid": "uid",
                     "etag": "drift" if active_failure == "wrong_etag" else "etag",
                     "template": template,
-                    "conditions": [{"type": "Ready", "state": "CONDITION_SUCCEEDED"}],
+                    "conditions": [{"type": "Ready", "state": "CONDITION_SUCCEEDED"}]
+                    if active_failure and active_failure.startswith("terminal_")
+                    else [],
+                    "terminalCondition": (
+                        None
+                        if active_failure == "terminal_missing"
+                        else []
+                        if active_failure == "terminal_malformed"
+                        else {
+                            "type": "Other" if active_failure == "terminal_wrong_type" else "Ready",
+                            "state": "CONDITION_FAILED"
+                            if active_failure == "terminal_failed"
+                            else "CONDITION_SUCCEEDED",
+                        }
+                    ),
                 }
             )
         if url == operator.JOB_URL + "/executions":
@@ -371,6 +389,8 @@ def test_cli_dispatch_and_inspect_use_concrete_adapters(monkeypatch, capsys, fai
         assert (
             "EXECUTION_OBSERVED" if failure is None else "INVOCATION_UNKNOWN_INSPECT_ONLY"
         ) in output
+    if failure and failure.startswith("terminal_"):
+        assert operator.RESERVATION not in objects
     if operator.RESERVATION in objects:
         active_failure = None
         before = len(calls)

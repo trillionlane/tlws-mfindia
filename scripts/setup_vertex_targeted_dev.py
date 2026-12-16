@@ -520,10 +520,9 @@ def job_readback(cloud, m, prefix):
         "JOB_READBACK",
     )
     need(
-        any(
-            x.get("type") == "Ready" and x.get("state") == "CONDITION_SUCCEEDED"
-            for x in obj.get("conditions", [])
-        ),
+        isinstance(obj.get("terminalCondition"), dict)
+        and obj["terminalCondition"].get("type") == "Ready"
+        and obj["terminalCondition"].get("state") == "CONDITION_SUCCEEDED",
         "JOB_READBACK",
     )
     validate_template(obj.get("template"), m, prefix)

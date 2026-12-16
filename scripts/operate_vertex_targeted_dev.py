@@ -258,10 +258,9 @@ class Google:
         require(obj["uid"] == binding["job_uid"] and obj["etag"] == binding["job_etag"])
         require(not obj.get("reconciling"))
         require(
-            any(
-                c["type"] == "Ready" and c["state"] == "CONDITION_SUCCEEDED"
-                for c in obj["conditions"]
-            )
+            isinstance(obj.get("terminalCondition"), dict)
+            and obj["terminalCondition"].get("type") == "Ready"
+            and obj["terminalCondition"].get("state") == "CONDITION_SUCCEEDED"
         )
         require(sha256(canonical(obj["template"])).hexdigest() == ready["template_sha256"])
         task = obj["template"]["template"]

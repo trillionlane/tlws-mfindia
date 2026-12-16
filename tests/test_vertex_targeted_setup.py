@@ -166,7 +166,7 @@ def job(r):
         uid="uid",
         etag="etag",
         reconciling=False,
-        conditions=[dict(type="Ready", state="CONDITION_SUCCEEDED")],
+        terminalCondition=dict(type="Ready", state="CONDITION_SUCCEEDED"),
         template=r["job_template"],
     )
 
@@ -356,7 +356,9 @@ def test_job_create_lro_and_readback(tmp_path, monkeypatch):
     assert [c[0] for c in cloud.calls] == ["POST", "GET", "GET"]
 
 
-@pytest.mark.parametrize("fault", ["error", "wrong-parent", "absent", "armed", "timeout"])
+@pytest.mark.parametrize(
+    "fault", ["error", "wrong-parent", "absent", "armed", "timeout", "not-ready", "no-terminal"]
+)
 def test_job_failures_do_not_repost(tmp_path, monkeypatch, fault):
     monkeypatch.setattr(s.time, "sleep", lambda _: None)
     r = recipe("create-job")
@@ -368,6 +370,10 @@ def test_job_failures_do_not_repost(tmp_path, monkeypatch, fault):
     if fault == "wrong-parent":
         op["name"] = "projects/other/operations/one"
     j = job(r)
+    if fault == "not-ready":
+        j["terminalCondition"]["state"] = "CONDITION_FAILED"
+    if fault == "no-terminal":
+        j.pop("terminalCondition")
     if fault == "armed":
         j["template"]["template"]["containers"][0]["args"] = ["--binding"]
     responses = [Response(op), Response({}, 404) if fault == "absent" else Response(j)]
@@ -681,3 +687,45 @@ def test_workflow_permission_delta_is_only_job_actions_read():
     assert after[1] == before[1] + ["actions: read"]
     assert "secrets." not in text and "PAT_TOKEN" not in text
     assert "GH_TOKEN: ${{ github.token }}" in text
+
+
+@pytest.mark.parametrize(
+    "terminal",
+    [
+        None,
+        [],
+        "Ready",
+        {},
+        {"type": "Ready", "state": "CONDITION_FAILED"},
+        {"type": "Ready", "state": "CONDITION_PENDING"},
+        {"type": "Other", "state": "CONDITION_SUCCEEDED"},
+    ],
+)
+def test_terminal_job_readback_rejects_misleading_subresource(tmp_path, terminal):
+    r = recipe("create-job")
+    obj = job(r)
+    obj["terminalCondition"] = terminal
+    obj["conditions"] = [{"type": "Ready", "state": "CONDITION_SUCCEEDED"}]
+    cloud = s.Cloud(Auth(), Session([Response(obj)]), r["manifest"])
+    with pytest.raises(s.i.Stop, match="JOB_READBACK"):
+        s.job_readback(
+            cloud,
+            r["manifest"],
+            "amc-reader-vertex/targeted-v1/" + r["manifest"]["operation"] + "/",
+        )
+
+
+def test_job_terminal_success_without_subresource_ready(tmp_path):
+    r = recipe("create-job")
+    obj = job(r)
+    obj.pop("reconciling")
+    obj["conditions"] = [{"type": "ResourcesAvailable", "state": "CONDITION_SUCCEEDED"}]
+    cloud = s.Cloud(Auth(), Session([Response(obj)]), r["manifest"])
+    assert (
+        s.job_readback(
+            cloud,
+            r["manifest"],
+            "amc-reader-vertex/targeted-v1/" + r["manifest"]["operation"] + "/",
+        )["state"]
+        == "UNARMED_JOB_OBSERVED"
+    )

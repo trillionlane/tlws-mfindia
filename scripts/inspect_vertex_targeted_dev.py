@@ -269,10 +269,9 @@ class Inspector:
                 "JOB_DRIFT",
             )
             require(
-                any(
-                    c.get("type") == "Ready" and c.get("state") == "CONDITION_SUCCEEDED"
-                    for c in j.get("conditions", [])
-                ),
+                isinstance(j.get("terminalCondition"), dict)
+                and j["terminalCondition"].get("type") == "Ready"
+                and j["terminalCondition"].get("state") == "CONDITION_SUCCEEDED",
                 "JOB_NOT_READY",
             )
             template = j.get("template", {})
