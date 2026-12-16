@@ -273,19 +273,30 @@ def post_fixture():
     for row in [*m["objects"], m["binding_object"]]:
         row.update(generation="12", size=20, crc32c="AAAAAA==")
     m["job_uid"], m["job_etag"] = "uid-reviewed", "etag-reviewed"
-    config = {"config": {"Labels": {"org.opencontainers.image.revision": m["source_commit"]}}}
+    config = {
+        "os": "linux",
+        "architecture": "amd64",
+        "config": {"Labels": {"org.opencontainers.image.revision": m["source_commit"]}},
+    }
     config_raw = i.canonical(config)
     config_hash = hashlib.sha256(config_raw).hexdigest()
     platform = {
         "schemaVersion": 2,
-        "config": {"digest": "sha256:" + config_hash, "size": len(config_raw)},
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "config": {
+            "digest": "sha256:" + config_hash,
+            "size": len(config_raw),
+            "mediaType": "application/vnd.oci.image.config.v1+json",
+        },
     }
     platform_raw = i.canonical(platform)
     platform_hash = hashlib.sha256(platform_raw).hexdigest()
     index = {
         "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.index.v1+json",
         "manifests": [
             {
+                "mediaType": "application/vnd.oci.image.manifest.v1+json",
                 "digest": "sha256:" + platform_hash,
                 "size": len(platform_raw),
                 "platform": {"os": "linux", "architecture": "amd64"},
@@ -681,3 +692,352 @@ def test_b_binding_bootstrap_bound_matches_worker_before_provider():
     raw = i.canonical(m)
     with pytest.raises(i.Stop, match="OBJECT_BOUND"):
         i.contract(raw, hashlib.sha256(raw).hexdigest(), "pre")
+
+
+def chain_post_fixture(fault=None):
+    """Real POST fake adapter; preserve noncanonical originals, no added reader GETs."""
+    import copy
+
+    m, job, session, _ = post_fixture()
+    urls = {
+        key: i.REGISTRY
+        + ("/blobs/sha256:" if key == "config" else "/manifests/sha256:")
+        + m["image"][key]
+        for key in ("index", "platform", "config")
+    }
+    docs = {key: __import__("json").loads(session.get(url).data) for key, url in urls.items()}
+    session.calls.clear()
+    if fault == "source":
+        docs["config"]["config"]["Labels"]["org.opencontainers.image.revision"] = "c" * 40
+    if fault == "os":
+        docs["config"]["os"] = "windows"
+    if fault == "arch":
+        docs["config"]["architecture"] = "arm64"
+    if fault == "config-type":
+        docs["platform"]["config"]["mediaType"] = "wrong/type"
+    if fault == "platform-type":
+        docs["platform"]["mediaType"] = "wrong/type"
+    if fault == "index-type":
+        docs["index"]["mediaType"] = "wrong/type"
+    if fault == "child-type":
+        docs["index"]["manifests"][0]["mediaType"] = "wrong/type"
+    if fault == "config-oversize":
+        docs["config"]["padding"] = "x" * 17000
+    if fault == "total-oversize":
+        docs["config"]["padding"] = "x" * 12000
+        docs["platform"]["padding"] = "x" * 8000
+    import json
+
+    raw = {}
+    raw["config"] = json.dumps(docs["config"], indent=2).encode() + b"\n"
+    docs["platform"]["config"].update(
+        digest="sha256:" + hashlib.sha256(raw["config"]).hexdigest(),
+        size=len(raw["config"]) + (1 if fault == "config-size" else 0),
+    )
+    raw["platform"] = json.dumps(docs["platform"], indent=2).encode() + b"\n"
+    docs["index"]["manifests"][0].update(
+        digest="sha256:" + hashlib.sha256(raw["platform"]).hexdigest(),
+        size=len(raw["platform"]) + (1 if fault == "descriptor-size" else 0),
+    )
+    if fault == "duplicate":
+        docs["index"]["manifests"].append(copy.deepcopy(docs["index"]["manifests"][0]))
+    raw["index"] = json.dumps(docs["index"], indent=2).encode() + b"\n"
+    if fault in {"index-exact", "index-oversize"}:
+        raw["index"] += b" " * ((16384 if fault == "index-exact" else 16385) - len(raw["index"]))
+    m["image"] = {key: hashlib.sha256(value).hexdigest() for key, value in raw.items()}
+    image = "asia-south1-docker.pkg.dev/" + i.REPO + "@sha256:" + m["image"]["index"]
+    c = job["template"]["template"]["containers"][0]
+    c["image"] = image
+    c["env"][1]["value"] = image
+    m["job_template_sha256"] = hashlib.sha256(i.canonical(job["template"])).hexdigest()
+    original = session.get
+
+    def get(url, **kwargs):
+        if url.startswith(i.REGISTRY):
+            session.calls.append(url)
+            key = next(key for key, digest in m["image"].items() if url.endswith(digest))
+            response = Response(200, {})
+            response.data = raw[key] + (b" " if fault == "digest" and key == "index" else b"")
+            return response
+        return original(url, **kwargs)
+
+    session.get = get
+    return m, session, raw
+
+
+@pytest.mark.parametrize("fault", [None, "index-exact"])
+def test_actual_post_retained_original_roundtrip_to_real_launcher(tmp_path, fault):
+    import base64
+    import json
+    import sys
+
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import operate_vertex_targeted_dev as launcher
+
+    m, session, raw = chain_post_fixture(fault)
+    reader = setup(m, session, "post")
+    result = reader.run()
+    calls = list(session.calls)
+    reference = reader.retain_oci_chain(tmp_path)
+    assert session.calls == calls and len([u for u in calls if u.startswith(i.REGISTRY)]) == 3
+    retained = (tmp_path / reference["filename"]).read_bytes()
+    chain = json.loads(retained)
+    assert set(chain) == {"index", "platform", "config"}
+    assert {key: base64.b64decode(value, validate=True) for key, value in chain.items()} == raw
+    assert (
+        hashlib.sha256(retained).hexdigest() == reference["sha256"]
+        and len(retained) == reference["bytes"] <= 24576
+    )
+    assert (tmp_path / reference["filename"]).stat().st_mode & 0o777 == 0o600
+    assert not list(tmp_path.glob("*.pending")) and result["state"] == "UNARMED_METADATA_MATCH"
+    ready = {
+        "image": "asia-south1-docker.pkg.dev/" + i.REPO + "@sha256:" + m["image"]["index"],
+        "runtime_source_commit": m["source_commit"],
+        "image_chain": chain,
+    }
+    assert len(launcher.canonical(ready)) <= 32768
+    assert launcher.execution_image(ready).endswith("@sha256:" + m["image"]["platform"])
+    with pytest.raises(ValueError):
+        launcher.approved(b" " * 32769, "a" * 64)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "digest",
+        "source",
+        "os",
+        "arch",
+        "index-type",
+        "platform-type",
+        "child-type",
+        "config-type",
+        "config-size",
+        "descriptor-size",
+        "duplicate",
+        "index-oversize",
+        "config-oversize",
+        "total-oversize",
+    ],
+)
+def test_actual_post_chain_fault_before_private_output(tmp_path, fault):
+    m, session, _ = chain_post_fixture(fault)
+    reader = setup(m, session, "post")
+    with pytest.raises(i.Stop):
+        reader.run()
+    with pytest.raises(i.Stop):
+        reader.retain_oci_chain(tmp_path)
+    assert not list(tmp_path.iterdir())
+    assert len([u for u in session.calls if u.startswith(i.REGISTRY)]) <= 3
+
+
+@pytest.mark.parametrize("fault", ["tamper", "truncate"])
+def test_retained_internal_bytes_revalidated_before_write(tmp_path, fault):
+    m, session, _ = chain_post_fixture()
+    reader = setup(m, session, "post")
+    reader.run()
+    raw = reader._oci_originals["index"]
+    reader._oci_originals["index"] = raw[:-1] if fault == "truncate" else raw + b" "
+    with pytest.raises(i.Stop):
+        reader.retain_oci_chain(tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "collision",
+        "pending-symlink",
+        "output-symlink",
+        "short-write",
+        "tamper-write",
+        "truncate-write",
+        "fdopen-failure",
+        "file-fsync",
+        "dir-fsync",
+        "final-dir-fsync",
+        "link-failure",
+    ],
+)
+def test_private_output_durability_failures_never_publish_partial(tmp_path, monkeypatch, fault):
+
+    m, session, _ = chain_post_fixture()
+    reader = setup(m, session, "post")
+    reader.run()
+    final = tmp_path / "OCI_CHAIN.private.json"
+    target = tmp_path / "untouched"
+    target.write_bytes(b"old")
+    output = tmp_path
+    if fault == "collision":
+        final.write_bytes(b"original")
+    if fault == "pending-symlink":
+        (tmp_path / "OCI_CHAIN.private.json.pending").symlink_to(target)
+    if fault == "output-symlink":
+        output = tmp_path / "alias"
+        output.symlink_to(tmp_path, target_is_directory=True)
+    original_fdopen = i.os.fdopen
+    if fault in {"short-write", "tamper-write", "truncate-write"}:
+
+        class File:
+            def __init__(self, fd, mode):
+                self.stream = original_fdopen(fd, mode)
+
+            def __enter__(self):
+                self.stream.__enter__()
+                return self
+
+            def __exit__(self, *args):
+                return self.stream.__exit__(*args)
+
+            def __getattr__(self, key):
+                return getattr(self.stream, key)
+
+            def write(self, raw):
+                if fault == "short-write":
+                    return self.stream.write(raw[: len(raw) // 2])
+                if fault == "tamper-write":
+                    return self.stream.write(b"X" + raw[1:])
+                count = self.stream.write(raw)
+                self.stream.truncate(count - 1)
+                return count
+
+        monkeypatch.setattr(i.os, "fdopen", File)
+    if fault == "fdopen-failure":
+        monkeypatch.setattr(
+            i.os, "fdopen", lambda *a, **k: (_ for _ in ()).throw(OSError("private"))
+        )
+    if fault in {"file-fsync", "dir-fsync", "final-dir-fsync"}:
+        original = i.os.fsync
+        calls = []
+
+        def sync(fd):
+            calls.append(fd)
+            if len(calls) == {"file-fsync": 1, "dir-fsync": 2, "final-dir-fsync": 3}[fault]:
+                raise OSError("secret path")
+            return original(fd)
+
+        monkeypatch.setattr(i.os, "fsync", sync)
+    if fault == "link-failure":
+        monkeypatch.setattr(
+            i.os, "link", lambda *a, **kw: (_ for _ in ()).throw(OSError("private"))
+        )
+    with pytest.raises(i.Stop, match="OCI_CHAIN_OUTPUT_STOP"):
+        reader.retain_oci_chain(output)
+    assert target.read_bytes() == b"old"
+    if fault == "collision":
+        assert final.read_bytes() == b"original"
+    elif fault in {"dir-fsync", "final-dir-fsync"}:
+        # Atomic final is complete, but not accepted because durability is unknown.
+        assert (
+            hashlib.sha256(final.read_bytes()).hexdigest()
+            == hashlib.sha256(
+                i.canonical(i.validated_oci_chain(reader._oci_originals, m))
+            ).hexdigest()
+        )
+    else:
+        assert not final.exists()
+    with pytest.raises(i.Stop):
+        reader.retain_oci_chain(output)
+
+
+def configure_private_main(monkeypatch, m, session):
+    import sys
+    import types
+    import requests
+
+    raw = i.canonical(m)
+    pin = hashlib.sha256(raw).hexdigest()
+    for key, value in dict(
+        APPROVED_INSPECTION_HASH=pin,
+        GITHUB_REPOSITORY="trillionlane/tlws-mfindia",
+        GITHUB_REPOSITORY_ID="1403671867",
+        GITHUB_REF="refs/heads/main",
+        GITHUB_RUN_ATTEMPT="1",
+        EXPECTED_WIF_PROVIDER=m["observer_provider"],
+        GITHUB_SHA=m["observer_source_commit"],
+        EXPECTED_PROJECT=i.PROJECT,
+        EXPECTED_WIF_ACCOUNT="tlws-mf-data-deploy-dev@trillionlane-dev.iam.gserviceaccount.com",
+    ).items():
+        monkeypatch.setenv(key, value)
+    events = []
+
+    class Auth:
+        def __init__(self, env):
+            pass
+
+        def command(self, *args):
+            events.append("auth")
+            return "fake-token"
+
+        def revalidate(self):
+            events.append("revalidate")
+
+    monkeypatch.setitem(sys.modules, "fl03_wif_baseline", types.SimpleNamespace(Auth=Auth))
+    session.mount = lambda *a, **k: None
+    session.close = lambda: events.append("close")
+    monkeypatch.setattr(requests, "Session", lambda: session)
+    original = i.Inspector.retain_oci_chain
+
+    def retain(self, output):
+        events.append("retain")
+        return original(self, output)
+
+    monkeypatch.setattr(i.Inspector, "retain_oci_chain", retain)
+    return raw, pin, events
+
+
+@pytest.mark.parametrize("fault", [None, "write-failure", "auth-failure", "pre"])
+def test_actual_main_retains_only_after_auth_and_no_success_on_failure(
+    tmp_path, monkeypatch, fault, capsys
+):
+    import json
+    import sys
+
+    if fault == "pre":
+        m, session = manifest(), Session()
+    else:
+        m, session, _ = chain_post_fixture()
+    raw, pin, events = configure_private_main(monkeypatch, m, session)
+    if fault == "write-failure":
+        monkeypatch.setattr(
+            i.os, "fsync", lambda fd: (_ for _ in ()).throw(OSError("TOKEN_secret"))
+        )
+    if fault == "auth-failure":
+
+        def stop(self):
+            raise ValueError("TOKEN_secret")
+
+        monkeypatch.setattr(sys.modules["fl03_wif_baseline"].Auth, "revalidate", stop)
+    path = tmp_path / "manifest"
+    path.write_bytes(raw)
+    out = tmp_path / "private"
+    code = i.main(
+        [
+            "--phase",
+            m["phase"],
+            "--manifest",
+            str(path),
+            "--manifest-sha256",
+            pin,
+            "--output",
+            str(out),
+        ]
+    )
+    receipt = json.loads((out / "RECEIPT.json").read_bytes())
+    assert code == (1 if fault in {"write-failure", "auth-failure"} else 0)
+    captured = capsys.readouterr()
+    assert not captured.out and not captured.err
+    assert (
+        "TOKEN_secret" not in (out / "RECEIPT.json").read_text()
+        and "fake-token" not in (out / "RECEIPT.json").read_text()
+    )
+    if fault is None:
+        assert events.index("revalidate") < events.index("retain")
+        assert set(receipt["oci_chain"]) == {"filename", "sha256", "bytes"}
+        assert (out / "OCI_CHAIN.private.json").is_file()
+    else:
+        assert "oci_chain" not in receipt and not (out / "OCI_CHAIN.private.json").exists()
+        if fault == "pre":
+            assert "retain" not in events
+        else:
+            assert receipt["state"] not in {"EXPECTED_SETUP_ABSENCE", "UNARMED_METADATA_MATCH"}

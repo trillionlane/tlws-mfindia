@@ -55,3 +55,29 @@ Known name/UID/job/image values are format/length checked; no error bodies, toke
 environment values or arbitrary provider JSON. Worker emits fixed stage/HTTP-class/
 key-presence diagnostics to platform logs, not additional GCS ledger writes (43cap).
 Execution observation and worker stdout are NOT validated extraction results.
+
+
+## Retained POST OCI originals (observer-only)
+
+POST now retains the exact already-read raw OCI index, linux/amd64 platform manifest
+and config only after digest/descriptor/media-type/size/source/OS/architecture checks.
+Each original is at most16384bytes; Base64 canonical envelope at most24576bytes.
+After Auth.revalidate, the existing private output directory receives create-only
+mode0600 `OCI_CHAIN.private.json`, exactly three Base64 strings keyed index/platform/config.
+No raw-document JSON reserialization, extra GET, auth, workflow input or permission.
+The receipt contains only fixed filename, SHA-256 and bytes reference. Existing private
+artifact upload already covers that directory; raw proof must not enter public logs.
+
+A capped local pending file is flushed/fsynced/read-back checked, then hard-linked
+without overwrite to the final name and directory-fsynced. Final output is never a
+partially written file. Collisions/short write/tamper/truncation/fsync/publish errors
+STOP/nonzero, no success receipt or READY follow-on; failed/pending artifacts remain
+untrusted evidence and cannot be reused/overwritten. Successful pending-file cleanup
+is local housekeeping, never cloud rollback or removal of historical objects.
+
+Copy exact file JSON to independently reviewed READY.image_chain only after actual
+POST artifact review. The24576component cap reserves headroom, not proof all actual
+READY fields fit: actual full canonical READY must pass existing32768byte launcher
+cap before protected pin/dispatch. Runtime eight source blobs and worker unchanged;
+observer provenance advances independently, with byte proof before image/plan reuse.
+No B operation authority follows from proof retention or source approval.

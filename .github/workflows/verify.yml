@@ -292,7 +292,11 @@ jobs:
       - name: Build production image
         id: original_3
         if: ${{ needs.plan.outputs.mode != 'docs' }}
-        run: docker build --build-arg VCS_REF=${{ github.sha }} --tag tlws-mf-data:${{ github.sha }} .
+        run: |
+          set -euo pipefail
+          python scripts/verify_ci_build_supply.py
+          export DOCKER_CONFIG="$RUNNER_TEMP/ci-build-supply/client"
+          docker build --build-arg VCS_REF=${{ github.sha }} --tag tlws-mf-data:${{ github.sha }} .
 
       - name: Verify production image contents and user
         id: original_4
