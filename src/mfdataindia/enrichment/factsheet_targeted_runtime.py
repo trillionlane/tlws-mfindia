@@ -13,7 +13,8 @@ from mfdataindia.enrichment import factsheet_targeted as targeted, factsheet_ver
 from mfdataindia.review.policy import fingerprint
 
 PROFILE = targeted.FORMAT
-JOB = "tlws-mf-amc-reader-targeted-dev-a"
+JOB = "tlws-mf-amc-reader-targeted-dev-b"
+OPERATION = "op-amcreader-targeted-20261216b"
 MODEL = targeted.MODEL
 ENDPOINT = v.ENDPOINT
 MAX_RPC = 20
@@ -156,6 +157,7 @@ def prepare_plan(operation_id, cases, *, runtime_identity):
         == expected
     )
     require(len({case["id"] for case in cases}) == 10)
+    require(operation_id == OPERATION)
     plan = {
         "format": "amc-targeted-source-plan-v1",
         "profile": PROFILE,
@@ -224,6 +226,7 @@ def execute(
     from copy import deepcopy
     from mfdataindia.enrichment import factsheet_vertex_run as runner
 
+    require(plan.get("operation_id") == OPERATION)
     plan, cases = deepcopy(plan), deepcopy(cases)
     kwargs = {} if monotonic is None else {"monotonic": monotonic}
     result = runner.execute_reviewed(

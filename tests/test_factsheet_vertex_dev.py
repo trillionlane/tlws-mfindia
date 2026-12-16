@@ -163,7 +163,11 @@ def test_invalid_runtime_stops_before_auth_or_storage(monkeypatch, tmp_path, cap
     if bad in {"window-too-long", "window-too-short", "window-reversed"}:
         r["start_window_end"] = (
             dev.parse_time(r["start_window_start"])
-            + timedelta(seconds={"window-too-long": 3601, "window-too-short": 120, "window-reversed": -1}[bad])
+            + timedelta(
+                seconds={"window-too-long": 3601, "window-too-short": 120, "window-reversed": -1}[
+                    bad
+                ]
+            )
         ).strftime("%Y-%m-%dT%H:%M:%SZ")
     if bad == "window-incomplete":
         r["start_window_end"] = None
@@ -296,7 +300,8 @@ def test_actual_execute_main_complete_chain_and_reentry_no_provider_replay(
     assert all(unquote(u.rsplit("/", 1)[1]).startswith(prefix + "inputs/") for u, _ in http.gets)
     assert all(
         options["params"]["name"].startswith(prefix + "ledger/")
-        for u, options in http.posts if "storage.googleapis.com" in u
+        for u, options in http.posts
+        if "storage.googleapis.com" in u
     )
     assert result["paid_submissions"] == 9 and result["known_response_count"] == 9
     assert result["state"] == "COMPLETED_CANDIDATES_ONLY" and result["facts_accepted"] is False
@@ -576,3 +581,125 @@ with process_wall(.05,c):
         assert out["effect"] == effect and out["reason"] == "PROCESS_DEADLINE"
     else:
         assert not result.stderr
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "identity",
+        "generation",
+        "size",
+        "hold",
+        "name",
+        "bucket",
+        "metadata_bound",
+        "metadata_json",
+        "metadata_status",
+        "media_status",
+        "redirect",
+        "short",
+        "long",
+        "hash",
+        "timeout",
+    ],
+)
+def test_b_binding_actual_storage_exact_generation_once(fault):
+    from types import SimpleNamespace
+    from mfdataindia.enrichment import factsheet_targeted_runtime as target
+
+    raw = b'{"synthetic":true}'
+    pin = hashlib.sha256(raw).hexdigest()
+    name = "amc-reader-vertex/targeted-v1/" + target.OPERATION + "/binding/runtime.json"
+    meta = dict(
+        bucket=runner.ARCHIVE_BUCKET,
+        name=name,
+        generation="123",
+        size=str(len(raw)),
+        temporaryHold=True,
+    )
+    if fault in {"generation", "size", "name", "bucket"}:
+        meta[fault] = "wrong"
+    if fault == "hold":
+        meta["temporaryHold"] = False
+
+    class R:
+        def __init__(self, value, status=200):
+            self.raw = SimpleNamespace(read=lambda n, **kw: value[:n])
+            self.status_code = status
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+    calls = []
+
+    def get(url, **kw):
+        calls.append((url, kw))
+        assert kw["params"]["generation"] == "123" and kw["allow_redirects"] is False
+        assert kw["timeout"] == (5, 15) and kw["stream"] is True
+        assert url.endswith("binding%2Fruntime.json")
+        if fault == "timeout":
+            raise TimeoutError("secret token")
+        if len(calls) == 1:
+            value = (
+                b"x" * 16385
+                if fault == "metadata_bound"
+                else b"["
+                if fault == "metadata_json"
+                else v.canonical(meta)
+            )
+            return R(value, 403 if fault == "metadata_status" else 200)
+        content = (
+            b"x"
+            if fault == "short"
+            else raw + b"!"
+            if fault == "long"
+            else b"x" * len(raw)
+            if fault == "hash"
+            else raw
+        )
+        return R(content, 302 if fault == "redirect" else 403 if fault == "media_status" else 200)
+
+    access = SimpleNamespace(
+        email="wrong" if fault == "identity" else runner.IDENTITY, token="synthetic-token"
+    )
+    storage = dev.Storage.__new__(dev.Storage)
+    storage.access = access
+    storage.profile = target.PROFILE
+    storage.prefix = "amc-reader-vertex/targeted-v1/" + target.OPERATION + "/"
+    storage.session = SimpleNamespace(get=get)
+    if fault is None:
+        assert storage.binding("123", len(raw), pin) == raw
+        assert len(calls) == 2
+    else:
+        with pytest.raises(Exception):
+            storage.binding("123", len(raw), pin)
+        assert len(calls) <= 2
+    with pytest.raises(Exception):
+        storage.binding("123", len(raw), pin)
+    assert len(calls) <= 2
+
+
+@pytest.mark.parametrize("bad", ["generation", "size", "pin", "operation", "profile"])
+def test_b_binding_bad_pins_no_http(bad):
+    from types import SimpleNamespace
+    from mfdataindia.enrichment import factsheet_targeted_runtime as target
+
+    storage = dev.Storage.__new__(dev.Storage)
+    storage.profile = target.PROFILE
+    storage.prefix = "amc-reader-vertex/targeted-v1/" + target.OPERATION + "/"
+    storage.access = SimpleNamespace(email=runner.IDENTITY)
+    storage.session = SimpleNamespace(get=lambda *a, **k: pytest.fail("HTTP before pins"))
+    if bad == "operation":
+        storage.prefix = "amc-reader-vertex/targeted-v1/op-amcreader-targeted-20261214a/"
+    if bad == "profile":
+        storage.profile = "legacy"
+    with pytest.raises(Exception):
+        storage.binding(
+            "0" if bad == "generation" else "123",
+            0 if bad == "size" else 2,
+            "bad" if bad == "pin" else "a" * 64,
+        )

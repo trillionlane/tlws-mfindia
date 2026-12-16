@@ -335,6 +335,86 @@ class Storage:
         self.prefix = prefix
         self.creates = 0
 
+    def binding(self, generation, size, pin):
+        """Fixed B metadata and media once; never list/current-name/fallback."""
+        require(
+            self.profile == "amc-targeted-source-question-v1"
+            and self.prefix == "amc-reader-vertex/targeted-v1/op-amcreader-targeted-20261216b/",
+            "BINDING_TARGET_INVALID",
+        )
+        require(
+            isinstance(generation, str)
+            and re.fullmatch(r"[1-9][0-9]*", generation)
+            and type(size) is int
+            and 0 < size <= 32768
+            and isinstance(pin, str)
+            and re.fullmatch(r"[0-9a-f]{64}", pin),
+            "BINDING_PIN_INVALID",
+        )
+        require(self.access.email == runner.IDENTITY, "BINDING_IDENTITY_INVALID")
+        require(not getattr(self, "binding_started", False), "BINDING_ATTEMPT_SPENT")
+        self.binding_started = True
+        name = self.prefix + "binding/runtime.json"
+        url = (
+            "https://storage.googleapis.com/storage/v1/b/"
+            + runner.ARCHIVE_BUCKET
+            + "/o/"
+            + quote(name, safe="")
+        )
+        context = getattr(self, "binding_context", {})
+        context["stage"] = "bootstrap_metadata"
+        with self.session.get(
+            url,
+            params={"generation": generation},
+            headers={"Authorization": "Bearer " + self.access.token},
+            timeout=(5, 15),
+            allow_redirects=False,
+            stream=True,
+        ) as response:
+            context["http_class"] = (
+                str(response.status_code // 100) + "xx"
+                if type(response.status_code) is int and 100 <= response.status_code <= 599
+                else "UNKNOWN"
+            )
+            require(response.status_code == 200, "BINDING_METADATA_UNCONFIRMED")
+            raw = response.raw.read(16385, decode_content=True)
+            require(len(raw) <= 16384, "BINDING_METADATA_BOUND")
+            from mfdataindia.enrichment.local_factsheets import _json
+
+            meta = _json(raw)
+            context["metadata_fields"] = {
+                key: key in meta
+                for key in ("bucket", "name", "generation", "size", "temporaryHold")
+            }
+            require(
+                meta.get("bucket") == runner.ARCHIVE_BUCKET
+                and meta.get("name") == name
+                and meta.get("generation") == generation
+                and meta.get("size") == str(size)
+                and meta.get("temporaryHold") is True,
+                "BINDING_METADATA_INVALID",
+            )
+        context["stage"] = "bootstrap_media"
+        with self.session.get(
+            url,
+            params={"alt": "media", "generation": generation},
+            headers={"Authorization": "Bearer " + self.access.token},
+            timeout=(5, 15),
+            allow_redirects=False,
+            stream=True,
+        ) as response:
+            context["http_class"] = (
+                str(response.status_code // 100) + "xx"
+                if type(response.status_code) is int and 100 <= response.status_code <= 599
+                else "UNKNOWN"
+            )
+            require(response.status_code == 200, "BINDING_MEDIA_UNCONFIRMED")
+            raw = response.raw.read(size + 1, decode_content=True)
+            require(
+                len(raw) == size and hashlib.sha256(raw).hexdigest() == pin, "BINDING_BYTES_INVALID"
+            )
+        return raw
+
     def inputs(self, runtime):
         content = {}
         for row in runtime["inputs"]:

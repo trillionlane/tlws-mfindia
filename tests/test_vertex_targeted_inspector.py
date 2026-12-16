@@ -19,12 +19,12 @@ def manifest():
         project=i.PROJECT,
         job=i.JOB,
         service_account=i.SA,
-        operation="op-amcreader-targeted-20980101a",
+        operation="op-amcreader-targeted-20261216b",
         source_commit="a" * 40,
         image=None,
         objects=[
             {
-                "name": "amc-reader-vertex/targeted-v1/op-amcreader-targeted-20980101a/inputs/"
+                "name": "amc-reader-vertex/targeted-v1/op-amcreader-targeted-20261216b/inputs/"
                 + name,
                 "generation": None,
                 "size": None,
@@ -34,7 +34,7 @@ def manifest():
             for name in i.INPUT_NAMES
         ],
         binding_object={
-            "name": "amc-reader-vertex/targeted-v1/op-amcreader-targeted-20980101a/binding/runtime.json",
+            "name": "amc-reader-vertex/targeted-v1/op-amcreader-targeted-20261216b/binding/runtime.json",
             "generation": None,
             "size": None,
             "crc32c": None,
@@ -303,6 +303,7 @@ def post_fixture():
         "parallelism": 1,
         "template": {
             "maxRetries": 0,
+            "executionEnvironment": "EXECUTION_ENVIRONMENT_GEN2",
             "timeout": "1500s",
             "serviceAccount": i.SA,
             "containers": [
@@ -310,6 +311,7 @@ def post_fixture():
                     "image": image,
                     "command": ["python", "-m", "mfdataindia.enrichment.factsheet_targeted_worker"],
                     "args": ["--help"],
+                    "resources": {"limits": {"cpu": "1", "memory": "1Gi"}},
                     "env": [
                         {"name": "DEPLOYMENT_GIT_SHA", "value": m["source_commit"]},
                         {"name": "MFDATA_VERTEX_IMAGE", "value": image},
@@ -318,21 +320,6 @@ def post_fixture():
             ],
         },
     }
-    template["template"]["volumes"] = [
-        {
-            "name": "targeted-runtime-binding",
-            "gcs": {
-                "bucket": i.BUCKET,
-                "readOnly": True,
-                "mountOptions": [
-                    "only-dir=amc-reader-vertex/targeted-v1/" + m["operation"] + "/binding"
-                ],
-            },
-        }
-    ]
-    template["template"]["containers"][0]["volumeMounts"] = [
-        {"name": "targeted-runtime-binding", "mountPath": "/private"}
-    ]
     m["job_template_sha256"] = hashlib.sha256(i.canonical(template)).hexdigest()
     job = {
         "name": i.JOB,
@@ -616,26 +603,16 @@ def test_exact_binding_mount_independent_of_template_hash(bad):
     m, job, session, _ = post_fixture()
     t = job["template"]["template"]
     c = t["containers"][0]
-    if bad == "missing":
-        del t["volumes"]
-    elif bad == "writable":
-        t["volumes"][0]["gcs"]["readOnly"] = False
-    elif bad == "wrong-dir":
-        t["volumes"][0]["gcs"]["mountOptions"] = ["only-dir=wrong"]
-    elif bad == "extra-option":
-        t["volumes"][0]["gcs"]["mountOptions"].append("implicit-dirs")
-    elif bad == "wrong-bucket":
-        t["volumes"][0]["gcs"]["bucket"] = "wrong"
-    elif bad == "extra-volume":
-        t["volumes"].append({"name": "other", "gcs": {"bucket": i.BUCKET}})
-    elif bad == "missing-mount":
-        del c["volumeMounts"]
-    elif bad == "extra-mount":
-        c["volumeMounts"].append({"name": "other", "mountPath": "/other"})
-    elif bad == "wrong-path":
-        c["volumeMounts"][0]["mountPath"] = "/elsewhere"
+    if bad == "armed":
+        c["args"] = ["--binding-generation", "123"]
+    elif "mount" in bad or bad == "wrong-path":
+        c["volumeMounts"] = (
+            [] if bad == "missing-mount" else [{"name": "unapproved", "mountPath": "/private"}]
+        )
     else:
-        c["args"] = ["--binding", "/private/runtime.json", "--approved-binding-sha256", "e" * 64]
+        t["volumes"] = (
+            [] if bad == "missing" else [{"name": "unapproved", "gcs": {"readOnly": False}}]
+        )
     m["job_template_sha256"] = hashlib.sha256(i.canonical(job["template"])).hexdigest()
     with pytest.raises(i.Stop):
         setup(m, session, "post").run()
@@ -696,3 +673,11 @@ def test_post_terminal_success_without_ready_diagnostics():
     m, j, session, _ = post_fixture()
     j["conditions"] = [{"type": "ResourcesAvailable", "state": "CONDITION_SUCCEEDED"}]
     assert setup(m, session, "post").run()["state"] == "UNARMED_METADATA_MATCH"
+
+
+def test_b_binding_bootstrap_bound_matches_worker_before_provider():
+    m = manifest()
+    m["binding_object"]["size"] = 32769
+    raw = i.canonical(m)
+    with pytest.raises(i.Stop, match="OBJECT_BOUND"):
+        i.contract(raw, hashlib.sha256(raw).hexdigest(), "pre")

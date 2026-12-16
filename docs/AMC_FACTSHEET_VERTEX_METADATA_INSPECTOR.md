@@ -1,3 +1,5 @@
+> Historical A protocol sections are retained below for evidence. For candidate B, the final “Closed source candidate B” section is authoritative; old mount/file CLI is rejected. No live setup authority is granted here.
+
 # Local metadata inspector
 
 Closed fixed targeted Job GET-only observer using the existing protected mf-data-dev WIF credential-file binding. Inspector dispatch checks a separately hash-approved manifest's exact observer provider and source before WIF; existing FL03 modes retain their prior routing. Proxy download and collector execution are unreachable in inspector mode. Only RECEIPT.json goes into its new fixed output directory; manifest and credentials remain outside uploaded evidence.
@@ -13,3 +15,43 @@ Exactly eleven input names are source-owned from the reviewed ten-slot roster: C
 PRE and POST are separate immutable, phase-bound manifests with distinct approved raw digests. The single protected mf-data-dev approval variable is explicitly set to the reviewed PRE digest for PRE, then only after setup to the separately reviewed POST digest. Preserve both originals/receipts. PRE may leave image, Job receipt and generations unknown; it never requires future setup values. No existing independent manifest approval pin was found in the inspected source; no channel is provisioned by this patch. Minimum later configuration is one environment-scoped approval-variable binding per phase, with origin/value independently read back and repository-level shadowing excluded. No generic approval service, permission resolver or model-spend grant is introduced. Owner model-use approval does not bypass these source/setup/operation gates.
 
 Confirmed worker44a interface: exactly one volume targeted-runtime-binding, gcs bucket tlws_mf_data_source/readOnly=true/mountOptions exactly [only-dir=amc-reader-vertex/targeted-v1/<operation>/binding], and one mount at /private. POST checks this independently of the approved template hash; no extra volumes/mounts/options. Separate manifest binding_object pins binding/runtime.json name/generation/size/CRC/SHA alongside the unchanged11 input roster. PRE absence is expected; POST requires exact metadata for all12 objects. SHA remains approved-manifest source binding, not content-read proof. Default --help remains unarmed; a later independently authorized etag-bound RunJob override uses /private/runtime.json. No override is executed here. Operation is unused before staging; after staging the approved inputs/binding are expected, but ledger/operation.json must remain absent. No whole-prefix-empty requirement after staging. GCS FUSE does not pin generation: window immutability and reviewed byte hash remain separate execution gates.
+
+
+## Closed source candidate B — exact-generation bootstrap
+
+This successor supports only proposed `tlws-mf-amc-reader-targeted-dev-b` and
+`op-amcreader-targeted-20261216b`. It allocates no resources or execution authority.
+The spent A Job/execution/reservation, held binding and source receipts remain immutable.
+No A restart, reservation reset, alternate identity or FUSE fallback is supported.
+
+The future help-only template has NO volumes or volumeMounts. The worker CLI is
+`python -m mfdataindia.enrichment.factsheet_targeted_worker --binding-generation <positive-decimal> --binding-size <1..32768> --approved-binding-sha256 <64hex>`.
+Bucket and B binding object name are fixed in source, not caller URL/path options.
+Independent pins and Job/task selectors precede attached auth. One attached identity
+and Storage session perform exact-generation held metadata then bounded media GET,
+checking generation/size/hold/hash before binding parse/input/ledger/provider.
+One 1500-second wall includes auth and all work; no retry or nested timer reset.
+
+Protected SETUP recipe digest approves the entire CREATE body. Manifest
+`job_template_sha256` approves ONLY the complete observed GEN2 no-mount template;
+it is not the CREATE request hash. Exact readback shape/values AND that independent
+hash are required. Provider defaults outside that shape produce observation+STOP.
+No old B0/967 pin bridge, self-hash approval or generic default normalization.
+
+New runtime/dev source hashes require provider-free plan regeneration preserving
+all ten question/count/generate byte payloads; wrapper, source/image/installed-worker,
+Job template and PRE/POST/ready approval pins must be reviewed afresh. No oldc2f
+image relabel, future generation/etag/UID invention or automatic launch.
+
+Ready must include `runtime_source_commit` plus protected `image_chain` with base64
+original raw OCI index/platform/config bytes. Digests, media types, descriptor sizes,
+unique linux/amd64 child and config source label bind the execution child to the
+pinned index. Unrelated digests/tags or missing/substituted chains stop. This source
+contract does not prove the old UNKNOWN incident cause without exact rawv2 evidence.
+
+Launcher retains create-only bounded redacted `targeted-observations/OBSERVATION_??.json`
+before guard failures; workflow always uploads only that fixed allowlist for2days.
+Known name/UID/job/image values are format/length checked; no error bodies, token,
+environment values or arbitrary provider JSON. Worker emits fixed stage/HTTP-class/
+key-presence diagnostics to platform logs, not additional GCS ledger writes (43cap).
+Execution observation and worker stdout are NOT validated extraction results.

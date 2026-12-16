@@ -24,9 +24,13 @@ ACTIONS = {
     "create-binding",
 }
 WRITES = {"create-input", "create-job", "create-binding"}
-REQUEST_TEMPLATE_SHA256 = "b0fa8de546ee7d7f32fe999911d11a587a6fffd831f0228449fedc9d5581fc7e"
-# Closed observed provider shape: original request plus exactly the GEN2 task field.
-OBSERVED_GEN2_TEMPLATE_SHA256 = "967685db9bf1945682b4f2b386b9da851e373d3a1f7b122dfe7be482d36912e8"
+HISTORICAL_A_REQUEST_TEMPLATE_SHA256 = (
+    "b0fa8de546ee7d7f32fe999911d11a587a6fffd831f0228449fedc9d5581fc7e"
+)
+# Historical A pins only; never approval/acceptance authority for candidate B.
+HISTORICAL_A_OBSERVED_GEN2_TEMPLATE_SHA256 = (
+    "967685db9bf1945682b4f2b386b9da851e373d3a1f7b122dfe7be482d36912e8"
+)
 API = "https://api.github.com/repos/trillionlane/tlws-mfindia/actions/artifacts"
 JOB_URL = "https://run.googleapis.com/v2/" + i.JOB
 BUCKET_URL = "https://storage.googleapis.com/storage/v1/b/" + i.BUCKET
@@ -157,18 +161,21 @@ def payload(r, m):
 def validate_template(template, m, prefix, *, readback=False):
     need(type(readback) is bool, "JOB_SCOPE")
     need(
+        isinstance(m["job_template_sha256"], str) and re.fullmatch(i.SHA, m["job_template_sha256"]),
+        "JOB_PIN",
+    )
+    need(
         isinstance(template, dict) and set(template) == {"taskCount", "parallelism", "template"},
         "JOB_SCOPE",
     )
     t = template["template"]
-    fields = {"serviceAccount", "maxRetries", "timeout", "containers", "volumes"}
+    fields = {"serviceAccount", "maxRetries", "timeout", "containers"}
     gen2 = readback
     need(set(t) == fields | ({"executionEnvironment"} if gen2 else set()), "JOB_SCOPE")
     actual_pin = digest(i.canonical(template))
     if gen2:
         need(
-            t["executionEnvironment"] == "EXECUTION_ENVIRONMENT_GEN2"
-            and actual_pin == OBSERVED_GEN2_TEMPLATE_SHA256,
+            t["executionEnvironment"] == "EXECUTION_ENVIRONMENT_GEN2",
             "JOB_SCOPE",
         )
     need(
@@ -181,23 +188,9 @@ def validate_template(template, m, prefix, *, readback=False):
         and t["serviceAccount"] == i.SA,
         "JOB_SCOPE",
     )
-    need(
-        t["volumes"]
-        == [
-            {
-                "name": "targeted-runtime-binding",
-                "gcs": {
-                    "bucket": i.BUCKET,
-                    "readOnly": True,
-                    "mountOptions": ["only-dir=" + prefix + "binding"],
-                },
-            }
-        ],
-        "JOB_SCOPE",
-    )
     need(len(t["containers"]) == 1, "JOB_SCOPE")
     c = t["containers"][0]
-    need(set(c) == {"image", "command", "args", "env", "volumeMounts", "resources"}, "JOB_SCOPE")
+    need(set(c) == {"image", "command", "args", "env", "resources"}, "JOB_SCOPE")
     need(
         m["image"] is not None
         and c["image"] == "asia-south1-docker.pkg.dev/" + i.REPO + "@sha256:" + m["image"]["index"],
@@ -217,15 +210,11 @@ def validate_template(template, m, prefix, *, readback=False):
         "JOB_SCOPE",
     )
     need(
-        c["volumeMounts"] == [{"name": "targeted-runtime-binding", "mountPath": "/private"}]
-        and c["resources"] == {"limits": {"cpu": "1", "memory": "1Gi"}},
+        c["resources"] == {"limits": {"cpu": "1", "memory": "1Gi"}},
         "JOB_SCOPE",
     )
-    need(
-        actual_pin == (OBSERVED_GEN2_TEMPLATE_SHA256 if readback else REQUEST_TEMPLATE_SHA256)
-        and actual_pin == m["job_template_sha256"],
-        "JOB_PIN",
-    )
+    if readback:
+        need(actual_pin == m["job_template_sha256"], "JOB_PIN")
 
 
 def github(session, env, url):
@@ -294,7 +283,7 @@ class Cloud:
             self.gets.add(metadata_url(row))
         self.posts = {
             UPLOAD,
-            "https://run.googleapis.com/v2/projects/trillionlane-dev/locations/asia-south1/jobs?jobId=tlws-mf-amc-reader-targeted-dev-a",
+            "https://run.googleapis.com/v2/projects/trillionlane-dev/locations/asia-south1/jobs?jobId=tlws-mf-amc-reader-targeted-dev-b",
         }
 
     def exact_generation(self, row, generation):
@@ -495,7 +484,7 @@ def perform(r, m, prefix, cloud, root):
     cloud.mutated = True
     obj = cloud.request(
         "POST",
-        "https://run.googleapis.com/v2/projects/trillionlane-dev/locations/asia-south1/jobs?jobId=tlws-mf-amc-reader-targeted-dev-a",
+        "https://run.googleapis.com/v2/projects/trillionlane-dev/locations/asia-south1/jobs?jobId=tlws-mf-amc-reader-targeted-dev-b",
         body,
     )
     name = obj.get("name", "")
