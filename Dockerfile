@@ -1,4 +1,4 @@
-FROM python:3.12-slim-trixie AS build
+FROM docker.io/library/python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS build
 
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -13,7 +13,7 @@ COPY src ./src
 RUN uv sync --frozen --no-dev --no-editable --no-cache
 
 
-FROM python:3.12-slim-trixie AS runtime
+FROM docker.io/library/python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS runtime
 
 ARG VCS_REF
 LABEL org.opencontainers.image.revision=$VCS_REF
