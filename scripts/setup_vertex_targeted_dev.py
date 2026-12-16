@@ -421,13 +421,13 @@ def perform(r, m, prefix, cloud, root):
             "sha256_basis": "APPROVED_SOURCE_MANIFEST_NOT_CONTENT_READ",
         }
     if action == "reconcile-job":
-        return job_readback(cloud, m, prefix)
+        return job_readback(cloud, m, prefix, root)
     if action in {"create-input", "create-binding"}:
         data, row = payload(r, m)
         metadata = {"name": row["name"]}
         if action == "create-binding":
             perform({**r, "action": "read-bucket"}, m, prefix, cloud, root)
-            observed = job_readback(cloud, m, prefix)
+            observed = job_readback(cloud, m, prefix, root)
             need(
                 observed.get("uid") == m["job_uid"] and observed.get("etag") == m["job_etag"],
                 "JOB_READBACK",
@@ -500,7 +500,7 @@ def perform(r, m, prefix, cloud, root):
         need(obj.get("name") == name, "OPERATION_UNKNOWN")
         if obj.get("done") is True:
             need("error" not in obj, "OPERATION_FAILED")
-            result = job_readback(cloud, m, prefix)
+            result = job_readback(cloud, m, prefix, root)
             need(result["state"] == "UNARMED_JOB_OBSERVED", "JOB_READBACK")
             return result
         time.sleep(1)
@@ -508,8 +508,127 @@ def perform(r, m, prefix, cloud, root):
     raise i.Stop("OPERATION_TIMEOUT")
 
 
-def job_readback(cloud, m, prefix):
+def record_job_observation(root, obj):
+    need(type(obj) is dict, "JOB_DIAGNOSTIC_INVALID")
+    absent = obj.get("$absent") is True
+    observation = {"format": "targeted-job-observation-v1", "absent": absent}
+    if not absent:
+        fields = (
+            "name",
+            "uid",
+            "etag",
+            "generation",
+            "observedGeneration",
+            "reconciling",
+            "executionCount",
+        )
+        observation["fields"] = {}
+        for key in fields:
+            if key not in obj:
+                observation["fields"][key] = {"present": False}
+                continue
+            value = obj[key]
+            need(
+                type(value) in (str, int, bool) and (type(value) is not str or len(value) <= 256),
+                "JOB_DIAGNOSTIC_INVALID",
+            )
+            if key == "name" and value != i.JOB:
+                value = "UNEXPECTED_JOB_NAME"
+            observation["fields"][key] = {
+                "present": True,
+                "type": type(value).__name__,
+                "value": value,
+            }
+        terminal = obj.get("terminalCondition")
+        observation["terminal"] = {
+            "present": "terminalCondition" in obj,
+            "type": type(terminal).__name__,
+        }
+        if type(terminal) is dict:
+            for key in ("type", "state"):
+                value = terminal.get(key)
+                need(
+                    value is None or (type(value) is str and len(value) <= 128),
+                    "JOB_DIAGNOSTIC_INVALID",
+                )
+                observation["terminal"][key] = (
+                    value
+                    if value
+                    in {
+                        None,
+                        "Ready",
+                        "CONDITION_SUCCEEDED",
+                        "CONDITION_FAILED",
+                        "CONDITION_PENDING",
+                        "CONDITION_RECONCILING",
+                        "CONDITION_STATE_UNSPECIFIED",
+                    }
+                    else "UNRECOGNIZED"
+                )
+        template = obj.get("template")
+        observation["template_sha256"] = (
+            digest(i.canonical(template)) if type(template) is dict else None
+        )
+        # Fixed schema paths only: never copy arbitrary provider keys or values.
+        paths = (
+            "template",
+            "template.template",
+            "template.taskCount",
+            "template.parallelism",
+            "template.template.serviceAccount",
+            "template.template.maxRetries",
+            "template.template.timeout",
+            "template.template.containers",
+            "template.template.volumes",
+        )
+        shape = {}
+        for path in paths:
+            value = obj
+            present = True
+            for key in path.split("."):
+                if type(value) is not dict or key not in value:
+                    present = False
+                    break
+                value = value[key]
+            shape[path] = {"present": present, "type": type(value).__name__ if present else None}
+        observation["shape"] = shape
+        task = template.get("template") if type(template) is dict else None
+        containers = task.get("containers", []) if type(task) is dict else []
+        need(type(containers) is list and len(containers) <= 8, "JOB_DIAGNOSTIC_INVALID")
+        names = []
+        container_shapes = []
+        for container in containers:
+            need(type(container) is dict, "JOB_DIAGNOSTIC_INVALID")
+            container_shapes.append(
+                {
+                    key: {
+                        "present": key in container,
+                        "type": type(container[key]).__name__ if key in container else None,
+                    }
+                    for key in ("image", "command", "args", "env", "volumeMounts", "resources")
+                }
+            )
+            env = container.get("env", [])
+            need(type(env) is list and len(env) <= 128, "JOB_DIAGNOSTIC_INVALID")
+            group = []
+            for entry in env:
+                need(
+                    type(entry) is dict
+                    and type(entry.get("name")) is str
+                    and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", entry["name"]),
+                    "JOB_DIAGNOSTIC_INVALID",
+                )
+                group.append(entry["name"])
+            names.append(group)
+        observation["environment_names"] = names
+        observation["container_shapes"] = container_shapes
+    need(len(i.canonical(observation)) <= 16384, "JOB_DIAGNOSTIC_BOUND")
+    store(root, "JOB_OBSERVATION.json", observation)
+
+
+def job_readback(cloud, m, prefix, root):
     obj = cloud.request("GET", JOB_URL)
+    record_job_observation(root, obj)
     if obj.get("$absent"):
         return {"state": "NOT_FOUND_READ_ONLY_NO_REPOST"}
     need(

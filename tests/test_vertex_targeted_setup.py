@@ -712,6 +712,7 @@ def test_terminal_job_readback_rejects_misleading_subresource(tmp_path, terminal
             cloud,
             r["manifest"],
             "amc-reader-vertex/targeted-v1/" + r["manifest"]["operation"] + "/",
+            tmp_path,
         )
 
 
@@ -726,6 +727,61 @@ def test_job_terminal_success_without_subresource_ready(tmp_path):
             cloud,
             r["manifest"],
             "amc-reader-vertex/targeted-v1/" + r["manifest"]["operation"] + "/",
+            tmp_path,
         )["state"]
         == "UNARMED_JOB_OBSERVED"
     )
+
+
+def test_failed_guard_retains_redacted_job_observation(tmp_path):
+    r = recipe("create-job")
+    j = job(r)
+    j["uid"] = "wrong"
+    j["terminalCondition"]["state"] = "CONDITION_FAILED"
+    j["terminalCondition"]["message"] = "PRIVATE_SECRET_ERROR"
+    j["template"]["template"]["containers"][0]["env"].append(
+        {"name": "SECRET_ENV", "value": "PRIVATE_SECRET_VALUE"}
+    )
+    cloud = s.Cloud(Auth(), Session([Response(j)]), r["manifest"])
+    with pytest.raises(s.i.Stop):
+        s.job_readback(cloud, r["manifest"], "unused", tmp_path)
+    raw = (tmp_path / "JOB_OBSERVATION.json").read_bytes()
+    assert b"SECRET_ENV" in raw and b"PRIVATE_SECRET" not in raw and len(raw) <= 16384
+
+
+def test_observation_collision_stops_acceptance(tmp_path):
+    r = recipe("create-job")
+    (tmp_path / "JOB_OBSERVATION.json").write_bytes(b"original")
+    cloud = s.Cloud(Auth(), Session([Response(job(r))]), r["manifest"])
+    with pytest.raises(FileExistsError):
+        s.job_readback(cloud, r["manifest"], "unused", tmp_path)
+    assert (tmp_path / "JOB_OBSERVATION.json").read_bytes() == b"original"
+
+
+def test_absent_job_observation_preserves_absence(tmp_path):
+    r = recipe("create-job")
+    cloud = s.Cloud(Auth(), Session([Response({}, 404)]), r["manifest"])
+    assert (
+        s.job_readback(cloud, r["manifest"], "unused", tmp_path)["state"]
+        == "NOT_FOUND_READ_ONLY_NO_REPOST"
+    )
+    assert json.loads((tmp_path / "JOB_OBSERVATION.json").read_bytes())["absent"] is True
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        None,
+        [],
+        {"template": {"template": {"containers": "wrong"}}},
+        {
+            "template": {
+                "template": {"containers": [{"env": [{"name": "X" * 128} for _ in range(128)]}]}
+            }
+        },
+    ],
+)
+def test_invalid_or_oversize_observation_stops(tmp_path, bad):
+    with pytest.raises(s.i.Stop):
+        s.record_job_observation(tmp_path, bad)
+    assert not (tmp_path / "JOB_OBSERVATION.json").exists()
