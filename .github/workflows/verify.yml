@@ -40,7 +40,7 @@ jobs:
         id: classify
         run: |
           python -I - <<'PY_BOOTSTRAP'
-          import json, os, re, subprocess, sys, types
+          import hashlib, json, os, re, subprocess, sys, types
           from pathlib import Path
           root = Path.cwd()
           event_path = Path(os.environ["GITHUB_EVENT_PATH"])
@@ -53,15 +53,30 @@ jobs:
           if not all(isinstance(s, str) and re.fullmatch("[0-9a-f]{40}", s) for s in (trusted, checkout)):
               raise SystemExit("invalid trusted policy source")
           exists = subprocess.run(["git", "cat-file", "-e", trusted + ":scripts/ci_standard_policy.py"], capture_output=True)
+          transition = False
           if exists.returncode == 0:
               selected = trusted
           elif exists.returncode == 128 and event_name == "pull_request" and trusted == "c2f319d4d15c6af2762a6fc9df0bb4906698b814":
-              # One owner-reviewed legacy-base transition; future v2 bases remain authoritative.
-              selected = checkout
+              # Fixed reviewed ancestor authority; never execute candidate policy on this transition.
+              if event.get("number") != 230 or event["pull_request"]["head"].get("ref") != "codex/vertex-job-terminal-readiness-v1":
+                  raise SystemExit("legacy transition PR identity mismatch")
+              selected = "aa098409280b9cc1905b846ecde68652cf0777b9"
+              subprocess.run(["git", "merge-base", "--is-ancestor", selected, checkout], check=True, capture_output=True)
+              transition = True
           else:
               raise SystemExit("trusted v2 policy unavailable")
           def source(path):
               return subprocess.check_output(["git", "show", selected + ":" + path])
+          if transition:
+              pins = {
+                  "scripts/ci_routine_policy.py": "5d53dafafe683098a2bb55c3c724b504f722130d7cf15522b2d8276fac66ba89",
+                  "scripts/ci_risk_policy.py": "3e33f7a51b44d1671a569d3bf29efa90cbb9089af9ac48a882b505fc87fe455d",
+                  "scripts/ci_standard_policy.py": "eae2a5abd56e0eb40db46e5860b22e816e5f9a412759ae06eb4a6e5ab766ce0a",
+              }
+              for name, pin in pins.items():
+                  candidate = subprocess.check_output(["git", "show", checkout + ":" + name])
+                  if hashlib.sha256(source(name)).hexdigest() != pin or hashlib.sha256(candidate).hexdigest() != pin:
+                      raise SystemExit("legacy transition policy pin mismatch")
           for name in ("ci_routine_policy", "ci_risk_policy"):
               module = types.ModuleType(name)
               module.__file__ = str(root / "scripts" / (name + ".py"))

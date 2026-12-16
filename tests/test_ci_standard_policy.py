@@ -218,7 +218,7 @@ def bootstrap_code():
     return shell.split("\n", 1)[1].rsplit("\nPY_BOOTSTRAP", 1)[0]
 
 
-def execute_bootstrap(root, event, head, tmp_path):
+def execute_bootstrap(root, event, head, tmp_path, *, code=None):
     import os
     import subprocess
     import json
@@ -227,7 +227,7 @@ def execute_bootstrap(root, event, head, tmp_path):
     event_path.write_text(json.dumps(event))
     output = tmp_path / "bootstrap-output"
     result = subprocess.run(
-        [sys.executable, "-I", "-c", bootstrap_code()], cwd=root,
+        [sys.executable, "-I", "-c", code or bootstrap_code()], cwd=root,
         env=dict(os.environ, GITHUB_EVENT_NAME="pull_request",
                  GITHUB_EVENT_PATH=str(event_path), GITHUB_SHA=head, GITHUB_OUTPUT=str(output)),
         capture_output=True, text=True, timeout=30,
@@ -272,7 +272,10 @@ def test_exact_legacy_transition_and_other_legacy_base_fails(tmp_path):
 
     base = "c2f319d4d15c6af2762a6fc9df0bb4906698b814"
     head = git_at(ROOT, "rev-parse", "HEAD")
-    result, output = execute_bootstrap(ROOT, pr_event(base, head), head, tmp_path)
+    event = pr_event(base, head)
+    event["number"] = 230
+    event["pull_request"]["head"]["ref"] = "codex/vertex-job-terminal-readiness-v1"
+    result, output = execute_bootstrap(ROOT, event, head, tmp_path)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["ci_policy"]["mode"] == "standard"
     output.unlink()
@@ -280,3 +283,88 @@ def test_exact_legacy_transition_and_other_legacy_base_fails(tmp_path):
     result, output = execute_bootstrap(ROOT, pr_event(other, head), head, tmp_path)
     assert result.returncode != 0 and not output.exists()
     assert "trusted v2 policy unavailable" in result.stderr
+
+
+def transition_event(head):
+    value = pr_event("c2f319d4d15c6af2762a6fc9df0bb4906698b814", head)
+    value["number"] = 230
+    value["pull_request"]["head"]["ref"] = "codex/vertex-job-terminal-readiness-v1"
+    return value
+
+
+def transition_clone(tmp_path):
+    import subprocess
+
+    root = tmp_path / "clone"
+    subprocess.run(["git", "clone", "--shared", "--quiet", str(ROOT), str(root)], check=True)
+    git_at(root, "config", "user.name", "Policy fixture")
+    git_at(root, "config", "user.email", "fixture@example.invalid")
+    return root
+
+
+def test_legacy_same_base_forged_all_modules_and_stdlib_stops(tmp_path):
+    root = transition_clone(tmp_path)
+    for name in ("ci_standard_policy", "ci_risk_policy", "ci_routine_policy"):
+        (root / "scripts" / (name + ".py")).write_text("raise SystemExit('FORGED_POLICY_EXECUTED')\n")
+    (root / "json.py").write_text("raise SystemExit('FORGED_STDLIB_EXECUTED')\n")
+    git_at(root, "add", ".")
+    git_at(root, "commit", "-m", "forged same-base head")
+    head = git_at(root, "rev-parse", "HEAD")
+    result, output = execute_bootstrap(root, transition_event(head), head, tmp_path)
+    assert result.returncode != 0 and not output.exists()
+    assert "legacy transition policy pin mismatch" in result.stderr
+    assert "FORGED_" not in result.stderr and result.stdout == ""
+
+
+def test_legacy_foreign_head_with_identical_policy_blobs_stops(tmp_path):
+    import subprocess
+
+    root = transition_clone(tmp_path)
+    authority = "aa098409280b9cc1905b846ecde68652cf0777b9"
+    git_at(root, "checkout", "-b", "foreign", "c2f319d4d15c6af2762a6fc9df0bb4906698b814")
+    for name in ("ci_standard_policy", "ci_risk_policy", "ci_routine_policy"):
+        path = "scripts/" + name + ".py"
+        raw = subprocess.check_output(["git", "show", authority + ":" + path], cwd=root)
+        (root / path).write_bytes(raw)
+        assert (root / path).read_bytes() == raw
+    git_at(root, "add", ".")
+    git_at(root, "commit", "-m", "foreign chain with policy copies")
+    head = git_at(root, "rev-parse", "HEAD")
+    result, output = execute_bootstrap(root, transition_event(head), head, tmp_path)
+    assert result.returncode != 0 and not output.exists() and result.stdout == ""
+    assert "merge-base" in result.stderr
+
+
+@pytest.mark.parametrize("field", ["number", "branch"])
+def test_legacy_transition_other_PR_identity_stops(tmp_path, field):
+    head = git_at(ROOT, "rev-parse", "HEAD")
+    event = transition_event(head)
+    if field == "number":
+        event["number"] = 231
+    else:
+        event["pull_request"]["head"]["ref"] = "codex/forged"
+    result, output = execute_bootstrap(ROOT, event, head, tmp_path)
+    assert result.returncode != 0 and not output.exists()
+    assert "legacy transition PR identity mismatch" in result.stderr
+
+
+@pytest.mark.parametrize("fault", ["missing", "wrong_bytes"])
+def test_legacy_pinned_object_failure_has_no_fallback(tmp_path, fault):
+    head = git_at(ROOT, "rev-parse", "HEAD")
+    code = bootstrap_code()
+    # Provider-free fault seam: only exact pinned-authority Git-show is disturbed.
+    insertion = '''
+original_check_output = subprocess.check_output
+
+def fault_output(args, *a, **kw):
+    if args[:2] == ["git", "show"] and args[2] == "aa098409280b9cc1905b846ecde68652cf0777b9:scripts/ci_routine_policy.py":
+        FAULT
+    return original_check_output(args, *a, **kw)
+
+subprocess.check_output = fault_output
+'''.replace("FAULT", "raise subprocess.CalledProcessError(128, args)" if fault == "missing"
+            else "return b'raise SystemExit(\\\"FORGED_OBJECT_EXECUTED\\\")'")
+    code = code.replace("root = Path.cwd()", insertion + "\nroot = Path.cwd()", 1)
+    result, output = execute_bootstrap(ROOT, transition_event(head), head, tmp_path, code=code)
+    assert result.returncode != 0 and not output.exists() and result.stdout == ""
+    assert "FORGED_OBJECT_EXECUTED" not in result.stderr
