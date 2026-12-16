@@ -1,11 +1,13 @@
 """Closed read-only Vertex setup inspection. No setup or model operation."""
 
 import argparse
+import base64
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import time
 from urllib.parse import quote
 
@@ -393,6 +395,9 @@ class Inspector:
                     == self.m["source_commit"],
                     "IMAGE_SOURCE",
                 )
+                originals = {"index": index[1], "platform": platform[1], "config": value[1]}
+                validated_oci_chain(originals, self.m)
+                self._oci_originals = originals
         return {
             "state": "EXPECTED_SETUP_ABSENCE" if self.phase == "pre" else "UNARMED_METADATA_MATCH",
             "effective_model_IAM": "UNKNOWN",
@@ -401,6 +406,128 @@ class Inspector:
             "execution_allowed": False,
             "observations": self.receipts,
         }
+
+    def retain_oci_chain(self, output):
+        """Publish one private immutable proof, never a partial final file."""
+        require(self.phase == "post" and hasattr(self, "_oci_originals"), "OCI_CHAIN_INVALID")
+        chain = validated_oci_chain(self._oci_originals, self.m)
+        raw = canonical(chain)
+        pending, final = (
+            output / "OCI_CHAIN.private.json.pending",
+            output / "OCI_CHAIN.private.json",
+        )
+        try:
+            info = output.lstat()
+            require(
+                stat.S_ISDIR(info.st_mode)
+                and not output.is_symlink()
+                and info.st_uid == os.getuid()
+                and not info.st_mode & 0o077,
+                "OCI_CHAIN_OUTPUT_STOP",
+            )
+            fd = os.open(pending, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            try:
+                stream = os.fdopen(fd, "w+b")
+            except Exception:
+                os.close(fd)
+                raise
+            with stream:
+                require(stream.write(raw) == len(raw), "OCI_CHAIN_OUTPUT_STOP")
+                stream.flush()
+                os.fsync(stream.fileno())
+                stream.seek(0)
+                require(stream.read(len(raw) + 1) == raw, "OCI_CHAIN_OUTPUT_STOP")
+                written = os.fstat(stream.fileno())
+                require(
+                    stat.S_ISREG(written.st_mode)
+                    and written.st_size == len(raw)
+                    and written.st_uid == os.getuid()
+                    and written.st_mode & 0o777 == 0o600,
+                    "OCI_CHAIN_OUTPUT_STOP",
+                )
+                os.link(pending, final, follow_symlinks=False)
+                published = final.lstat()
+                require(
+                    stat.S_ISREG(published.st_mode)
+                    and published.st_ino == written.st_ino
+                    and published.st_dev == written.st_dev,
+                    "OCI_CHAIN_OUTPUT_STOP",
+                )
+                directory = os.open(output, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    os.fsync(directory)
+                    pending.unlink()  # Successful local temporary-file cleanup only.
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+        except Exception:
+            # Keep all failed/pending evidence. No overwrite, recovery or retry.
+            raise Stop("OCI_CHAIN_OUTPUT_STOP") from None
+        return {
+            "filename": "OCI_CHAIN.private.json",
+            "sha256": hashlib.sha256(raw).hexdigest(),
+            "bytes": len(raw),
+        }
+
+
+def validated_oci_chain(originals, manifest):
+    """Only already-read immutable OCI bytes; never reserialize the documents."""
+    require(
+        type(originals) is dict and set(originals) == {"index", "platform", "config"},
+        "OCI_CHAIN_INVALID",
+    )
+    require(
+        all(type(raw) is bytes and 0 < len(raw) <= 16384 for raw in originals.values()),
+        "OCI_CHAIN_BOUND",
+    )
+    image = manifest["image"]
+    require(
+        all(hashlib.sha256(originals[key]).hexdigest() == image[key] for key in originals),
+        "IMAGE_DRIFT",
+    )
+    docs = {key: json.loads(raw, object_pairs_hook=unique) for key, raw in originals.items()}
+    require(all(type(doc) is dict for doc in docs.values()), "OCI_CHAIN_INVALID")
+    index, platform, config = (docs[key] for key in ("index", "platform", "config"))
+    require(
+        index.get("mediaType") == "application/vnd.oci.image.index.v1+json"
+        and platform.get("mediaType") == "application/vnd.oci.image.manifest.v1+json",
+        "OCI_CHAIN_INVALID",
+    )
+    children = [
+        row
+        for row in index.get("manifests", [])
+        if type(row) is dict
+        and row.get("platform", {}).get("os") == "linux"
+        and row.get("platform", {}).get("architecture") == "amd64"
+    ]
+    require(len(children) == 1, "OCI_CHAIN_INVALID")
+    child = children[0]
+    require(
+        child.get("mediaType") == "application/vnd.oci.image.manifest.v1+json"
+        and child.get("digest") == "sha256:" + image["platform"]
+        and type(child.get("size")) is int
+        and child["size"] == len(originals["platform"]),
+        "OCI_CHAIN_INVALID",
+    )
+    descriptor = platform.get("config", {})
+    require(
+        type(descriptor) is dict
+        and descriptor.get("mediaType") == "application/vnd.oci.image.config.v1+json"
+        and descriptor.get("digest") == "sha256:" + image["config"]
+        and type(descriptor.get("size")) is int
+        and descriptor["size"] == len(originals["config"]),
+        "OCI_CHAIN_INVALID",
+    )
+    require(
+        config.get("os") == "linux"
+        and config.get("architecture") == "amd64"
+        and config.get("config", {}).get("Labels", {}).get("org.opencontainers.image.revision")
+        == manifest["source_commit"],
+        "IMAGE_SOURCE",
+    )
+    chain = {key: base64.b64encode(raw).decode("ascii") for key, raw in originals.items()}
+    require(len(canonical(chain)) <= 24576, "OCI_CHAIN_BOUND")
+    return chain
 
 
 def preauth(m, env, manifest_sha256):
@@ -463,8 +590,11 @@ def main(argv=None):
         session.trust_env = False
         session.mount("https://", requests.adapters.HTTPAdapter(max_retries=0))
         try:
-            result = Inspector(m, prefix, args.phase, session, token).run()
+            reader = Inspector(m, prefix, args.phase, session, token)
+            result = reader.run()
             auth.revalidate()
+            if args.phase == "post":
+                result["oci_chain"] = reader.retain_oci_chain(args.output)
         finally:
             session.close()
     except BaseException as error:
@@ -505,6 +635,9 @@ def main(argv=None):
             "BINDING_MOUNT",
             "WIF_PIN",
             "APPROVAL_UNBOUND",
+            "OCI_CHAIN_INVALID",
+            "OCI_CHAIN_BOUND",
+            "OCI_CHAIN_OUTPUT_STOP",
         }
         result = {
             "state": str(error)
