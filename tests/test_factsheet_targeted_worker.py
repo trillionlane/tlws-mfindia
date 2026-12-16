@@ -1,4 +1,3 @@
-import json
 import subprocess
 import sys
 from contextlib import nullcontext
@@ -15,10 +14,10 @@ NOW = datetime(2098, 1, 1, 0, 5, tzinfo=timezone.utc)
 @pytest.fixture
 def prepared():
     image = w.dev.IMAGE_REPOSITORY + "@sha256:" + "1" * 64
-    job = "tlws-mf-amc-reader-targeted-dev-a"
+    job = "tlws-mf-amc-reader-targeted-dev-b"
     b = dict(
         plan_sha256="2" * 64,
-        operation_id="op-amcreader-targeted-20980101a",
+        operation_id="op-amcreader-targeted-20261216b",
         source_commit="3" * 40,
         wrapper_sha256=w._sha(w.Path(w.__file__).read_bytes()),
         image=image,
@@ -94,19 +93,22 @@ def test_wrong_generation_and_missing_approval(prepared, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "stage", ["success", "storage", "plan", "ambiguous", "duplicate", "malformed"]
+    "stage", ["success", "storage", "plan", "ambiguous", "duplicate", "malformed", "cleanup"]
 )
 def test_worker_offline(prepared, monkeypatch, stage):
     b, env, ids = prepared
     raw, pin = freeze(b)
     calls = []
+    walls = []
     plan = {"plan_sha256": b["plan_sha256"], "cases": [{"id": i} for i in ids]}
     monkeypatch.setattr(w.dev, "now", lambda: NOW)
     monkeypatch.setattr(w, "sys", SimpleNamespace(platform="linux", version_info=(3, 12)))
     monkeypatch.setattr(
         w, "version", {"pypdf": "6.21.4", "pydantic": "2.13.5", "requests": "2.34.2"}.get
     )
-    monkeypatch.setattr(w.dev, "process_wall", lambda seconds, context: nullcontext())
+    monkeypatch.setattr(
+        w.dev, "process_wall", lambda seconds, context: walls.append(seconds) or nullcontext()
+    )
     monkeypatch.setattr(
         w.runner, "attached_access", lambda: SimpleNamespace(email=w.runner.IDENTITY)
     )
@@ -121,9 +123,12 @@ def test_worker_offline(prepared, monkeypatch, stage):
 
     def close():
         calls.append("close")
-        raise ValueError("cleanup trouble")
+        if stage == "cleanup":
+            raise ValueError("redacted cleanup failure")
 
-    fake = SimpleNamespace(inputs=inputs, session=SimpleNamespace(close=close))
+    fake = SimpleNamespace(
+        inputs=inputs, binding=lambda *a: raw, session=SimpleNamespace(close=close)
+    )
     monkeypatch.setattr(w.dev, "Storage", lambda *a, **k: fake)
     monkeypatch.setattr(w.runner, "VertexHTTP", lambda *a, **k: fake)
     monkeypatch.setattr(w.runner, "GCSLedger", lambda *a, **k: object())
@@ -138,48 +143,101 @@ def test_worker_offline(prepared, monkeypatch, stage):
                 "duplicate": "RESERVATION_UNCONFIRMED",
                 "ambiguous": "SUBMISSION_UNKNOWN_STOP",
             }.get(stage, "COMPLETED_CANDIDATES_ONLY"),
-            "comparison_persisted": stage == "success",
+            "comparison_persisted": stage in {"success", "cleanup"},
         }
 
     monkeypatch.setattr(w.target, "execute", runtime)
-    assert w.execute(raw, env, approved_binding_sha256=pin)["state"] == (
+    assert w.bootstrap("123", len(raw), pin, env)["state"] == (
         "COMPARISON_RETAINED" if stage == "success" else "WORKER_STOP_INSPECT_ONLY"
     )
-    assert calls.count("execute") == int(stage in {"success", "ambiguous", "duplicate"})
-    assert calls.count("close") >= 1
-
-
-def test_module_cli_unarmed_and_wrong_pin(tmp_path):
-    p = tmp_path / "private.binding.json"
-    p.write_bytes(b"{}")
-    cmd = [sys.executable, "-m", w.__name__, "--binding", str(p)]
-    missing = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
-    assert missing.returncode == 2
-    assert "--approved-binding-sha256" in missing.stderr
-    wrong = subprocess.run(
-        [*cmd, "--approved-binding-sha256", "0" * 64],
-        capture_output=True,
-        text=True,
-        timeout=10,
+    assert calls.count("execute") == int(stage in {"success", "ambiguous", "duplicate", "cleanup"})
+    assert calls.count("close") == 1 + int(
+        stage in {"success", "ambiguous", "duplicate", "cleanup"}
     )
-    assert wrong.returncode == 1
-    assert json.loads(wrong.stdout) == {"state": "WORKER_PREFLIGHT_REJECTED"}
-    assert not wrong.stderr
+    assert walls == [1500]
 
 
-def test_cli_passes_external_pin_and_cleans_output(prepared, tmp_path, monkeypatch, capsys):
-    b, _, _ = prepared
+def test_old_file_cli_rejected(tmp_path):
+    cmd = [sys.executable, "-m", w.__name__, "--binding", str(tmp_path / "never-read")]
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 2
+    assert not result.stdout
+
+
+@pytest.mark.parametrize(
+    "fault", [None, "identity", "metadata", "media", "cleanup", "pins", "old_job"]
+)
+def test_actual_bootstrap_order_wall_and_cleanup(prepared, monkeypatch, capsys, fault):
+    b, env, _ = prepared
     raw, pin = freeze(b)
-    p = tmp_path / "private.binding.json"
-    p.write_bytes(raw)
+    calls = []
+    if fault == "old_job":
+        env["CLOUD_RUN_JOB"] = "tlws-mf-amc-reader-targeted-dev-a"
+    if fault == "pins":
+        pin = "INVALID"
+    monkeypatch.setattr(w.os, "environ", env)
 
-    def fake_execute(body, environment, *, approved_binding_sha256):
-        assert body == raw and approved_binding_sha256 == pin
+    class Wall:
+        def __enter__(self):
+            calls.append("wall")
+
+        def __exit__(self, *args):
+            calls.append("wall_closed")
+
+    monkeypatch.setattr(w.dev, "process_wall", lambda *a: Wall())
+
+    def auth():
+        calls.append("auth")
+        return SimpleNamespace(email="wrong" if fault == "identity" else w.runner.IDENTITY)
+
+    monkeypatch.setattr(w.runner, "attached_access", auth)
+
+    def fetch(generation, size, expected):
+        calls.append("binding")
+        assert (generation, size, expected) == ("123", len(raw), pin)
+        if fault in {"metadata", "media"}:
+            raise ValueError("TOKEN secret DSN raw error")
+        return raw
+
+    def close():
+        calls.append("close")
+        if fault == "cleanup":
+            raise ValueError("private path")
+
+    fake = SimpleNamespace(binding=fetch, session=SimpleNamespace(close=close))
+    monkeypatch.setattr(w.dev, "Storage", lambda *a, **k: fake)
+
+    def execute(body, environment, **kw):
+        calls.append("execute")
+        assert body == raw and kw["storage"] is fake
         return {"state": "COMPARISON_RETAINED"}
 
-    monkeypatch.setattr(w, "execute", fake_execute)
-    assert w.main(["--binding", str(p), "--approved-binding-sha256", pin]) == 0
-    assert json.loads(capsys.readouterr().out) == {"state": "COMPARISON_RETAINED"}
+    monkeypatch.setattr(w, "execute", execute)
+    code = w.main(
+        [
+            "--binding-generation",
+            "123",
+            "--binding-size",
+            str(len(raw)),
+            "--approved-binding-sha256",
+            pin,
+        ]
+    )
+    out = capsys.readouterr()
+    assert (
+        not out.err
+        and "secret" not in out.out
+        and "TOKEN" not in out.out
+        and "private path" not in out.out
+    )
+    assert code == (0 if fault is None else 1)
+    assert calls.count("wall") == (0 if fault in {"pins", "old_job"} else 1)
+    assert calls.count("binding") <= 1
+    assert calls.count("close") == (0 if fault in {"pins", "old_job", "identity"} else 1)
+    if fault in {"pins", "old_job"}:
+        assert "auth" not in calls
+    if fault in {"pins", "old_job", "identity", "metadata", "media"}:
+        assert "execute" not in calls
 
 
 def test_other_job_cannot_be_authorized_by_consistent_environment(prepared):
@@ -201,3 +259,42 @@ def test_worker_rejects_missing_or_malformed_injected_execution(prepared, execut
     raw, pin = freeze(b)
     with pytest.raises(ValueError):
         w.validate_binding(raw, pin, env, NOW)
+
+
+@pytest.mark.parametrize(
+    "old", ["op-amcreader-targeted-20261214a", "op-amcreader-targeted-20980101a"]
+)
+def test_old_operation_cannot_rearm_even_with_matching_hash(prepared, old):
+    b, env, _ = prepared
+    b["operation_id"] = old
+    raw, pin = freeze(b)
+    with pytest.raises(ValueError):
+        w.validate_binding(raw, pin, env, NOW)
+
+
+@pytest.mark.parametrize(
+    "generation,size,pin",
+    [("0", 2, "a" * 64), ("1", 0, "a" * 64), ("1", 32769, "a" * 64), ("1", 2, "bad")],
+)
+def test_invalid_independent_bootstrap_pins_stop_before_auth(
+    prepared, monkeypatch, generation, size, pin
+):
+    _, env, _ = prepared
+    monkeypatch.setattr(w.runner, "attached_access", lambda: pytest.fail("auth before pins"))
+    assert w.bootstrap(generation, size, pin, env)["state"] == "WORKER_PREFLIGHT_REJECTED"
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--binding-size", "TOKEN_secret_URL_password"],
+        ["--unknown-token", "private-path"],
+        ["--binding", "/secret/private"],
+    ],
+)
+def test_invalid_cli_never_echoes_arbitrary_argument(argv, capsys):
+    with pytest.raises(SystemExit) as stopped:
+        w.main(argv)
+    assert stopped.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.err == '{"state":"WORKER_CLI_REJECTED"}\n' and not captured.out

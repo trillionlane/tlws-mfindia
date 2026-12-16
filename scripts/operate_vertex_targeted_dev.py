@@ -3,6 +3,8 @@
 import json
 import re
 import time
+import os
+from pathlib import Path
 from urllib.parse import parse_qsl, quote, urlsplit
 from hashlib import sha256
 
@@ -31,7 +33,7 @@ def launch(binding_raw, binding_pin, ready_raw, ready_pin, *, authority, cloud, 
     require(ready["format"] == "vertex-targeted-runjob-ready-v1")
     require(ready["binding_sha256"] == binding_pin)
     operation = binding["operation_id"]
-    require(re.fullmatch(r"op-amcreader-targeted-[0-9]{8}[a-z]", operation))
+    require(re.fullmatch(r"op-amcreader-targeted-20261216b", operation))
     require(binding["job"] == inspector.JOB.rsplit("/", 1)[1])
     require(binding["identity"] == inspector.SA)
     for field in ("job_uid", "job_etag", "image"):
@@ -67,8 +69,10 @@ def launch(binding_raw, binding_pin, ready_raw, ready_pin, *, authority, cloud, 
                     "containerOverrides": [
                         {
                             "args": [
-                                "--binding",
-                                "/private/runtime.json",
+                                "--binding-generation",
+                                ready["binding_generation"],
+                                "--binding-size",
+                                ready["binding_size"],
                                 "--approved-binding-sha256",
                                 binding_pin,
                             ],
@@ -114,6 +118,53 @@ def canonical(value):
     return inspector.canonical(value)
 
 
+def execution_image(ready):
+    """Only a protected raw OCI index→amd64→config/source pair, never arbitrary digest."""
+    import base64
+
+    proof = ready["image_chain"]
+    require(set(proof) == {"index", "platform", "config"})
+    raw = {k: base64.b64decode(v, validate=True) for k, v in proof.items()}
+    require(all(0 < len(v) <= 16384 for v in raw.values()))
+    doc = {k: json.loads(v, object_pairs_hook=inspector.unique) for k, v in raw.items()}
+    image = ready["image"]
+    require(
+        image
+        == "asia-south1-docker.pkg.dev/"
+        + inspector.REPO
+        + "@sha256:"
+        + sha256(raw["index"]).hexdigest()
+    )
+    require(doc["index"].get("mediaType") == "application/vnd.oci.image.index.v1+json")
+    children = [
+        v
+        for v in doc["index"]["manifests"]
+        if v.get("platform", {}).get("os") == "linux"
+        and v.get("platform", {}).get("architecture") == "amd64"
+    ]
+    require(len(children) == 1)
+    child = children[0]
+    require(
+        child["mediaType"] == "application/vnd.oci.image.manifest.v1+json"
+        and child["size"] == len(raw["platform"])
+        and child["digest"] == "sha256:" + sha256(raw["platform"]).hexdigest()
+    )
+    require(doc["platform"].get("mediaType") == "application/vnd.oci.image.manifest.v1+json")
+    config = doc["platform"]["config"]
+    require(
+        config["mediaType"] == "application/vnd.oci.image.config.v1+json"
+        and config["size"] == len(raw["config"])
+        and config["digest"] == "sha256:" + sha256(raw["config"]).hexdigest()
+    )
+    require(doc["config"].get("os") == "linux" and doc["config"].get("architecture") == "amd64")
+    require(
+        re.fullmatch(r"[0-9a-f]{40}", ready["runtime_source_commit"])
+        and doc["config"]["config"]["Labels"]["org.opencontainers.image.revision"]
+        == ready["runtime_source_commit"]
+    )
+    return image.split("@", 1)[0] + "@" + child["digest"]
+
+
 def preauth(env):
     raw = env.get("TARGETED_RUNJOB_READY", "").encode()
     pin = env.get("APPROVED_TARGETED_RUNJOB_READY_SHA256")
@@ -135,8 +186,18 @@ def preauth(env):
     )
     require(ready["job"] == inspector.JOB and ready["worker_sa"] == inspector.SA)
     require(ready["write_keys"] == [RESERVATION, RECEIPT] and ready["max_writes"] == 2)
-    require(re.fullmatch(r"op-amcreader-targeted-[0-9]{8}[a-z]", ready["operation_id"]))
+    require(re.fullmatch(r"op-amcreader-targeted-20261216b", ready["operation_id"]))
     require(re.fullmatch(inspector.SHA, ready["binding_sha256"]))
+    require(
+        isinstance(ready["binding_generation"], str)
+        and re.fullmatch(r"[1-9][0-9]*", ready["binding_generation"])
+    )
+    require(
+        isinstance(ready["binding_size"], str)
+        and re.fullmatch(r"[1-9][0-9]*", ready["binding_size"])
+        and int(ready["binding_size"]) <= 32768
+    )
+    execution_image(ready)
     return ready, pin
 
 
@@ -149,9 +210,90 @@ class Google:
         self.started = time.monotonic()
         self.now = lambda: datetime.now(timezone.utc)
         self.operation = None
+        self.observation_count = 0
         self.binding_name = (
             "amc-reader-vertex/targeted-v1/" + ready["operation_id"] + "/binding/runtime.json"
         )
+
+    def observe(self, stage, value=None, *, status=None):
+        require(stage in {"HTTP", "RUN_RESPONSE", "OPERATION", "EXECUTION"})
+        count = getattr(self, "observation_count", 0)
+        require(count < 35)
+        self.observation_count = count + 1
+        row = {
+            "format": "targeted-observation-v1",
+            "stage": stage,
+            "http_class": str(status // 100) + "xx"
+            if type(status) is int and 100 <= status <= 599
+            else "UNKNOWN",
+            "dict_present": type(value) is dict,
+        }
+        if type(value) is dict:
+            row["key_presence"] = {
+                k: k in value
+                for k in ("name", "uid", "job", "response", "metadata", "template", "error")
+            }
+            patterns = {
+                "name": re.escape(inspector.JOB.split("/jobs/")[0])
+                + r"/(?:operations/[A-Za-z0-9_-]+|jobs/"
+                + re.escape(inspector.JOB.rsplit("/", 1)[1])
+                + r"/executions/[a-z0-9-]+)",
+                "uid": r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+                "job": r"(?:"
+                + re.escape(inspector.JOB)
+                + "|"
+                + re.escape(inspector.JOB.rsplit("/", 1)[1])
+                + ")",
+            }
+            for k, pattern in patterns.items():
+                v = value.get(k)
+                if isinstance(v, str) and len(v) <= 512 and re.fullmatch(pattern, v):
+                    row[k] = v
+            task = value.get("template")
+            containers = task.get("containers") if type(task) is dict else None
+            c = (
+                containers[0]
+                if type(containers) is list and len(containers) == 1 and type(containers[0]) is dict
+                else {}
+            )
+            image = c.get("image")
+            if isinstance(image, str) and re.fullmatch(
+                r"asia-south1-docker\.pkg\.dev/trillionlane-dev/tlws-mf-data-dev/mfdataindia@sha256:[0-9a-f]{64}",
+                image,
+            ):
+                row["observed_image"] = image
+        for key in ("image", "runtime_source_commit"):
+            v = self.ready.get(key)
+            if isinstance(v, str) and (
+                re.fullmatch(r"[0-9a-f]{40}", v)
+                if key == "runtime_source_commit"
+                else re.fullmatch(
+                    r"asia-south1-docker\.pkg\.dev/trillionlane-dev/tlws-mf-data-dev/mfdataindia@sha256:[0-9a-f]{64}",
+                    v,
+                )
+            ):
+                row["expected_" + key] = v
+        correlated = getattr(self, "operation", None)
+        if isinstance(correlated, str) and re.fullmatch(
+            re.escape(inspector.JOB.split("/jobs/")[0]) + r"/operations/[A-Za-z0-9_-]+", correlated
+        ):
+            row["correlated_operation"] = correlated
+        row["operation_id"] = "op-amcreader-targeted-20261216b"
+        raw = canonical(row)
+        require(len(raw) <= 4096)
+        root = Path("targeted-observations")
+        root.mkdir(exist_ok=True)
+        require(not root.is_symlink() and root.is_dir())
+        path = root / (f"OBSERVATION_{count:02}.json")
+        with path.open("xb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        fd = os.open(root, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
     def request(
         self, method, url, *, params=None, data=None, content="application/json", absent=False
@@ -184,6 +326,16 @@ class Google:
             stream=True,
             timeout=(5, 15),
         ) as response:
+            phase = (
+                "RUN_RESPONSE"
+                if url == JOB_URL + ":run"
+                else "OPERATION"
+                if re.fullmatch(re.escape(RUN) + scope + r"/operations/[A-Za-z0-9_-]+", url)
+                else "EXECUTION"
+                if re.fullmatch(re.escape(JOB_URL) + r"/executions/[a-z0-9-]+", url)
+                else "HTTP"
+            )
+            self.observe(phase, status=response.status_code)
             if absent and response.status_code == 404:
                 return None
             require(response.status_code in {200, 201})
@@ -265,24 +417,28 @@ class Google:
         require(sha256(canonical(obj["template"])).hexdigest() == ready["template_sha256"])
         task = obj["template"]["template"]
         (container,) = task["containers"]
+        require(
+            set(obj["template"]) == {"taskCount", "parallelism", "template"}
+            and set(task)
+            == {"serviceAccount", "maxRetries", "timeout", "containers", "executionEnvironment"}
+            and task["executionEnvironment"] == "EXECUTION_ENVIRONMENT_GEN2"
+            and set(container) == {"image", "command", "args", "env", "resources"}
+            and container["command"]
+            == ["python", "-m", "mfdataindia.enrichment.factsheet_targeted_worker"]
+            and container["resources"] == {"limits": {"cpu": "1", "memory": "1Gi"}}
+            and container["env"]
+            == [
+                {"name": "DEPLOYMENT_GIT_SHA", "value": binding["source_commit"]},
+                {"name": "MFDATA_VERTEX_IMAGE", "value": binding["image"]},
+            ]
+        )
         require(container["image"] == binding["image"] and container["args"] == ["--help"])
         require(task["serviceAccount"] == inspector.SA and task.get("maxRetries") == 0)
         require(obj["template"].get("taskCount") == obj["template"].get("parallelism") == 1)
         require(task["timeout"] == str(binding["timeout_seconds"]) + "s")
-        (mount,) = container["volumeMounts"]
-        (volume,) = task["volumes"]
-        require(mount == {"name": "targeted-runtime-binding", "mountPath": "/private"})
-        require(
-            volume
-            == {
-                "name": mount["name"],
-                "gcs": {
-                    "bucket": inspector.BUCKET,
-                    "readOnly": True,
-                    "mountOptions": ["only-dir=" + self.binding_name.rsplit("/", 1)[0]],
-                },
-            }
-        )
+        require(ready["runtime_source_commit"] == binding["source_commit"])
+        execution_image(ready)
+        require("volumes" not in task and "volumeMounts" not in container)
         start = datetime.fromisoformat(binding["start_window_start"])
         end = datetime.fromisoformat(binding["start_window_end"])
         require(start <= self.now() < end and 0 < (end - start).total_seconds() <= 3600)
@@ -322,6 +478,7 @@ class Google:
         require(job == inspector.JOB and self.operation is None)
         self.operation = "SUBMISSION_UNKNOWN"
         reply = self.json("POST", JOB_URL + ":run", data=canonical(request))
+        self.observe("RUN_RESPONSE", reply)
         operation = reply["name"]
         require(
             re.fullmatch(
@@ -341,6 +498,7 @@ class Google:
             )
         )
         confirmed = self.json("GET", RUN + operation)
+        self.observe("OPERATION", confirmed)
         require(confirmed["name"] == operation and not confirmed.get("error"))
         body = confirmed.get("response") or confirmed["metadata"]
         return {"execution": body["name"], "uid": body["uid"]}
@@ -356,16 +514,19 @@ class Google:
             )
         )
         obj = self.json("GET", RUN + name)
+        self.observe("EXECUTION", obj)
         require(obj["name"] == name and obj["uid"] == response["uid"] and bool(obj["uid"]))
         require(obj["job"] == inspector.JOB.rsplit("/", 1)[1] or obj["job"] == inspector.JOB)
         (c,) = obj["template"]["containers"]
-        require(c["image"] == self.ready["image"])
+        require(c["image"] in {self.ready["image"], execution_image(self.ready)})
         require(obj["template"]["serviceAccount"] == inspector.SA)
         require(
             c["args"]
             == [
-                "--binding",
-                "/private/runtime.json",
+                "--binding-generation",
+                self.ready["binding_generation"],
+                "--binding-size",
+                self.ready["binding_size"],
                 "--approved-binding-sha256",
                 intent["binding_sha256"],
             ]
@@ -401,7 +562,10 @@ def check_admission(ready, env):
         run_attempt=1,
         candidate_sha=ready["source"],
     )
-    require(result["verification_scope"] in {"MAIN_RELEASE_CANDIDATE_FULL", "MAIN_RELEASE_CANDIDATE_STANDARD"})
+    require(
+        result["verification_scope"]
+        in {"MAIN_RELEASE_CANDIDATE_FULL", "MAIN_RELEASE_CANDIDATE_STANDARD"}
+    )
     require(result["packet_sha256"] == ready["main_packet_sha256"])
 
 

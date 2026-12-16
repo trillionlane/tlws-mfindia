@@ -13,7 +13,7 @@ from mfdataindia.enrichment import factsheet_vertex as v, factsheet_vertex_dev a
 from mfdataindia.enrichment import factsheet_vertex_run as runner, monthly_pdf, pdf_security_v3
 from mfdataindia.review.policy import fingerprint
 
-OP = "op-amcreader-targeted-20980101a"
+OP = "op-amcreader-targeted-20261216b"
 
 
 def digest(raw):
@@ -514,3 +514,24 @@ def test_unknown_execution_reservation_stops_before_provider_dispatch(cases):
     assert v.decode(session.posts[0][1]["data"])["execution"] == execution
     assert result["stop_marker_skipped"] == "RESERVATION_UNCONFIRMED"
     assert not result["comparison_persisted"]
+
+
+def test_old_a_operation_rejected_before_provider_or_ledger(cases):
+    for old in ("op-amcreader-targeted-20261214a", "op-amcreader-targeted-20980101a"):
+        with pytest.raises(Exception):
+            runtime.prepare_plan(old, cases, runtime_identity=runtime.IDENTITY)
+        plan = runtime.prepare_plan(OP, cases, runtime_identity=runtime.IDENTITY)
+        plan["operation_id"] = old
+
+        class NoEffects:
+            def __getattr__(self, key):
+                pytest.fail("effect attempted for old operation: " + key)
+
+        with pytest.raises(Exception):
+            runtime.execute(
+                plan,
+                cases,
+                approved_plan_sha256=plan["plan_sha256"],
+                transport=NoEffects(),
+                ledger=NoEffects(),
+            )

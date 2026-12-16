@@ -39,6 +39,8 @@ def validate_binding(raw, approved_binding_sha256, environment, now):
     b = _json(raw)
     if set(b) != KEYS:
         raise ValueError("WORKER_BINDING_INVALID")
+    if b["operation_id"] != target.OPERATION:
+        raise ValueError("WORKER_BINDING_INVALID")
     runner.ledger_prefix(target.PROFILE, b["operation_id"])
     window = dev.parse_time(b["start_window_start"]), dev.parse_time(b["start_window_end"])
     if (
@@ -104,7 +106,9 @@ def validate_binding(raw, approved_binding_sha256, environment, now):
     return b
 
 
-def execute(raw, environment, *, approved_binding_sha256=None):
+def execute(
+    raw, environment, *, approved_binding_sha256=None, access=None, storage=None, context=None
+):
     """Run orchestration only with an operator-pinned binding, separate from payload bytes."""
     try:
         binding = validate_binding(raw, approved_binding_sha256, environment, dev.now())
@@ -117,65 +121,150 @@ def execute(raw, environment, *, approved_binding_sha256=None):
             raise ValueError("WORKER_DEPENDENCY_INVALID")
     except (ValueError, KeyError, TypeError, AttributeError):
         return {"state": "WORKER_PREFLIGHT_REJECTED"}
+    if binding["operation_id"] != target.OPERATION:
+        return {"state": "WORKER_PREFLIGHT_REJECTED"}
+    return _execute_validated(binding, environment, access, storage, context)
+
+
+def _execute_validated(binding, environment, access, storage, context):
     operation = binding["operation_id"]
-    context = {"stage": "input_readback"}
+    context["stage"] = "input_readback"
+    transport = None
+    try:
+        content = storage.inputs(binding)
+        plan = _json(content.pop(PLAN))
+        cases = [_json(content.pop(row["id"] + ".private.json")) for row in plan["cases"]]
+        if (
+            content
+            or plan["plan_sha256"] != binding["plan_sha256"]
+            or target.prepare_plan(operation, cases, runtime_identity=access.email) != plan
+            or dev.now() >= dev.parse_time(binding["start_window_end"])
+        ):
+            raise ValueError("WORKER_PLAN_INVALID")
+        context["stage"] = "targeted_execution"
+        transport = runner.VertexHTTP(access, profile=target.PROFILE)
+        result = target.execute(
+            plan,
+            cases,
+            approved_plan_sha256=binding["plan_sha256"],
+            transport=transport,
+            execution=environment["CLOUD_RUN_EXECUTION"],
+            ledger=runner.GCSLedger(operation, access, session=storage, profile=target.PROFILE),
+        )
+        state = result["state"]
+        if state == "COMPLETED_CANDIDATES_ONLY" and result["comparison_persisted"]:
+            return {"state": "COMPARISON_RETAINED"}
+        return {"state": "WORKER_STOP_INSPECT_ONLY"}
+    except Exception:
+        return {"state": "WORKER_STOP_INSPECT_ONLY"}
+    finally:
+        for resource in (transport,):
+            if resource is not None:
+                try:
+                    resource.session.close()
+                except Exception:
+                    context["stage"] = "cleanup"
+                    raise ValueError("WORKER_CLEANUP_UNCONFIRMED") from None
+
+
+def bootstrap_pins(generation, size, pin, environment):
+    if (
+        not isinstance(generation, str)
+        or not re.fullmatch(r"[1-9][0-9]*", generation)
+        or type(size) is not int
+        or not 0 < size <= MAX_BINDING_BYTES
+        or not isinstance(pin, str)
+        or not re.fullmatch(HEX, pin)
+        or environment.get("CLOUD_RUN_JOB") != JOB
+        or not target.valid_execution(environment.get("CLOUD_RUN_EXECUTION"))
+        or not re.fullmatch(r"[0-9a-f]{40}", environment.get("DEPLOYMENT_GIT_SHA", ""))
+        or not re.fullmatch(
+            re.escape(dev.IMAGE_REPOSITORY) + "@sha256:" + HEX,
+            environment.get("MFDATA_VERTEX_IMAGE", ""),
+        )
+        or any(
+            re.search(r"DSN|PASSWORD|TOKEN|SECRET|CREDENTIAL", k, re.I) or k.startswith("CLOUDSDK_")
+            for k in environment
+        )
+        or any(
+            environment.get(k) != v
+            for k, v in {
+                "CLOUD_RUN_TASK_INDEX": "0",
+                "CLOUD_RUN_TASK_ATTEMPT": "0",
+                "CLOUD_RUN_TASK_COUNT": "1",
+            }.items()
+        )
+    ):
+        raise ValueError("WORKER_NOT_ARMED")
+
+
+def bootstrap(generation, size, pin, environment):
+    context = {"stage": "bootstrap_pins"}
+    result = {"state": "WORKER_PREFLIGHT_REJECTED"}
+    try:
+        bootstrap_pins(generation, size, pin, environment)
+    except (ValueError, TypeError):
+        return {**result, "stage": "BOOTSTRAP_PINS"}
+    storage = None
+    # One wall includes credentials, metadata/media, inputs and all model work.
     with dev.process_wall(1500, context):
-        storage = transport = None
         try:
+            context["stage"] = "bootstrap_identity"
             access = runner.attached_access()
-            storage = dev.Storage(access, profile=target.PROFILE, operation_id=operation)
-            content = storage.inputs(binding)
-            plan = _json(content.pop(PLAN))
-            cases = [_json(content.pop(row["id"] + ".private.json")) for row in plan["cases"]]
-            if (
-                content
-                or plan["plan_sha256"] != binding["plan_sha256"]
-                or target.prepare_plan(operation, cases, runtime_identity=access.email) != plan
-                or dev.now() >= dev.parse_time(binding["start_window_end"])
-            ):
-                raise ValueError("WORKER_PLAN_INVALID")
-            context["stage"] = "targeted_execution"
-            transport = runner.VertexHTTP(access, profile=target.PROFILE)
-            result = target.execute(
-                plan,
-                cases,
-                approved_plan_sha256=binding["plan_sha256"],
-                transport=transport,
-                execution=environment["CLOUD_RUN_EXECUTION"],
-                ledger=runner.GCSLedger(operation, access, session=storage, profile=target.PROFILE),
+            if access.email != runner.IDENTITY:
+                raise ValueError("WORKER_IDENTITY_INVALID")
+            storage = dev.Storage(access, profile=target.PROFILE, operation_id=target.OPERATION)
+            storage.binding_context = context
+            context["stage"] = "bootstrap_binding"
+            raw = storage.binding(generation, size, pin)
+            context["stage"] = "binding_validation"
+            result = execute(
+                raw,
+                environment,
+                approved_binding_sha256=pin,
+                access=access,
+                storage=storage,
+                context=context,
             )
-            state = result["state"]
-            if state == "COMPLETED_CANDIDATES_ONLY" and result["comparison_persisted"]:
-                return {"state": "COMPARISON_RETAINED"}
-            return {"state": "WORKER_STOP_INSPECT_ONLY"}
         except Exception:
-            return {"state": "WORKER_STOP_INSPECT_ONLY"}
+            result = {"state": "WORKER_STOP_INSPECT_ONLY"}
         finally:
-            for resource in (transport, storage):
-                if resource is not None:
-                    try:
-                        resource.session.close()
-                    except Exception:
-                        pass
+            if storage is not None:
+                try:
+                    storage.session.close()
+                except Exception:
+                    result = {"state": "WORKER_STOP_INSPECT_ONLY"}
+                    context["stage"] = "cleanup"
+    stage = {
+        "bootstrap_identity": "BOOTSTRAP_IDENTITY",
+        "bootstrap_binding": "BOOTSTRAP_BINDING",
+        "bootstrap_metadata": "BOOTSTRAP_METADATA",
+        "bootstrap_media": "BOOTSTRAP_MEDIA",
+        "binding_validation": "BINDING_VALIDATION",
+        "input_readback": "INPUT_READBACK",
+        "targeted_execution": "TARGETED_EXECUTION",
+        "cleanup": "CLEANUP",
+    }.get(context["stage"], "UNCLASSIFIED")
+    receipt = {**result, "stage": stage, "http_class": context.get("http_class", "UNKNOWN")}
+    if "metadata_fields" in context:
+        receipt["metadata_fields"] = context["metadata_fields"]
+    return receipt
+
+
+class ClosedParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, '{"state":"WORKER_CLI_REJECTED"}\n')
 
 
 def main(argv=None):
-    """Run the module entry point with a separately provisioned approval pin."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binding", required=True, type=Path)
+    parser = ClosedParser(description=__doc__)
+    parser.add_argument("--binding-generation", required=True)
+    parser.add_argument("--binding-size", required=True, type=int)
     parser.add_argument("--approved-binding-sha256", required=True)
     args = parser.parse_args(argv)
-    result = {"state": "WORKER_PREFLIGHT_REJECTED"}
-    if re.fullmatch(HEX, args.approved_binding_sha256):
-        try:
-            with args.binding.open("rb") as stream:
-                raw = stream.read(MAX_BINDING_BYTES + 1)
-        except OSError:
-            pass
-        else:
-            result = execute(
-                raw, dict(os.environ), approved_binding_sha256=args.approved_binding_sha256
-            )
+    result = bootstrap(
+        args.binding_generation, args.binding_size, args.approved_binding_sha256, dict(os.environ)
+    )
     print(json.dumps(result, sort_keys=True))
     return 0 if result["state"] == "COMPARISON_RETAINED" else 1
 

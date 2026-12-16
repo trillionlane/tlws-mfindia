@@ -10,7 +10,7 @@ import time
 from urllib.parse import quote
 
 PROJECT = "trillionlane-dev"
-JOB = "projects/trillionlane-dev/locations/asia-south1/jobs/tlws-mf-amc-reader-targeted-dev-a"
+JOB = "projects/trillionlane-dev/locations/asia-south1/jobs/tlws-mf-amc-reader-targeted-dev-b"
 SA = "tlws-mf-amc-reader-bench-dev@trillionlane-dev.iam.gserviceaccount.com"
 BUCKET = "tlws_mf_data_source"
 REPO = "trillionlane-dev/tlws-mf-data-dev/mfdataindia"
@@ -79,7 +79,7 @@ def contract(raw, expected, phase):
     )
     require(m["project"] == PROJECT and m["job"] == JOB and m["service_account"] == SA, "TARGET")
     require(
-        re.fullmatch(r"op-amcreader-targeted-[0-9]{8}[a-z]", m["operation"])
+        re.fullmatch(r"op-amcreader-targeted-20261216b", m["operation"])
         and re.fullmatch(r"[0-9a-f]{40}", m["source_commit"]),
         "TARGET",
     )
@@ -137,8 +137,7 @@ def contract(raw, expected, phase):
         "GENERATION",
     )
     require(
-        binding["size"] is None
-        or (type(binding["size"]) is int and 0 < binding["size"] <= 33554432),
+        binding["size"] is None or (type(binding["size"]) is int and 0 < binding["size"] <= 32768),
         "OBJECT_BOUND",
     )
     require(
@@ -291,26 +290,16 @@ class Inspector:
                 "JOB_DRIFT",
             )
             c = containers[0]
-            directory = "amc-reader-vertex/targeted-v1/" + self.m["operation"] + "/binding"
             require(
-                t.get("volumes")
-                == [
-                    {
-                        "name": "targeted-runtime-binding",
-                        "gcs": {
-                            "bucket": BUCKET,
-                            "readOnly": True,
-                            "mountOptions": ["only-dir=" + directory],
-                        },
-                    }
-                ],
-                "BINDING_MOUNT",
+                set(template) == {"taskCount", "parallelism", "template"}
+                and set(t)
+                == {"serviceAccount", "maxRetries", "timeout", "containers", "executionEnvironment"}
+                and t["executionEnvironment"] == "EXECUTION_ENVIRONMENT_GEN2"
+                and set(c) == {"image", "command", "args", "env", "resources"}
+                and c["resources"] == {"limits": {"cpu": "1", "memory": "1Gi"}},
+                "JOB_DRIFT",
             )
-            require(
-                c.get("volumeMounts")
-                == [{"name": "targeted-runtime-binding", "mountPath": "/private"}],
-                "BINDING_MOUNT",
-            )
+            require("volumes" not in t and "volumeMounts" not in c, "BINDING_MOUNT")
             env = {x.get("name"): x.get("value") for x in c.get("env", [])}
             require(
                 len(env) == len(c.get("env", []))

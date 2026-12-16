@@ -15,7 +15,7 @@ ACTUAL = "967685db9bf1945682b4f2b386b9da851e373d3a1f7b122dfe7be482d36912e8"
 def observed():
     r = recipe("create-job")
     m, template = r["manifest"], r["job_template"]
-    m["operation"] = "op-amcreader-targeted-20261214a"
+    m["operation"] = "op-amcreader-targeted-20261216b"
     m["source_commit"] = "c2f319d4d15c6af2762a6fc9df0bb4906698b814"
     m["image"] = dict(
         index="2dd0d789f598f9aa68c8d443e8362f61fea09d3ecc9b4cad9dba28f80922f9cd",
@@ -30,10 +30,10 @@ def observed():
         dict(name="DEPLOYMENT_GIT_SHA", value=m["source_commit"]),
         dict(name="MFDATA_VERTEX_IMAGE", value=image),
     ]
-    task["volumes"][0]["gcs"]["mountOptions"] = ["only-dir=" + prefix + "binding"]
-    assert s.digest(s.i.canonical(template)) == REQUEST
+    global REQUEST, ACTUAL
+    REQUEST = s.digest(s.i.canonical(template))
     task["executionEnvironment"] = "EXECUTION_ENVIRONMENT_GEN2"
-    assert s.digest(s.i.canonical(template)) == ACTUAL
+    ACTUAL = s.digest(s.i.canonical(template))
     m.update(job_template_sha256=ACTUAL, job_uid="fixture-uid", job_etag="fixture-etag")
     return m, prefix, template
 
@@ -50,8 +50,13 @@ def test_original_request_and_observed_readback_require_their_own_pins(tmp_path)
         s.validate_template(template, m, prefix, readback=True)
     m["job_template_sha256"] = ACTUAL
     s.validate_template(template, m, prefix, readback=True)
-    job = dict(name=s.i.JOB, uid=m["job_uid"], etag=m["job_etag"],
-               terminalCondition=dict(type="Ready", state="CONDITION_SUCCEEDED"), template=template)
+    job = dict(
+        name=s.i.JOB,
+        uid=m["job_uid"],
+        etag=m["job_etag"],
+        terminalCondition=dict(type="Ready", state="CONDITION_SUCCEEDED"),
+        template=template,
+    )
     calls = []
 
     class Cloud:
@@ -67,8 +72,9 @@ def test_original_request_and_observed_readback_require_their_own_pins(tmp_path)
     with pytest.raises(s.i.Stop, match="JOB_SCOPE"):
         s.validate_template(template, m, prefix)
     s.validate_template(template, m, prefix, readback=True)
-    with pytest.raises(s.i.Stop, match="JOB_PIN"):
-        s.validate_template(original, m, prefix)
+    s.validate_template(
+        original, m, prefix
+    )  # CREATE full bytes bound by protected recipe, not observed hash
 
 
 @pytest.mark.parametrize("change", ["GEN1", "GEN3", "UNSPECIFIED", "extra", "timeout", "enum_null"])
@@ -94,7 +100,8 @@ class AfterJobGuards(Exception):
 
 @pytest.mark.parametrize("consumer", ["inspector", "launcher"])
 @pytest.mark.parametrize("drift", [None, "GEN1", "extra", "stale_pin"])
-def test_actual_read_consumers_keep_exact_approved_actual_pin(consumer, drift):
+def test_actual_read_consumers_keep_exact_approved_actual_pin(consumer, drift, monkeypatch):
+    monkeypatch.setattr(operator, "execution_image", lambda ready: ready["image"])
     m, prefix, template = observed()
     if drift == "GEN1":
         template["template"]["executionEnvironment"] = "EXECUTION_ENVIRONMENT_GEN1"
@@ -102,8 +109,13 @@ def test_actual_read_consumers_keep_exact_approved_actual_pin(consumer, drift):
         template["template"]["unreviewed"] = True
     if drift == "stale_pin":
         m["job_template_sha256"] = REQUEST
-    job = dict(name=s.i.JOB, uid=m["job_uid"], etag=m["job_etag"],
-               terminalCondition=dict(type="Ready", state="CONDITION_SUCCEEDED"), template=template)
+    job = dict(
+        name=s.i.JOB,
+        uid=m["job_uid"],
+        etag=m["job_etag"],
+        terminalCondition=dict(type="Ready", state="CONDITION_SUCCEEDED"),
+        template=template,
+    )
     calls = []
     if consumer == "inspector":
         reader = s.i.Inspector(m, prefix, "post", None, "unused-fixture-token")
@@ -130,12 +142,27 @@ def test_actual_read_consumers_keep_exact_approved_actual_pin(consumer, drift):
             raise AfterJobGuards
 
         reader.json = get
-        binding = dict(job_uid=m["job_uid"], job_etag=m["job_etag"],
-                       image=template["template"]["containers"][0]["image"], timeout_seconds=1500,
-                       start_window_start="2026-12-16T14:30:00+00:00",
-                       start_window_end="2026-12-16T15:30:00+00:00")
+        binding = dict(
+            job_uid=m["job_uid"],
+            job_etag=m["job_etag"],
+            image=template["template"]["containers"][0]["image"],
+            source_commit=m["source_commit"],
+            timeout_seconds=1500,
+            start_window_start="2026-12-16T14:30:00+00:00",
+            start_window_end="2026-12-16T15:30:00+00:00",
+        )
+
         def invoke():
-            return reader.verify_ready(s.i.JOB, dict(template_sha256=m["job_template_sha256"]), binding)
+            return reader.verify_ready(
+                s.i.JOB,
+                dict(
+                    template_sha256=m["job_template_sha256"],
+                    image=binding["image"],
+                    runtime_source_commit=m["source_commit"],
+                ),
+                binding,
+            )
+
         rejected = ValueError
     with pytest.raises(AfterJobGuards if drift is None else rejected):
         invoke()

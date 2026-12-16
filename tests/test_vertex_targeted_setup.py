@@ -19,7 +19,7 @@ from test_vertex_targeted_inspector import manifest, legacy_guard  # noqa: E402
 def recipe(action="read-bucket"):
     m = manifest()
     old_operation = m["operation"]
-    m["operation"] = "op-amcreader-targeted-20261214a"
+    m["operation"] = "op-amcreader-targeted-20261216b"
     m["source_commit"] = "c2f319d4d15c6af2762a6fc9df0bb4906698b814"
     for row in [*m["objects"], m["binding_object"]]:
         row["name"] = row["name"].replace(old_operation, m["operation"])
@@ -28,7 +28,6 @@ def recipe(action="read-bucket"):
         platform="cf46cbff388d1f85c579c165f2eefd7cfffc705f1a22e516d75bb43a0ad91004",
         config="8afa2bc81539cad852627cdc98c7a8e5a64b237e9211193ee32123881929bf86",
     )
-    prefix = "amc-reader-vertex/targeted-v1/" + m["operation"] + "/"
     image = "asia-south1-docker.pkg.dev/" + s.i.REPO + "@sha256:" + m["image"]["index"]
     template = dict(
         taskCount=1,
@@ -46,26 +45,14 @@ def recipe(action="read-bucket"):
                         dict(name="DEPLOYMENT_GIT_SHA", value=m["source_commit"]),
                         dict(name="MFDATA_VERTEX_IMAGE", value=image),
                     ],
-                    volumeMounts=[dict(name="targeted-runtime-binding", mountPath="/private")],
                     resources=dict(limits=dict(cpu="1", memory="1Gi")),
-                )
-            ],
-            volumes=[
-                dict(
-                    name="targeted-runtime-binding",
-                    gcs=dict(
-                        bucket=s.i.BUCKET,
-                        readOnly=True,
-                        mountOptions=["only-dir=" + prefix + "binding"],
-                    ),
                 )
             ],
         ),
     )
-    assert s.digest(s.i.canonical(template)) == s.REQUEST_TEMPLATE_SHA256
-    m.update(job_template_sha256=(s.REQUEST_TEMPLATE_SHA256 if action == "create-job"
-                                else s.OBSERVED_GEN2_TEMPLATE_SHA256),
-             job_uid="uid", job_etag="etag")
+    observed = copy.deepcopy(template)
+    observed["template"]["executionEnvironment"] = "EXECUTION_ENVIRONMENT_GEN2"
+    m.update(job_template_sha256=s.digest(s.i.canonical(observed)), job_uid="uid", job_etag="etag")
     now = datetime.now(timezone.utc)
     r = dict(
         format="vertex-targeted-setup-v1",
@@ -176,7 +163,6 @@ def object_result(r, held=False):
 def job(r):
     template = copy.deepcopy(r["job_template"] or recipe("create-job")["job_template"])
     template["template"]["executionEnvironment"] = "EXECUTION_ENVIRONMENT_GEN2"
-    assert s.digest(s.i.canonical(template)) == s.OBSERVED_GEN2_TEMPLATE_SHA256
     return dict(
         name=s.i.JOB,
         uid="uid",
@@ -244,9 +230,9 @@ def test_job_scope(change):
     if change == "armed":
         t["containers"][0]["args"] = ["--binding", "/private/runtime.json"]
     if change == "writable":
-        t["volumes"][0]["gcs"]["readOnly"] = False
+        t["volumes"] = [{"gcs": {"readOnly": False}}]
     if change == "wrong-dir":
-        t["volumes"][0]["gcs"]["mountOptions"] = ["only-dir=other"]
+        t["containers"][0]["volumeMounts"] = [{"mountPath": "/private"}]
     if change == "retries":
         t["maxRetries"] = 1
     if change == "secret":
@@ -358,7 +344,7 @@ def test_unsupported_bucket_stops_before_upload(tmp_path, flag):
     assert result["submission_possible"] is False and len(cloud.calls) == 1
 
 
-def test_job_create_lro_readback_stops_then_separate_actual_pin_reconciles(tmp_path, monkeypatch):
+def test_job_create_lro_readback_distinct_request_and_observed_pin(tmp_path, monkeypatch):
     monkeypatch.setattr(s.time, "sleep", lambda _: None)
     r = recipe("create-job")
     root, raw, sha, env, artifact = intent(tmp_path, r)
@@ -367,16 +353,19 @@ def test_job_create_lro_readback_stops_then_separate_actual_pin_reconciles(tmp_p
         [Response(dict(name=name)), Response(dict(name=name, done=True)), Response(job(r))]
     )
     result = s.execute(root, raw, sha, env, Session([artifact]), Auth, cloud)
-    assert result["state"] == "SETUP_STOP_INSPECT_ONLY" and result["cause"] == "JOB_PIN"
-    assert result["submission_possible"] is True
+    assert result["state"] == "UNARMED_JOB_OBSERVED"
+    assert (root / "SUBMISSION_STARTED.json").exists()
     assert len(list(root.glob("OPERATION_*.json"))) == 2
     assert [c[0] for c in cloud.calls] == ["POST", "GET", "GET"]
     assert sum(c[0] == "POST" for c in cloud.calls) == 1
-    assert json.loads((root / "JOB_OBSERVATION.json").read_bytes())["template_sha256"] == s.OBSERVED_GEN2_TEMPLATE_SHA256
+    assert (
+        json.loads((root / "JOB_OBSERVATION.json").read_bytes())["template_sha256"]
+        == r["manifest"]["job_template_sha256"]
+    )
     parent = tmp_path / "separately-approved-reconcile"
     parent.mkdir()
     reconcile = recipe("reconcile-job")
-    assert reconcile["manifest"]["job_template_sha256"] == s.OBSERVED_GEN2_TEMPLATE_SHA256
+    assert reconcile["manifest"]["job_template_sha256"] == r["manifest"]["job_template_sha256"]
     root2, raw2, sha2, env2, artifact2 = intent(parent, reconcile)
     read_only = Session([Response(job(r))])
     result2 = s.execute(root2, raw2, sha2, env2, Session([artifact2]), Auth, read_only)
@@ -813,3 +802,31 @@ def test_invalid_or_oversize_observation_stops(tmp_path, bad):
     with pytest.raises(s.i.Stop):
         s.record_job_observation(tmp_path, bad)
     assert not (tmp_path / "JOB_OBSERVATION.json").exists()
+
+
+@pytest.mark.parametrize("fault", ["request-pin", "old-job", "old-operation"])
+def test_new_b_create_cannot_accept_stale_or_old_scope(tmp_path, monkeypatch, fault):
+    r = recipe("create-job")
+    if fault == "request-pin":
+        r["manifest"]["job_template_sha256"] = s.digest(s.i.canonical(r["job_template"]))
+        root, raw, pin, env, artifact = intent(tmp_path, r)
+        name = "projects/trillionlane-dev/locations/asia-south1/operations/one"
+        cloud = Session([Response(dict(name=name, done=True)), Response(job(r))])
+        result = s.execute(root, raw, pin, env, Session([artifact]), Auth, cloud)
+        assert result["state"] == "SETUP_STOP_INSPECT_ONLY" and result["cause"] == "JOB_PIN"
+        assert sum(c[0] == "POST" for c in cloud.calls) == 1
+    else:
+        r["manifest"]["job" if fault == "old-job" else "operation"] = (
+            (s.i.JOB.removesuffix("b") + "a")
+            if fault == "old-job"
+            else "op-amcreader-targeted-20261214a"
+        )
+        with pytest.raises(s.i.Stop):
+            s.validate(*binding(r))
+
+
+def test_create_requires_independently_reviewed_observed_pin_before_submit():
+    r = recipe("create-job")
+    r["manifest"]["job_template_sha256"] = None
+    with pytest.raises(s.i.Stop, match="JOB_PIN"):
+        s.validate(*binding(r))

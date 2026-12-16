@@ -62,3 +62,11 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v2
       - name: Run fixed operator
         run: uv run --no-sync python scripts/operate_vertex_targeted_dev.py "$TARGETED_ACTION"
+      - name: Retain redacted fixed observations
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: targeted-redacted-observations-${{ github.run_id }}-${{ github.run_attempt }}
+          path: targeted-observations/OBSERVATION_??.json
+          if-no-files-found: ignore
+          retention-days: 2
