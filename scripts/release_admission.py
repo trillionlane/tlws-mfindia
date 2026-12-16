@@ -88,7 +88,21 @@ def _policy():
     return ci_risk_policy
 
 
+def _standard_policy():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import ci_standard_policy
+    return ci_standard_policy
+
+
+def standard_exclusions():
+    inventory = json.loads(_policy().INVENTORY.read_text())
+    return sorted([{"job": _standard_policy().CORE_JOBS["tests"], "step": r["label"], "reason": "NOT_RUN_BY_POLICY"}
+                   for r in inventory["tests"] if r["id"] in _standard_policy().SQL_IDS], key=lambda x:x["step"])
+
+
 def accepted_exclusions(plan):
+    if plan.get("version") == 2:
+        return standard_exclusions() if plan["mode"] == "standard" else []
     policy = _policy()
     inventory = json.loads(policy.INVENTORY.read_text())
     excluded = []
@@ -112,9 +126,10 @@ def build_packet(plan, context, job_results, *, plan_valid=True, plan_error=None
     if not plan_valid:
         blockers.append("CI plan result, mode or binding is incomplete or stale")
 
-    expected = list(CORE_JOBS.values())
+    core_jobs = _standard_policy().CORE_JOBS if plan.get("version") == 2 else CORE_JOBS
+    expected = list(core_jobs.values())
     observed = {}
-    for key, name in CORE_JOBS.items():
+    for key, name in core_jobs.items():
         result = job_results.get(key)
         observed[name] = result
         if result != "success":
@@ -125,7 +140,7 @@ def build_packet(plan, context, job_results, *, plan_valid=True, plan_error=None
     mode = plan.get("mode")
     source_verified = not blockers
     release_candidate = bool(source_verified and event == "push" and ref == "refs/heads/main"
-                             and mode == "full" and plan.get("base") is None
+                             and (mode == "full" or (plan.get("version") == 2 and mode == "standard")) and plan.get("base") is None
                              and plan["checkout"] == candidate)
     if source_verified and not release_candidate:
         scope = f"SOURCE_VERIFIED_{str(mode).upper()}"
@@ -187,6 +202,12 @@ def build_packet(plan, context, job_results, *, plan_valid=True, plan_error=None
         "consumer_acceptance": "PENDING_RO04",
         "deployment_performed": False,
     }
+    if plan.get("version") == 2:
+        packet["format"] = "tlws-mfdata-release-admission-v2"
+        packet["sql_coverage"] = "NOT_RUN_BY_POLICY" if mode == "standard" else "MANUAL_FULL_RUN"
+        packet["full_native_acceptance"] = mode == "full" and source_verified
+        if release_candidate and mode == "standard":
+            packet["verification_scope"] = "MAIN_RELEASE_CANDIDATE_STANDARD"
     packet["packet_sha256"] = digest(packet)
     return packet
 
@@ -251,7 +272,7 @@ def render_summary(packet):
 def emit(output, summary, environ=os.environ):
     try:
         context = context_from_environment(environ)
-        policy = _policy()
+        policy = _standard_policy()
         plan = policy.environment_plan(environ)
         plan_error = None
         try:
@@ -340,6 +361,8 @@ def _packet_from_archive(raw):
 
 
 def validate_packet(packet, *, run_id, run_attempt, candidate_sha):
+    if isinstance(packet, dict) and packet.get("format") == "tlws-mfdata-release-admission-v2":
+        return validate_standard_packet(packet, run_id=run_id, run_attempt=run_attempt, candidate_sha=candidate_sha)
     if not isinstance(packet, dict) or packet.get("format") != PACKET_FORMAT:
         raise AdmissionError("unsupported release-admission packet")
     signature = packet.get("packet_sha256")
@@ -380,6 +403,52 @@ def validate_packet(packet, *, run_id, run_attempt, candidate_sha):
             or packet.get("consumer_acceptance") != "PENDING_RO04" \
             or packet.get("deployment_performed") is not False:
         raise AdmissionError("CI packet improperly claims live state")
+    return packet
+
+
+def validate_standard_packet(packet, *, run_id, run_attempt, candidate_sha):
+    if not isinstance(packet, dict) or packet.get("format") != "tlws-mfdata-release-admission-v2":
+        raise AdmissionError("unsupported release-admission packet")
+    signature = packet.get("packet_sha256")
+    unsigned = {key: value for key, value in packet.items() if key != "packet_sha256"}
+    if signature != digest(unsigned):
+        raise AdmissionError("release-admission packet digest mismatch")
+    if packet.get("repository") != {"name": REPOSITORY, "id": REPOSITORY_ID}:
+        raise AdmissionError("packet repository mismatch")
+    if packet.get("run") != {"id": run_id, "attempt": run_attempt}:
+        raise AdmissionError("packet run or attempt mismatch")
+    workflow = packet.get("workflow")
+    if not isinstance(workflow, dict) or workflow.get("name") != WORKFLOW_NAME \
+            or workflow.get("path") != WORKFLOW_PATH \
+            or workflow.get("ref") != f"{REPOSITORY}/{WORKFLOW_PATH}@refs/heads/main" \
+            or workflow.get("sha") != candidate_sha:
+        raise AdmissionError("packet workflow identity mismatch")
+    for key in ("candidate_sha", "head_sha", "checkout_sha"):
+        if packet.get(key) != candidate_sha:
+            raise AdmissionError(f"packet {key} mismatch")
+    plan = packet.get("ci_plan")
+    if not isinstance(plan, dict) or digest(plan) != packet.get("ci_plan_binding"):
+        raise AdmissionError("packet CI plan binding mismatch")
+    if plan != {"version": 2, "event": "push", "checkout": candidate_sha,
+                "head": candidate_sha, "base": None, "paths": [], "mode": "standard", "sql_coverage": "NOT_RUN_BY_POLICY", "breaking_change_reason": None}:
+        raise AdmissionError("release requires the complete automatic main-push plan")
+    if packet.get("event") != "push" or packet.get("ref") != "refs/heads/main":
+        raise AdmissionError("release requires automatic main verification")
+    if packet.get("expected_checks") != list(_standard_policy().CORE_JOBS.values()) \
+            or packet.get("observed_checks") != {name: "success" for name in _standard_policy().CORE_JOBS.values()}:
+        raise AdmissionError("packet check aggregation is incomplete")
+    if packet.get("accepted_exclusions") != standard_exclusions() or packet.get("blocking_reasons") != []:
+        raise AdmissionError("release packet contains exclusions or blockers")
+    if packet.get("verification_scope") != "MAIN_RELEASE_CANDIDATE_STANDARD" \
+            or packet.get("source_verified") is not True \
+            or packet.get("release_candidate_eligible") is not True:
+        raise AdmissionError("packet is not a main release candidate")
+    if packet.get("permission_enabled") is not False \
+            or packet.get("consumer_acceptance") != "PENDING_RO04" \
+            or packet.get("deployment_performed") is not False:
+        raise AdmissionError("CI packet improperly claims live state")
+    if packet.get("sql_coverage") != "NOT_RUN_BY_POLICY" or packet.get("full_native_acceptance") is not False:
+        raise AdmissionError("STANDARD cannot claim SQL acceptance")
     return packet
 
 
@@ -793,7 +862,9 @@ def consume(api, *, repository, run_id, run_attempt, candidate_sha):
             raise AdmissionError("GitHub attempt repository mismatch")
     job_doc = api.json(attempt_path + "/jobs?per_page=100")
     jobs = job_doc.get("jobs")
-    expected_names = set(CORE_JOBS.values()) | {AGGREGATE_JOB}
+    standard_jobs = any(isinstance(j, dict) and j.get("name") == _standard_policy().CORE_JOBS["tests"] for j in (jobs or []))
+    current_jobs = _standard_policy().CORE_JOBS if standard_jobs else CORE_JOBS
+    expected_names = set(current_jobs.values()) | {AGGREGATE_JOB}
     if job_doc.get("total_count") != len(expected_names) or not isinstance(jobs, list) \
             or len(jobs) != len(expected_names) or {job.get("name") for job in jobs} != expected_names:
         raise AdmissionError("attempt does not contain the complete distinct job set")
@@ -810,8 +881,11 @@ def consume(api, *, repository, run_id, run_attempt, candidate_sha):
                 or ("run_attempt" in job and job["run_attempt"] != run_attempt) \
                 or job.get("status") != "completed" or job.get("conclusion") != "success":
             raise AdmissionError(f"required job {job.get('name')} is stale, partial or unsuccessful")
-    core = [job for job in jobs if job.get("name") in set(CORE_JOBS.values())]
-    _policy().require_full_policy_jobs(core)
+    core = [job for job in jobs if job.get("name") in set(current_jobs.values())]
+    if standard_jobs:
+        _standard_policy().require_standard_jobs(core)
+    else:
+        _policy().require_full_policy_jobs(core)
 
     artifact_name = f"{ARTIFACT_PREFIX}-{run_id}-{run_attempt}"
     artifact_doc = api.json(f"repos/{encoded_repo}/actions/runs/{run_id}/artifacts?per_page=100")
@@ -836,6 +910,8 @@ def consume(api, *, repository, run_id, run_attempt, candidate_sha):
         _dev_once_require(hashlib.sha256(archive).hexdigest() == _DEV_ONCE_ARCHIVE,
                           "designated archive bytes differ")
     packet = _packet_from_archive(archive)
+    if standard_jobs != (packet.get("format") == "tlws-mfdata-release-admission-v2"):
+        raise AdmissionError("packet/job policy version mismatch")
     validate_packet(packet, run_id=run_id, run_attempt=run_attempt, candidate_sha=tested_sha)
     exception, checked = (_dev_once_evidence(api, encoded_repo, candidate_sha, run, attempt,
                                             jobs, matches[0], packet) if dev_once else ({}, None))

@@ -401,7 +401,7 @@ def check_admission(ready, env):
         run_attempt=1,
         candidate_sha=ready["source"],
     )
-    require(result["verification_scope"] == "MAIN_RELEASE_CANDIDATE_FULL")
+    require(result["verification_scope"] in {"MAIN_RELEASE_CANDIDATE_FULL", "MAIN_RELEASE_CANDIDATE_STANDARD"})
     require(result["packet_sha256"] == ready["main_packet_sha256"])
 
 

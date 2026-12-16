@@ -8,6 +8,8 @@ import subprocess
 
 from insights_admin_invoker_history import previous as insights_admin_previous
 
+from ci_standard_preservation import previous as standard_previous
+
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "3741d683c78447cc9f53890625b449f709423406"
 MANIFEST_SHA256 = "2db476fa6c07a6ebb7566e97521a84c20306dcb864bf96b9f5124bd20919023b"
@@ -68,6 +70,7 @@ def previous(path, data):
         name = Path(path).resolve().relative_to(ROOT).as_posix()
     except ValueError:
         return data
+    data = standard_previous(name, data)
     data = insights_admin_previous(name, data)
     row = manifest().get(name)
     if row is None:

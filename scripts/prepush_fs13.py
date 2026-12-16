@@ -52,7 +52,7 @@ def run_local(*, full=False):
     for label, argv in local_checks(full=full):
         subprocess.run(argv, cwd=ROOT, check=True)
         print(json.dumps({"local_check": label, "status": "PASS"}), flush=True)
-    return {"local_only": True, "full_native_CI_still_required": True,
+    return {"local_only": True, "hosted_CI_still_required": True,
             "mode": "full-local-nonPG" if full else "fast-local-nonPG",
             "seconds": round(time.monotonic() - started, 3)}
 
@@ -69,7 +69,9 @@ def require_whole_verify(document, *, run_id, head_sha):
     policy = module_from_spec(spec)
     spec.loader.exec_module(policy)
     jobs = document.get("jobs")
-    names = {"Plan CI coverage", *JOBS, AGGREGATE_JOB}
+    from ci_standard_policy import CORE_JOBS as STANDARD_JOBS, require_standard_jobs
+    standard = isinstance(jobs,list) and any(j.get("name") == STANDARD_JOBS["tests"] for j in jobs)
+    names = (set(STANDARD_JOBS.values()) | {AGGREGATE_JOB}) if standard else {"Plan CI coverage", *JOBS, AGGREGATE_JOB}
     if (not isinstance(jobs, list) or len(jobs) != 4
             or any(not isinstance(job, dict) for job in jobs)
             or {job.get("name") for job in jobs} != names):
@@ -89,7 +91,7 @@ def require_whole_verify(document, *, run_id, head_sha):
     return {"run": run_id, "head_sha": head_sha, "read_only": True,
             "merge_or_deployment_started": False, "source_verified": True,
             "release_candidate_eligible": False,
-            **policy.require_full_policy_jobs(
+            **(require_standard_jobs if standard else policy.require_full_policy_jobs)(
                 [job for job in jobs if job.get("name") != AGGREGATE_JOB])}
 
 

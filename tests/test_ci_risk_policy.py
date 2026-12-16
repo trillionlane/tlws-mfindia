@@ -222,7 +222,8 @@ def test_required_gate_accepts_only_exact_mode_step_outcomes(job, mode):
 
 
 def load_workflow():
-    return yaml.load((ROOT / '.github/workflows/verify.yml').read_text(), Loader=yaml.BaseLoader)
+    from ci_standard_preservation import previous
+    return yaml.load(previous('.github/workflows/verify.yml', (ROOT / '.github/workflows/verify.yml').read_bytes()), Loader=yaml.BaseLoader)
 
 
 def render_authored_gate_projection(job, context):

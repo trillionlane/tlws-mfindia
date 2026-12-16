@@ -1,0 +1,9 @@
+# CI STANDARD and manual PostgreSQL
+
+Owner policy: pull_request and automatic main push run STANDARD: exhaustive collected non-postgres tests, lint, versioned contract checks, dependency/secrets audits and both image build/content checks. No PostgreSQL service image or DSN is supplied on STANDARD. Native PostgreSQL IDs are explicitly excluded in versioned collection evidence, SQL coverage NOT_RUN_BY_POLICY; STANDARD is not FULL/native acceptance.
+
+Manual Verify uses workflow_dispatch full_postgres boolean default false. Only true plus a bounded breaking_change_reason enables PostgreSQL service and the existing full two-phase native collection. Automatic events reject a synthetic true input. Manual FULL is not automatic-main release admission. Manual default remains STANDARD.
+
+Version2 plan binds actual event/base/head/checkout/diff through existing Git authority; workflow uses reviewed checkout policy rather than old-base routing as explicit bootstrap for this owner policy. Source check jobs retain contents:read only, no WIF or secrets. Admission v2 STANDARD is operationally usable only for exact successful automatic-main push with complete nonDB jobs/steps, plan binding and NOT_RUN_BY_POLICY receipt. Historical v1 FULL packets and their original full-step validation remain supported unchanged; STANDARD cannot claim FULL.
+
+No cloud/deployment/IAM/source-data behavior changes. Excluded SQL/DB proof is a deliberate owner tradeoff: manual breaking-change invocation is required when that proof is wanted, and STANDARD does not supply it. Collector/classification uncertainty fails rather than inventing acceptance. Historical byte preservation is test-only exact successor inverse with explicit past hashes, not runtime normalization. PR230 is updated as one successor; old reviewed head and CI are historical only.

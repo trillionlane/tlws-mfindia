@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import stat
 
+from ci_standard_preservation import previous as standard_previous
+
 ROOT = Path(__file__).resolve().parents[1]
 RAW = (ROOT/'docs/CI_ROUTINE_PR_PRESERVATION_20261211.json').read_bytes()
 assert hashlib.sha256(RAW).hexdigest() == "a8520ef58d69814f82f99fa2b59e2d629bdd77cc541cbcd586e312505323f547"
@@ -13,6 +15,7 @@ PLAN = json.loads(RAW)
 
 
 def previous(name, data):
+    data = standard_previous(name, data)
     row = PLAN['recipes'].get(name)
     if row is None:
         return data
