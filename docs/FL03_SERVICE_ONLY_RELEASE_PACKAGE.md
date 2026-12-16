@@ -19,7 +19,11 @@ The new planner resolves current main through the existing authenticated,
 fixed-origin GitHub client, then calls the unchanged `release_admission.consume`.
 It requires the exact automatic **push/main** Verify, workflow ID/path/name,
 repository and run/attempt, four complete successful full-policy jobs, actual
-checkout SHA, and `MAIN_RELEASE_CANDIDATE_FULL`. It binds the original GitHub
+checkout SHA, and either historical v1 `MAIN_RELEASE_CANDIDATE_FULL` or v2
+`MAIN_RELEASE_CANDIDATE_STANDARD`. STANDARD explicitly records
+`sql_coverage=NOT_RUN_BY_POLICY` and `full_native_acceptance=false`; it supplies
+no native SQL acceptance. Only an explicit manual breaking-change Verify opt-in
+runs PostgreSQL; manual evidence is not automatic-main release admission. It binds the original GitHub
 artifact URL/digest, admission packet and CI-plan hash. It resolves that commit's
 immutable tree and checks current main again. PR/manual/partial/previous-source
 results or a caller-authored admission JSON cannot substitute.

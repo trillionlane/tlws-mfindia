@@ -126,7 +126,7 @@ def test_actual_workflow_no_automatic_dsn_or_service():
     for s in j["steps"]:
         if "MF_TEST_DSN" in s.get("env", {}):
             assert "mode == 'full'" in s["if"]
-    assert "ci_standard_policy.py plan" in w["jobs"]["plan"]["steps"][-2]["run"]
+    assert 'source("scripts/ci_standard_policy.py")' in w["jobs"]["plan"]["steps"][-2]["run"]
 
 
 def test_nonPG_inventory_selection():
@@ -207,3 +207,76 @@ def test_actual_service_and_sql_steps_require_manual_event_and_true():
         assert "github.event_name == 'workflow_dispatch'" in value
         assert "inputs.full_postgres == true" in value
     assert w[True]["workflow_dispatch"]["inputs"]["full_postgres"]["default"] is False
+
+
+def bootstrap_code():
+    import yaml
+
+    workflow = yaml.safe_load((ROOT / ".github/workflows/verify.yml").read_text())
+    shell = workflow["jobs"]["plan"]["steps"][-2]["run"]
+    assert shell.startswith("python -I - <<'PY_BOOTSTRAP'\n")
+    return shell.split("\n", 1)[1].rsplit("\nPY_BOOTSTRAP", 1)[0]
+
+
+def execute_bootstrap(root, event, head, tmp_path):
+    import os
+    import subprocess
+    import json
+
+    event_path = tmp_path / "bootstrap-event.json"
+    event_path.write_text(json.dumps(event))
+    output = tmp_path / "bootstrap-output"
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", bootstrap_code()], cwd=root,
+        env=dict(os.environ, GITHUB_EVENT_NAME="pull_request",
+                 GITHUB_EVENT_PATH=str(event_path), GITHUB_SHA=head, GITHUB_OUTPUT=str(output)),
+        capture_output=True, text=True, timeout=30,
+    )
+    return result, output
+
+
+@pytest.mark.parametrize("forged", ["ci_standard_policy", "ci_risk_policy", "ci_routine_policy"])
+def test_future_v2_base_ignores_forged_candidate_and_stdlib(tmp_path, forged):
+    import json
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    git_at(root, "init", "-b", "main")
+    git_at(root, "config", "user.name", "Policy fixture")
+    git_at(root, "config", "user.email", "fixture@example.invalid")
+    names = ["scripts/ci_standard_policy.py", "scripts/ci_risk_policy.py",
+             "scripts/ci_routine_policy.py", "scripts/ci_routine_profiles.json",
+             "docs/CI_RISK_POLICY_PARENT_AUTHORITY_20261026.json"]
+    for name in names:
+        target = root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((ROOT / name).read_bytes())
+    git_at(root, "add", ".")
+    git_at(root, "commit", "-m", "trusted v2")
+    base = git_at(root, "rev-parse", "HEAD")
+    (root / "scripts" / (forged + ".py")).write_text("raise SystemExit('FORGED_POLICY_EXECUTED')\n")
+    (root / "json.py").write_text("raise SystemExit('FORGED_STDLIB_EXECUTED')\n")
+    git_at(root, "add", ".")
+    git_at(root, "commit", "-m", "forged candidate")
+    head = git_at(root, "rev-parse", "HEAD")
+    result, output = execute_bootstrap(root, pr_event(base, head), head, tmp_path)
+    assert result.returncode == 0, result.stderr
+    value = json.loads(result.stdout)
+    assert value["ci_policy"]["mode"] == "standard"
+    assert value["ci_policy"]["base"] == base and value["ci_policy"]["head"] == head
+    assert "mode=standard" in output.read_text() and "FORGED_" not in result.stderr
+
+
+def test_exact_legacy_transition_and_other_legacy_base_fails(tmp_path):
+    import json
+
+    base = "c2f319d4d15c6af2762a6fc9df0bb4906698b814"
+    head = git_at(ROOT, "rev-parse", "HEAD")
+    result, output = execute_bootstrap(ROOT, pr_event(base, head), head, tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["ci_policy"]["mode"] == "standard"
+    output.unlink()
+    other = git_at(ROOT, "rev-parse", base + "^")
+    result, output = execute_bootstrap(ROOT, pr_event(other, head), head, tmp_path)
+    assert result.returncode != 0 and not output.exists()
+    assert "trusted v2 policy unavailable" in result.stderr

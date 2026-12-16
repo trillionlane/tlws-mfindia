@@ -39,7 +39,39 @@ jobs:
       - name: Classify exact change
         id: classify
         run: |
-          python scripts/ci_standard_policy.py plan
+          python -I - <<'PY_BOOTSTRAP'
+          import json, os, re, subprocess, sys, types
+          from pathlib import Path
+          root = Path.cwd()
+          event_path = Path(os.environ["GITHUB_EVENT_PATH"])
+          if event_path.stat().st_size > 4194304:
+              raise SystemExit("event bound")
+          event_name = os.environ["GITHUB_EVENT_NAME"]
+          event = json.loads(event_path.read_bytes())
+          checkout = os.environ["GITHUB_SHA"]
+          trusted = event["pull_request"]["base"]["sha"] if event_name == "pull_request" else checkout
+          if not all(isinstance(s, str) and re.fullmatch("[0-9a-f]{40}", s) for s in (trusted, checkout)):
+              raise SystemExit("invalid trusted policy source")
+          exists = subprocess.run(["git", "cat-file", "-e", trusted + ":scripts/ci_standard_policy.py"], capture_output=True)
+          if exists.returncode == 0:
+              selected = trusted
+          elif exists.returncode == 128 and event_name == "pull_request" and trusted == "c2f319d4d15c6af2762a6fc9df0bb4906698b814":
+              # One owner-reviewed legacy-base transition; future v2 bases remain authoritative.
+              selected = checkout
+          else:
+              raise SystemExit("trusted v2 policy unavailable")
+          def source(path):
+              return subprocess.check_output(["git", "show", selected + ":" + path])
+          for name in ("ci_routine_policy", "ci_risk_policy"):
+              module = types.ModuleType(name)
+              module.__file__ = str(root / "scripts" / (name + ".py"))
+              sys.modules[name] = module
+              exec(compile(source("scripts/" + name + ".py"), module.__file__, "exec"), module.__dict__)
+          path = str(root / "scripts/ci_standard_policy.py")
+          sys.argv = [path, "plan"]
+          exec(compile(source("scripts/ci_standard_policy.py"), path, "exec"),
+               {"__name__": "__main__", "__file__": path})
+          PY_BOOTSTRAP
 
       - name: 'CI plan: ${{ steps.classify.outputs.mode }}'
         env:

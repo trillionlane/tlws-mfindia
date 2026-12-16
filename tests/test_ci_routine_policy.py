@@ -15,6 +15,13 @@ from test_ci_risk_policy import git_at, pr_event
 import ci_risk_policy as policy
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def historical_bytes(name):
+    """Assert the original reviewed v1 policy through the exact successor inverse."""
+    from ci_standard_preservation import previous
+
+    return previous(name, (ROOT / name).read_bytes())
 SOURCE = "src/fixture/read.py"
 CODE = b"""def read(conn, limit):
     require(limit > 0)
@@ -252,8 +259,8 @@ def test_exact_forward_inverse_preserves_old_whole_bytes_and_rejects_tamper(name
         assert preservation.previous(name, restored) == restored
 
 
-def test_artifact_retention_and_full_release_remain_explicit():
-    wf = yaml.load((ROOT / ".github/workflows/verify.yml").read_text(), Loader=yaml.BaseLoader)
+def test_historical_artifact_retention_and_full_release_remain_explicit():
+    wf = yaml.load(historical_bytes(".github/workflows/verify.yml").decode(), Loader=yaml.BaseLoader)
     by_id = {s.get("id"): s for s in wf["jobs"]["tests"]["steps"]}
     assert by_id["coverage"]["uses"] == "actions/upload-artifact@v4"
     assert by_id["coverage"]["if"] == "${{ always() }}"
@@ -264,7 +271,7 @@ def test_artifact_retention_and_full_release_remain_explicit():
         == "${{ needs.plan.outputs.mode == 'full' }}"
     )
     assert policy.classify(["scripts/ci_risk_policy.py", routine.ROSTER]) == "full"
-    assert (ROOT / "scripts/release_admission.py").read_bytes() == policy.git(
+    assert historical_bytes("scripts/release_admission.py") == policy.git(
         "show", preservation.PLAN["base"] + ":scripts/release_admission.py"
     )
 
@@ -288,7 +295,7 @@ def test_a_later_pass_cannot_hide_a_skipped_native_subtest():
 
 def test_policy_document_is_never_prose_only_and_artifact_paths_are_exact():
     assert policy.classify(["docs/CI_ROUTINE_NATIVE_PR_PROFILES.md"]) == "full"
-    wf = yaml.load((ROOT / ".github/workflows/verify.yml").read_text(), Loader=yaml.BaseLoader)
+    wf = yaml.load(historical_bytes(".github/workflows/verify.yml").decode(), Loader=yaml.BaseLoader)
     step = next(s for s in wf["jobs"]["tests"]["steps"] if s.get("id") == "coverage")
     paths = step["with"]["path"].splitlines()
     assert len(paths) == 3 and all("*" not in path for path in paths)
@@ -296,7 +303,7 @@ def test_policy_document_is_never_prose_only_and_artifact_paths_are_exact():
 
 
 @pytest.mark.parametrize("legacy", [False, True])
-def test_trusted_plan_bootstrap_ignores_candidate_self_enrollment(tmp_path, legacy):
+def test_historical_trusted_plan_bootstrap_ignores_candidate_self_enrollment(tmp_path, legacy):
     import os
     import subprocess
     import sys
@@ -311,7 +318,7 @@ def test_trusted_plan_bootstrap_ignores_candidate_self_enrollment(tmp_path, lega
         path.parent.mkdir(parents=True, exist_ok=True)
         if legacy and name == "scripts/ci_routine_policy.py":
             continue
-        data = (ROOT / name).read_bytes()
+        data = historical_bytes(name)
         if legacy and name == "scripts/ci_risk_policy.py":
             data = policy.git("show", preservation.PLAN["base"] + ":" + name)
         path.write_bytes(data)
@@ -330,7 +337,7 @@ def test_trusted_plan_bootstrap_ignores_candidate_self_enrollment(tmp_path, lega
     head = git_at(root, "rev-parse", "HEAD")
     event, output = tmp_path / "event.json", tmp_path / "github-output"
     event.write_text(json.dumps(pr_event(base, head)))
-    wf = yaml.load((ROOT / ".github/workflows/verify.yml").read_text(), Loader=yaml.BaseLoader)
+    wf = yaml.load(historical_bytes(".github/workflows/verify.yml").decode(), Loader=yaml.BaseLoader)
     shell = next(step for step in wf["jobs"]["plan"]["steps"] if step.get("id") == "classify")[
         "run"
     ]

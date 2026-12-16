@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PLAN_SHA = "9ccd6e77a13918ed7adf939ab18d50c1a6c50c636eb820fa5441f1a747ac26aa"
+PLAN_SHA = "6fff1e34d6163f3af3a704e8de2bd7048764371129e2769e571853b262d0d6b3"
 
 
 def previous(name, data):
