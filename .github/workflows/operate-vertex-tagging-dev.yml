@@ -1,0 +1,75 @@
+name: Operate fixed two-fund Vertex tagging DEV
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        type: choice
+        options: [launch]
+        required: true
+
+concurrency:
+  group: vertex-tagging-two-fund-fixed-job
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  operator:
+    if: github.repository_id == '1403671867' && github.repository == 'trillionlane/tlws-mfindia' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && inputs.action == 'launch'
+    environment: mf-data-dev
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EXPECTED_PROJECT: ${{ vars.GCP_PROJECT_ID }}
+      EXPECTED_WIF_ACCOUNT: ${{ vars.GCP_TLWS_MF_DATA_DEPLOY_SERVICE_ACCOUNT }}
+      EXPECTED_WIF_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      TAGGING_READY_JSON: ${{ vars.VERTEX_TAGGING_READY_JSON }}
+      APPROVED_TAGGING_READY_SHA256: ${{ vars.APPROVED_VERTEX_TAGGING_READY_SHA256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate current main and fixed context before WIF
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$EXPECTED_PROJECT" = "trillionlane-dev"
+          test "$EXPECTED_WIF_ACCOUNT" = "tlws-mf-data-deploy-dev@trillionlane-dev.iam.gserviceaccount.com"
+          [[ "$APPROVED_TAGGING_READY_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          TAGGING_CURRENT_MAIN="$(gh api repos/trillionlane/tlws-mfindia/branches/main --jq .commit.sha)"
+          test "$TAGGING_CURRENT_MAIN" = "$GITHUB_SHA"
+          printf 'TAGGING_CURRENT_MAIN=%s\n' "$TAGGING_CURRENT_MAIN" >> "$GITHUB_ENV"
+          python -m pip install --disable-pip-version-check uv==0.11.3
+          uv sync --frozen --all-extras
+          printf '%s' "$TAGGING_READY_JSON" > "$RUNNER_TEMP/tagging-ready.json"
+          uv run --no-sync python scripts/operate_vertex_tagging_dev.py validate --ready "$RUNNER_TEMP/tagging-ready.json" --approved-sha256 "$APPROVED_TAGGING_READY_SHA256"
+      - uses: google-github-actions/auth@v2
+        with:
+          create_credentials_file: true
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          service_account: ${{ vars.GCP_TLWS_MF_DATA_DEPLOY_SERVICE_ACCOUNT }}
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: One fixed Job reservation and RunJob
+        run: |
+          set -euo pipefail
+          uv run --no-sync python scripts/operate_vertex_tagging_dev.py launch --ready "$RUNNER_TEMP/tagging-ready.json" --approved-sha256 "$APPROVED_TAGGING_READY_SHA256" --output "$RUNNER_TEMP/tagging-outcome"
+      - name: Retain bounded redacted RunJob observation
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tagging-runjob-observation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/tagging-outcome/OBSERVATION.json
+          if-no-files-found: ignore
+          retention-days: 7
