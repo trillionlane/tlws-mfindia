@@ -1,0 +1,136 @@
+name: Inspect or create fixed two-fund tagging DEV Job
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        type: choice
+        options: [inspect, create-job]
+        required: true
+      expected_git_sha:
+        type: string
+        required: true
+      verify_run_id:
+        type: string
+        required: true
+      verify_run_attempt:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: vertex-tagging-two-fund-fixed-job
+  cancel-in-progress: false
+
+jobs:
+  admission:
+    if: github.repository_id == '1403671867' && github.repository == 'trillionlane/tlws-mfindia' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      candidate_sha: ${{ steps.admit.outputs.candidate_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - id: admit
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VERIFY_RUN_ID: ${{ inputs.verify_run_id }}
+          VERIFY_RUN_ATTEMPT: ${{ inputs.verify_run_attempt }}
+          CANDIDATE_SHA: ${{ inputs.expected_git_sha }}
+        run: >-
+          python scripts/release_admission.py consume
+          --run-id "$VERIFY_RUN_ID"
+          --run-attempt "$VERIFY_RUN_ATTEMPT"
+          --candidate-sha "$CANDIDATE_SHA"
+          --output "$RUNNER_TEMP/tagging-source-admission.json"
+          --summary "$GITHUB_STEP_SUMMARY"
+          --github-output "$GITHUB_OUTPUT"
+
+  setup:
+    needs: admission
+    environment: mf-data-dev
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ACTION: ${{ inputs.action }}
+      EXPECTED_GIT_SHA: ${{ inputs.expected_git_sha }}
+      EXPECTED_WIF_ACCOUNT: ${{ vars.GCP_TLWS_MF_DATA_DEPLOY_SERVICE_ACCOUNT }}
+      EXPECTED_WIF_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      IMAGE: asia-south1-docker.pkg.dev/trillionlane-dev/tlws-mf-data-dev/mfdataindia@sha256:8b147de1e499e13199576542d52e0ca3e7aa211f6824ae03728c16a58ba89d4e
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.admission.outputs.candidate_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate exact current main and fixed action before WIF
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$EXPECTED_GIT_SHA"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_GIT_SHA"
+          test "$ACTION" = inspect || test "$ACTION" = create-job
+          test "$EXPECTED_WIF_ACCOUNT" = tlws-mf-data-deploy-dev@trillionlane-dev.iam.gserviceaccount.com
+          test "$EXPECTED_WIF_PROVIDER" = projects/135678656281/locations/global/workloadIdentityPools/github-pool/providers/tlws-mf-data-github
+          TAGGING_CURRENT_MAIN="$(gh api repos/trillionlane/tlws-mfindia/branches/main --jq .commit.sha)"
+          test "$TAGGING_CURRENT_MAIN" = "$GITHUB_SHA"
+          export TAGGING_CURRENT_MAIN
+          printf 'TAGGING_CURRENT_MAIN=%s\n' "$TAGGING_CURRENT_MAIN" >> "$GITHUB_ENV"
+          python -m pip install --disable-pip-version-check uv==0.11.3
+          uv sync --frozen --all-extras
+          uv run --no-sync python -c 'import os; from scripts import setup_vertex_tagging_dev as s; s.preauth(os.environ)'
+          mkdir -m 700 "$RUNNER_TEMP/tagging-job-setup"
+          python -c 'import json,os,pathlib; p=pathlib.Path(os.environ["RUNNER_TEMP"])/"tagging-job-setup"/"INTENT.json"; p.write_text(json.dumps({"action":os.environ["ACTION"],"source":os.environ["GITHUB_SHA"],"job":"projects/trillionlane-dev/locations/asia-south1/jobs/tlws-mf-tags-pilot-dev-a","image":os.environ["IMAGE"]},sort_keys=True,separators=(",",":")))'
+      - name: Retain one-shot create intent before WIF and mutation
+        if: inputs.action == 'create-job'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tagging-job-create-intent-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/tagging-job-setup/INTENT.json
+          if-no-files-found: error
+          retention-days: 90
+      - uses: google-github-actions/auth@v2
+        with:
+          create_credentials_file: true
+          project_id: trillionlane-dev
+          service_account: ${{ vars.GCP_TLWS_MF_DATA_DEPLOY_SERVICE_ACCOUNT }}
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Verify installed tagging worker in exact published digest
+        run: |
+          set -euo pipefail
+          test "$(gcloud auth list --filter=status:ACTIVE --format='value(account)')" = "$EXPECTED_WIF_ACCOUNT"
+          gcloud auth configure-docker asia-south1-docker.pkg.dev --quiet
+          docker pull --platform linux/amd64 "$IMAGE"
+          installed="$(docker run --rm --pull=never --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --entrypoint /app/.venv/bin/python "$IMAGE" -I -c 'from pathlib import Path; import hashlib,json; p=Path("/app/.venv/lib/python3.12/site-packages/mfdataindia/enrichment/factsheet_tagging_worker.py"); assert p.is_file() and not p.is_symlink(); b=p.read_bytes(); print(json.dumps({"sha256":hashlib.sha256(b).hexdigest(),"bytes":len(b)},sort_keys=True))')"
+          INSTALLED="$installed" uv run --no-sync python -c 'import json,os,pathlib; from scripts import setup_vertex_tagging_dev as s; found=json.loads(os.environ["INSTALLED"]); raw=pathlib.Path("src/mfdataindia/enrichment/factsheet_tagging_worker.py").read_bytes(); assert found=={"sha256":s.WORKER_SHA,"bytes":s.WORKER_BYTES}; assert s.sha(raw)==s.WORKER_SHA and len(raw)==s.WORKER_BYTES; p=pathlib.Path(os.environ["RUNNER_TEMP"])/"tagging-job-setup"/"IMAGE_PROOF.json"; p.write_bytes(s.tagging.canonical({"image":s.IMAGE,"runtime_source_commit":s.RUNTIME_SOURCE,"installed_tagging_worker_sha256":s.WORKER_SHA,"installed_tagging_worker_bytes":s.WORKER_BYTES}))'
+      - name: Inspect or create only fixed help-only Job
+        run: |
+          set -euo pipefail
+          uv run --no-sync python -m scripts.setup_vertex_tagging_dev --action "$ACTION" --output "$RUNNER_TEMP/tagging-job-setup"
+      - name: Retain bounded redacted setup evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tagging-job-setup-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/tagging-job-setup/*.json
+          if-no-files-found: warn
+          retention-days: 30
