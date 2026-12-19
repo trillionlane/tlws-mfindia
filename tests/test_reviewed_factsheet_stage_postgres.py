@@ -58,6 +58,23 @@ def test_reviewed_stage_replays_atomically_without_fund_facts(pg_dsn):
         assert counts == {"n": 36, "unknown": 23}
         assert _fund_facts_snapshot(conn) == before_facts
 
+        # PostgreSQL CHECK must reject NULL AUM; CHECK's three-valued logic
+        # would otherwise admit it unless the non-NULL condition is explicit.
+        with pytest.raises(psycopg.errors.CheckViolation):
+            with conn.transaction():
+                conn.execute(
+                    "INSERT INTO mf_e9.reviewed_factsheet_evidence "
+                    "(batch_sha256,candidate_tlws_mf_id,field,issuer,source_scheme_label,"
+                    "publisher_edition,source_pdf_sha256,source_pdf_page,source_literal,"
+                    "numeric_value,text_value,metric_as_of,date_state,identity_state) "
+                    "SELECT batch_sha256,'00000000-0000-0000-0000-000000000001'::uuid,field,"
+                    "issuer,source_scheme_label,publisher_edition,source_pdf_sha256,"
+                    "source_pdf_page,source_literal,NULL,text_value,metric_as_of,date_state,"
+                    "identity_state FROM mf_e9.reviewed_factsheet_evidence "
+                    "WHERE batch_sha256=%s AND field='closing_aum_crore_inr' LIMIT 1",
+                    (E9_BATCH_SHA256,),
+                )
+
         # Force a late conflict after one missing key. The candidate insert must
         # roll back with the entire call, leaving the first key missing.
         first = conn.execute(

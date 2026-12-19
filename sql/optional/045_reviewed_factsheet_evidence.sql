@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS mf_e9.reviewed_factsheet_evidence (
     PRIMARY KEY (batch_sha256, candidate_tlws_mf_id, field),
     CHECK ((date_state = 'KNOWN') = (metric_as_of IS NOT NULL)),
     CHECK (
-        (field = 'closing_aum_crore_inr' AND numeric_value > 0 AND text_value IS NULL)
+        (field = 'closing_aum_crore_inr' AND numeric_value IS NOT NULL AND
+         numeric_value > 0 AND text_value IS NULL)
         OR
         (field = 'primary_benchmark' AND numeric_value IS NULL AND
          text_value IS NOT NULL AND length(btrim(text_value)) > 0)
