@@ -14,16 +14,30 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import zlib
 
 import reader_source_reference as old
 import reader_source_variants as variants
 import reader_source_variants_v2 as variants_v2
 
-_policy_path = Path(__file__).resolve().parents[1] / "scripts/ci_risk_policy.py"
-_policy_spec = spec_from_file_location("ci_risk_policy", _policy_path)
-ci_policy = module_from_spec(_policy_spec)
-_policy_spec.loader.exec_module(ci_policy)
+_scripts = Path(__file__).resolve().parents[1] / "scripts"
+_missing = object()
+_previous = {name: sys.modules.get(name, _missing)
+             for name in ("ci_risk_policy", "ci_standard_policy")}
+try:
+    for _name in ("ci_risk_policy", "ci_standard_policy"):
+        _spec = spec_from_file_location(_name, _scripts / f"{_name}.py")
+        _module = module_from_spec(_spec)
+        sys.modules[_name] = _module
+        _spec.loader.exec_module(_module)
+    ci_policy = sys.modules["ci_standard_policy"]
+finally:
+    for _name, _prior in _previous.items():
+        if _prior is _missing:
+            sys.modules.pop(_name, None)
+        else:
+            sys.modules[_name] = _prior
 
 PROFILES = ("LEGACY_BASE44", *variants.PROFILES)
 PARTS = ("A", "B")
@@ -97,7 +111,7 @@ def normal_ci_bundle(checkout):
     require(plan["checkout"] == checkout and plan["mode"] == "full"
             and plan["event"] == os.environ["GITHUB_EVENT_NAME"])
     bundle = {"run_id": int(run), "attempt": int(attempt), "head": plan["head"],
-              "checkout": plan["checkout"], "ci_binding": ci_policy.digest(plan)}
+              "checkout": plan["checkout"], "ci_binding": ci_policy.legacy.digest(plan)}
     require_bundle(bundle, expected_git=checkout)
     return bundle
 

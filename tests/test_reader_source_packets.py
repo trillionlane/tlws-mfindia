@@ -4,7 +4,10 @@ from copy import deepcopy
 import base64
 import gzip
 import hashlib
+import json
 import random
+from pathlib import Path
+import subprocess
 
 import pytest
 
@@ -218,7 +221,7 @@ def test_normal_ci_bundle_requires_exact_trusted_run_context(monkeypatch):
             "event": "pull_request"}
     monkeypatch.setattr(packets.ci_policy, "environment_plan", lambda: plan)
     monkeypatch.setattr(packets.ci_policy, "verify_plan", lambda value: value)
-    monkeypatch.setattr(packets.ci_policy, "digest", lambda value: BUNDLE["ci_binding"])
+    monkeypatch.setattr(packets.ci_policy.legacy, "digest", lambda value: BUNDLE["ci_binding"])
     assert packets.normal_ci_bundle(GIT) == BUNDLE
     with pytest.raises(ValueError):
         packets.normal_ci_bundle("f" * 40)
@@ -242,3 +245,45 @@ def test_normal_ci_bundle_requires_exact_trusted_run_context(monkeypatch):
     monkeypatch.setenv("GITHUB_REPOSITORY", "unrelated/repo")
     with pytest.raises(ValueError):
         packets.normal_ci_bundle(GIT)
+
+
+def test_normal_ci_bundle_matches_real_v2_manual_full_plan(monkeypatch, tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    checkout = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=root, text=True,
+    ).strip()
+    event = {"ref": "refs/heads/main", "inputs": {
+        "full_postgres": True,
+        "breaking_change_reason": "isolated PostgreSQL replay",
+    }}
+    event_path = tmp_path / "event.json"
+    event_path.write_text(json.dumps(event))
+    plan = packets.ci_policy.plan("workflow_dispatch", event, checkout, root=root)
+    binding = packets.ci_policy.legacy.digest(plan)
+    for key, value in {
+        "GITHUB_ACTIONS": "true",
+        "GITHUB_REPOSITORY": "trillionlane/tlws-mfindia",
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_RUN_ID": "123",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_EVENT_PATH": str(event_path),
+        "GITHUB_SHA": checkout,
+        "CI_PLAN_RESULT": "success",
+        "CI_MODE": "full",
+        "CI_BINDING": binding,
+    }.items():
+        monkeypatch.setenv(key, value)
+    assert packets.normal_ci_bundle(checkout) == {
+        "run_id": 123,
+        "attempt": 1,
+        "head": checkout,
+        "checkout": checkout,
+        "ci_binding": binding,
+    }
+    monkeypatch.setenv("CI_BINDING", "f" * 64)
+    with pytest.raises(ValueError):
+        packets.normal_ci_bundle(checkout)
+    monkeypatch.setenv("CI_BINDING", binding)
+    event_path.write_text(json.dumps({**event, "ref": "refs/heads/other"}))
+    with pytest.raises(ValueError):
+        packets.normal_ci_bundle(checkout)
