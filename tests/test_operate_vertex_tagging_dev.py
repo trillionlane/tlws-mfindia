@@ -86,7 +86,7 @@ class Cloud:
         self.creates = []
         self.job = {
             "name": op.JOB, "uid": value["job_uid"], "etag": value["job_etag"],
-            "template": template(value["source_commit"]),
+            "template": template(value["runtime_source_commit"]),
         }
         self.names = {op.PRIVATE_INPUT, op.BINDING}
         self.executions = {}
@@ -150,6 +150,15 @@ def test_image_chain_requires_exact_index_child_config_and_source():
     ):
         with pytest.raises(ValueError, match="IMAGE_CHAIN_INVALID"):
             op.execution_image({**value, **changed})
+
+
+def test_current_observer_can_verify_exact_older_runtime_image_without_relabelling():
+    value = ready()
+    value["source_commit"] = "a" * 40
+    value["job_template_sha256"] = op.sha(op.canonical(template(SOURCE)))
+    raw = op.canonical(value)
+    assert op.validate(raw, op.sha(raw), env(value), datetime.now(timezone.utc)) == value
+    op.verify_ready(Cloud(value), value)
 
 
 def test_one_launch_reserves_before_post_and_never_uses_old_job(tmp_path):

@@ -145,7 +145,6 @@ def execution_image(ready):
             or descriptor.get("digest") != "sha256:" + sha(raw["config"])
             or descriptor.get("size") != len(raw["config"])
             or config.get("os") != "linux" or config.get("architecture") != "amd64"
-            or ready["runtime_source_commit"] != ready["source_commit"]
             or config["config"]["Labels"]["org.opencontainers.image.revision"]
             != ready["runtime_source_commit"]
         ):
@@ -314,7 +313,7 @@ def verify_ready(cloud, ready):
         or sha(canonical(template)) != ready["job_template_sha256"]
     ):
         fail("TAGGING_JOB_DRIFT")
-    if template != observed_template(ready["image"], ready["source_commit"]):
+    if template != observed_template(ready["image"], ready["runtime_source_commit"]):
         fail("TAGGING_JOB_TEMPLATE_INVALID")
     for name, prefix in ((PRIVATE_INPUT, "private_input"), (BINDING, "binding")):
         obj = cloud.object_metadata(name, ready[prefix + "_generation"])
