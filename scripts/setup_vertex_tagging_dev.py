@@ -28,6 +28,17 @@ CREATE_URL = (
     "https://run.googleapis.com/v2/projects/trillionlane-dev/locations/asia-south1/jobs"
     "?jobId=tlws-mf-tags-pilot-dev-a"
 )
+ACT_AS_TEST_URL = (
+    "https://iam.googleapis.com/v1/projects/-/serviceAccounts/"
+    + tagging.WORKER + ":testIamPermissions"
+)
+CREATE_TEST_URL = (
+    "https://cloudresourcemanager.googleapis.com/v1/projects/trillionlane-dev:testIamPermissions"
+)
+TEST_PERMISSIONS = {
+    ACT_AS_TEST_URL: "iam.serviceAccounts.actAs",
+    CREATE_TEST_URL: "run.jobs.create",
+}
 WORKFLOW = (
     "trillionlane/tlws-mfindia/.github/workflows/setup-vertex-tagging-dev.yml@refs/heads/main"
 )
@@ -167,7 +178,11 @@ class Cloud:
                     or re.fullmatch(r"https://run.googleapis.com/v2/" + OPERATION.pattern, url)
                 )
             )
-            or (method == "POST" and url == CREATE_URL),
+            or (method == "POST" and url == CREATE_URL)
+            or (
+                method == "POST" and url in TEST_PERMISSIONS
+                and body == tagging.canonical({"permissions": [TEST_PERMISSIONS[url]]})
+            ),
             "URL_FORBIDDEN",
         )
         require(self.calls < 24 and self.clock() - self.started < 180, "TRANSPORT_BOUND")
@@ -183,13 +198,42 @@ class Cloud:
         ) as response:
             if method == "GET" and response.status_code == 404:
                 return {"$absent": True}
-            require(response.status_code in {200, 201}, "HTTP_STOP")
+            require(response.status_code in {200, 201}, "HTTP_STATUS_" + str(response.status_code))
             raw = bytearray()
             for block in response.iter_content(16384):
                 raw.extend(block)
                 self.total += len(block)
                 require(len(raw) <= 1048576 and self.total <= 4194304, "TRANSPORT_BOUND")
             return json.loads(bytes(raw), object_pairs_hook=tagging.unique)
+
+
+def permission_preflight(root, cloud):
+    """Probe two exact caller permissions without consuming the create intent."""
+    results = {}
+    for url, permission in TEST_PERMISSIONS.items():
+        try:
+            value = cloud.request(
+                "POST", url, tagging.canonical({"permissions": [permission]})
+            )
+        except Stop as exc:
+            store(root, "PERMISSION_OBSERVATION.json", {
+                "state": "PROBE_STOP", "permission": permission,
+                "reason": str(exc), "granted_so_far": results,
+            })
+            raise
+        if not (
+            type(value) is dict
+            and set(value) in (set(), {"permissions"})
+            and value.get("permissions", []) in ([], [permission])
+        ):
+            store(root, "PERMISSION_OBSERVATION.json", {
+                "state": "PROBE_STOP", "permission": permission,
+                "reason": "PERMISSION_PROBE_INVALID", "granted_so_far": results,
+            })
+            raise Stop("PERMISSION_PROBE_INVALID")
+        results[permission] = value.get("permissions", []) == [permission]
+    store(root, "PERMISSION_OBSERVATION.json", results)
+    return results
 
 
 def job_observation(value):
@@ -212,7 +256,15 @@ def execute(action, root, cloud):
     store(root, "PRE_JOB_OBSERVATION.json", job_observation(observed))
     if action == "inspect":
         return {"state": "INSPECT_ONLY", "job": job_observation(observed)}
+    if action == "permission-preflight":
+        return {
+            "state": "PERMISSION_PREFLIGHT_ONLY",
+            "job": job_observation(observed),
+            "permissions": permission_preflight(root, cloud),
+        }
     require(observed == {"$absent": True}, "JOB_NOT_UNUSED")
+    permissions = permission_preflight(root, cloud)
+    require(all(permissions.values()), "JOB_CREATE_PERMISSION_UNPROVEN")
     body = tagging.canonical(tagging.request_template(IMAGE, RUNTIME_SOURCE))
     store(
         root,
@@ -257,7 +309,7 @@ def execute(action, root, cloud):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--action", choices=("inspect", "create-job"), required=True)
+    parser.add_argument("--action", choices=("inspect", "permission-preflight", "create-job"), required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     try:

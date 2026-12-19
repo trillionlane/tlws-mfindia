@@ -5,7 +5,7 @@ on:
     inputs:
       action:
         type: choice
-        options: [inspect, create-job]
+        options: [inspect, permission-preflight, create-job]
         required: true
       expected_git_sha:
         type: string
@@ -87,7 +87,7 @@ jobs:
           set -euo pipefail
           test "$GITHUB_SHA" = "$EXPECTED_GIT_SHA"
           test "$(git rev-parse HEAD)" = "$EXPECTED_GIT_SHA"
-          test "$ACTION" = inspect || test "$ACTION" = create-job
+          test "$ACTION" = inspect || test "$ACTION" = permission-preflight || test "$ACTION" = create-job
           test "$EXPECTED_WIF_ACCOUNT" = tlws-mf-data-deploy-dev@trillionlane-dev.iam.gserviceaccount.com
           test "$EXPECTED_WIF_PROVIDER" = projects/135678656281/locations/global/workloadIdentityPools/github-pool/providers/tlws-mf-data-github
           TAGGING_CURRENT_MAIN="$(gh api repos/trillionlane/tlws-mfindia/branches/main --jq .commit.sha)"
