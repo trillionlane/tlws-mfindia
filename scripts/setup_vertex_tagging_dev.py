@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -29,6 +30,11 @@ CREATE_URL = (
 )
 WORKFLOW = (
     "trillionlane/tlws-mfindia/.github/workflows/setup-vertex-tagging-dev.yml@refs/heads/main"
+)
+INTENT_ARTIFACT = "tagging-job-create-intent-op-mfdata-tags-20261218a"
+ARTIFACTS_URL = (
+    "https://api.github.com/repos/trillionlane/tlws-mfindia/actions/artifacts"
+    "?name=" + INTENT_ARTIFACT + "&per_page=100"
 )
 OPERATION = re.compile(r"projects/trillionlane-dev/locations/asia-south1/operations/[A-Za-z0-9_-]+")
 
@@ -89,6 +95,44 @@ def image_proof(root):
         "IMAGE_PROOF_INVALID",
     )
     return sha(raw)
+
+
+def no_prior_create_intent(env, http=None):
+    require(
+        datetime.now(timezone.utc) < datetime(2027, 1, 1, tzinfo=timezone.utc),
+        "PILOT_WINDOW_CLOSED",
+    )
+    github_token = env.get("GH_TOKEN", "")
+    require(type(github_token) is str and bool(github_token), "DURABLE_HISTORY_UNAVAILABLE")
+    client = http or requests.Session()
+    with client.get(
+        ARTIFACTS_URL,
+        headers={
+            "Authorization": "Bearer " + github_token,
+            "Accept": "application/vnd.github+json",
+        },
+        timeout=(5, 20),
+        allow_redirects=False,
+        stream=True,
+    ) as response:
+        require(
+            response.status_code == 200 and 'rel="next"' not in response.headers.get("Link", ""),
+            "DURABLE_HISTORY_UNAVAILABLE",
+        )
+        raw = response.raw.read(1048577, decode_content=True)
+        require(len(raw) <= 1048576, "DURABLE_HISTORY_UNAVAILABLE")
+        value = json.loads(raw, object_pairs_hook=tagging.unique)
+    require(
+        type(value) is dict
+        and type(value.get("total_count")) is int
+        and type(value.get("artifacts")) is list
+        and value["total_count"] == len(value["artifacts"]) <= 100
+        and all(
+            type(row) is dict and row.get("name") == INTENT_ARTIFACT for row in value["artifacts"]
+        ),
+        "DURABLE_HISTORY_UNAVAILABLE",
+    )
+    require(value["total_count"] == 0, "PRIOR_CREATE_INTENT_INSPECT_ONLY")
 
 
 def token():

@@ -168,3 +168,60 @@ def test_real_transport_adapter_uses_only_fixed_job_paths_and_one_post(monkeypat
     with pytest.raises(setup.Stop, match="URL_FORBIDDEN"):
         cloud.request("POST", setup.CREATE_URL.replace("dev-a", "dev-b"), b"{}")
     assert len(http.calls) == 2
+
+
+def test_prior_fixed_create_artifact_blocks_repeat_before_wif():
+    class Raw:
+        def __init__(self, value):
+            self.value = setup.tagging.canonical(value)
+
+        def read(self, n, decode_content=False):
+            assert n == 1048577 and decode_content is True
+            return self.value
+
+    class Response:
+        status_code = 200
+        headers = {}
+
+        def __init__(self, value):
+            self.raw = Raw(value)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+    class HTTP:
+        def __init__(self, value):
+            self.value = value
+
+        def get(self, url, **kwargs):
+            assert url == setup.ARTIFACTS_URL
+            assert kwargs["headers"]["Authorization"] == "Bearer fixed-test-token"
+            assert kwargs["allow_redirects"] is False
+            return Response(self.value)
+
+    setup.no_prior_create_intent(
+        {"GH_TOKEN": "fixed-test-token"}, HTTP({"total_count": 0, "artifacts": []})
+    )
+    with pytest.raises(setup.Stop, match="PRIOR_CREATE_INTENT_INSPECT_ONLY"):
+        setup.no_prior_create_intent(
+            {"GH_TOKEN": "fixed-test-token"},
+            HTTP(
+                {
+                    "total_count": 1,
+                    "artifacts": [{"name": setup.INTENT_ARTIFACT}],
+                }
+            ),
+        )
+    with pytest.raises(setup.Stop, match="DURABLE_HISTORY_UNAVAILABLE"):
+        setup.no_prior_create_intent(
+            {"GH_TOKEN": "fixed-test-token"},
+            HTTP(
+                {
+                    "total_count": 2,
+                    "artifacts": [{"name": setup.INTENT_ARTIFACT}],
+                }
+            ),
+        )
