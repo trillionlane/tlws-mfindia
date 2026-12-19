@@ -5,7 +5,7 @@ on:
     inputs:
       action:
         type: choice
-        options: [inspect, permission-preflight, private-input-preflight, stage-private-input, create-job]
+        options: [inspect, permission-preflight, private-input-preflight, private-input-access-diagnose, stage-private-input, recover-private-input, create-job]
         required: true
       expected_git_sha:
         type: string
@@ -60,7 +60,7 @@ jobs:
 
   setup:
     needs: admission
-    if: inputs.action != 'stage-private-input'
+    if: inputs.action != 'stage-private-input' && inputs.action != 'recover-private-input'
     environment: mf-data-dev
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -88,7 +88,7 @@ jobs:
           set -euo pipefail
           test "$GITHUB_SHA" = "$EXPECTED_GIT_SHA"
           test "$(git rev-parse HEAD)" = "$EXPECTED_GIT_SHA"
-          test "$ACTION" = inspect || test "$ACTION" = permission-preflight || test "$ACTION" = private-input-preflight || test "$ACTION" = stage-private-input || test "$ACTION" = create-job
+          test "$ACTION" = inspect || test "$ACTION" = permission-preflight || test "$ACTION" = private-input-preflight || test "$ACTION" = private-input-access-diagnose || test "$ACTION" = stage-private-input || test "$ACTION" = recover-private-input || test "$ACTION" = create-job
           test "$EXPECTED_WIF_ACCOUNT" = tlws-mf-data-deploy-dev@trillionlane-dev.iam.gserviceaccount.com
           test "$EXPECTED_WIF_PROVIDER" = projects/135678656281/locations/global/workloadIdentityPools/github-pool/providers/tlws-mf-data-github
           TAGGING_CURRENT_MAIN="$(gh api repos/trillionlane/tlws-mfindia/branches/main --jq .commit.sha)"
@@ -127,7 +127,7 @@ jobs:
           installed="$(docker run --rm --pull=never --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --entrypoint /app/.venv/bin/python "$IMAGE" -I -c 'from pathlib import Path; import hashlib,json; p=Path("/app/.venv/lib/python3.12/site-packages/mfdataindia/enrichment/factsheet_tagging_worker.py"); assert p.is_file() and not p.is_symlink(); b=p.read_bytes(); print(json.dumps({"sha256":hashlib.sha256(b).hexdigest(),"bytes":len(b)},sort_keys=True))')"
           INSTALLED="$installed" uv run --no-sync python -c 'import json,os,pathlib; from scripts import setup_vertex_tagging_dev as s; found=json.loads(os.environ["INSTALLED"]); raw=pathlib.Path("src/mfdataindia/enrichment/factsheet_tagging_worker.py").read_bytes(); assert found=={"sha256":s.WORKER_SHA,"bytes":s.WORKER_BYTES}; assert s.sha(raw)==s.WORKER_SHA and len(raw)==s.WORKER_BYTES; p=pathlib.Path(os.environ["RUNNER_TEMP"])/"tagging-job-setup"/"IMAGE_PROOF.json"; p.write_bytes(s.tagging.canonical({"image":s.IMAGE,"runtime_source_commit":s.RUNTIME_SOURCE,"installed_tagging_worker_sha256":s.WORKER_SHA,"installed_tagging_worker_bytes":s.WORKER_BYTES}))'
       - name: Inspect or create only fixed help-only Job
-        if: inputs.action != 'stage-private-input' && inputs.action != 'private-input-preflight'
+        if: inputs.action == 'inspect' || inputs.action == 'permission-preflight' || inputs.action == 'create-job'
         run: |
           set -euo pipefail
           uv run --no-sync python -m scripts.setup_vertex_tagging_dev --action "$ACTION" --output "$RUNNER_TEMP/tagging-job-setup"
@@ -136,6 +136,11 @@ jobs:
         run: |
           set -euo pipefail
           uv run --no-sync python -m scripts.stage_vertex_tagging_private_dev --mode preflight --output "$RUNNER_TEMP/tagging-job-setup"
+      - name: Diagnose exact private input create access without bundle
+        if: inputs.action == 'private-input-access-diagnose'
+        run: |
+          set -euo pipefail
+          uv run --no-sync python -m scripts.stage_vertex_tagging_private_dev --mode access-diagnose --output "$RUNNER_TEMP/tagging-job-setup"
       - name: Retain bounded redacted setup evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -147,7 +152,7 @@ jobs:
 
   private_stage:
     needs: admission
-    if: inputs.action == 'stage-private-input'
+    if: inputs.action == 'stage-private-input' || inputs.action == 'recover-private-input'
     environment: mf-data-tagging-private-dev
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -174,7 +179,7 @@ jobs:
           set -euo pipefail
           test "$GITHUB_SHA" = "$EXPECTED_GIT_SHA"
           test "$(git rev-parse HEAD)" = "$EXPECTED_GIT_SHA"
-          test "$ACTION" = stage-private-input
+          test "$ACTION" = stage-private-input || test "$ACTION" = recover-private-input
           test "$EXPECTED_WIF_ACCOUNT" = tlws-mf-data-deploy-dev@trillionlane-dev.iam.gserviceaccount.com
           test "$EXPECTED_WIF_PROVIDER" = projects/135678656281/locations/global/workloadIdentityPools/github-pool/providers/tlws-mf-data-github
           TAGGING_CURRENT_MAIN="$(gh api repos/trillionlane/tlws-mfindia/branches/main --jq .commit.sha)"
@@ -190,12 +195,17 @@ jobs:
           MFDATA_TAGGING_PILOT_BUNDLE_B64: ${{ secrets.MFDATA_TAGGING_PILOT_BUNDLE_B64 }}
         run: |
           set -euo pipefail
-          uv run --no-sync python -m scripts.stage_vertex_tagging_private_dev --mode prepare --output "$RUNNER_TEMP/tagging-job-setup"
+          if [[ "$ACTION" == recover-private-input ]]; then
+            mode=recovery-prepare
+          else
+            mode=prepare
+          fi
+          uv run --no-sync python -m scripts.stage_vertex_tagging_private_dev --mode "$mode" --output "$RUNNER_TEMP/tagging-job-setup"
       - name: Retain one-shot private input intent before WIF and upload
         id: stage_intent
         uses: actions/upload-artifact@v4
         with:
-          name: tagging-private-stage-intent-op-mfdata-tags-20261218a
+          name: ${{ inputs.action == 'recover-private-input' && 'tagging-private-stage-recovery-intent-op-mfdata-tags-20261218a' || 'tagging-private-stage-intent-op-mfdata-tags-20261218a' }}
           path: ${{ runner.temp }}/tagging-job-setup/STAGE_INTENT.json
           if-no-files-found: error
           retention-days: 90
@@ -213,7 +223,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(gcloud auth list --filter=status:ACTIVE --format='value(account)')" = "$EXPECTED_WIF_ACCOUNT"
-          uv run --no-sync python -m scripts.stage_vertex_tagging_private_dev --mode execute --output "$RUNNER_TEMP/tagging-job-setup"
+          if [[ "$ACTION" == recover-private-input ]]; then
+            mode=recovery-execute
+          else
+            mode=execute
+          fi
+          uv run --no-sync python -m scripts.stage_vertex_tagging_private_dev --mode "$mode" --output "$RUNNER_TEMP/tagging-job-setup"
       - name: Retain bounded redacted private stage evidence
         if: always()
         uses: actions/upload-artifact@v4
