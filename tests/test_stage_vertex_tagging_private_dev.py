@@ -4,7 +4,6 @@ import base64
 import hashlib
 import json
 from pathlib import Path
-import subprocess
 import sys
 
 import pytest
@@ -256,40 +255,70 @@ def test_exact_access_diagnose_uses_same_principal_and_no_bundle(tmp_path, synth
     del env[stage.SECRET]
     calls = []
 
-    def fake_run(argv, **kwargs):
-        calls.append((argv, kwargs))
-        return subprocess.CompletedProcess(argv, 0, stdout=stage.tagging.canonical({
+    def fake_run(argv):
+        calls.append(argv)
+        return 0, stage.tagging.canonical({
             "overallAccessState": "CANNOT_ACCESS", "accessTuple": {
                 "principal": stage.tagging.DEPLOYER,
                 "fullResourceName": stage.FULL_OBJECT_RESOURCE,
                 "permission": "storage.objects.create",
             },
-        }), stderr=b"private policy details")
+        })
 
     result = stage.access_diagnose(tmp_path, env, fake_run)
     assert result["access"] == "CANNOT_ACCESS"
-    argv, kwargs = calls[0]
+    argv = calls[0]
     assert argv[:4] == ["gcloud", "policy-troubleshoot", "iam", stage.FULL_OBJECT_RESOURCE]
     assert "--principal-email=" + stage.tagging.DEPLOYER in argv
     assert "--resource-name=" + stage.CONDITION_OBJECT_NAME in argv
     assert "--permission=storage.objects.create" in argv
-    assert kwargs == {"capture_output": True, "timeout": 30, "check": False}
     assert synthetic not in (tmp_path / "PRIVATE_INPUT_ACCESS.json").read_bytes()
-    assert b"private policy details" not in (tmp_path / "PRIVATE_INPUT_ACCESS.json").read_bytes()
 
 
 def test_access_diagnose_failure_is_fixed_inconclusive_no_raw(tmp_path, synthetic):
     env = environment(synthetic)
     del env[stage.SECRET]
 
-    def fake_run(argv, **kwargs):
-        return subprocess.CompletedProcess(argv, 1, stdout=b"private policy details", stderr=b"secret")
+    def fake_run(argv):
+        return 1, b"private policy details"
 
     with pytest.raises(ValueError, match="ACCESS_DIAGNOSE_INCONCLUSIVE"):
         stage.access_diagnose(tmp_path, env, fake_run)
     observed = (tmp_path / "PRIVATE_INPUT_ACCESS.json").read_bytes()
     assert json.loads(observed)["state"] == "ACCESS_DIAGNOSE_INCONCLUSIVE"
     assert b"private policy details" not in observed and b"secret" not in observed
+
+
+def test_policy_query_caps_stdout_and_discards_stderr():
+    good = [
+        sys.executable, "-c",
+        "import sys; sys.stderr.buffer.write(b'private stderr'); "
+        "sys.stdout.buffer.write(b'{}')",
+    ]
+    assert stage.bounded_policy_query(good, cap=32, timeout=3) == (0, b"{}")
+    overflow = [
+        sys.executable, "-c",
+        "import sys,time; sys.stdout.buffer.write(b'x'*131072); "
+        "sys.stdout.buffer.flush(); time.sleep(10)",
+    ]
+    with pytest.raises(ValueError, match="ACCESS_DIAGNOSE_INCONCLUSIVE"):
+        stage.bounded_policy_query(overflow, cap=1024, timeout=3)
+
+
+def test_policy_query_timeout_kills_child():
+    sleeper = [sys.executable, "-c", "import time; time.sleep(10)"]
+    with pytest.raises(ValueError, match="ACCESS_DIAGNOSE_INCONCLUSIVE"):
+        stage.bounded_policy_query(sleeper, cap=1024, timeout=0.1)
+
+
+def test_policy_query_default_one_mib_cap():
+    overflow = [
+        sys.executable, "-c",
+        "import sys,time; sys.stdout.buffer.write(b'x'*2097152); "
+        "sys.stdout.buffer.flush(); time.sleep(10)",
+    ]
+    with pytest.raises(ValueError, match="ACCESS_DIAGNOSE_INCONCLUSIVE"):
+        stage.bounded_policy_query(overflow, timeout=3)
 
 
 def test_access_diagnose_only_can_access_returns_success(monkeypatch, tmp_path):

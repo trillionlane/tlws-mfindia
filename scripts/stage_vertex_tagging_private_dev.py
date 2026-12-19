@@ -10,8 +10,11 @@ import json
 import os
 from pathlib import Path
 import re
+import select
+import signal
 import subprocess
 import sys
+import time
 from urllib.parse import quote
 
 import requests
@@ -224,10 +227,51 @@ def preflight(root, env, http=None, access_token=None):
             client.close()
 
 
+def bounded_policy_query(argv, *, cap=1048576, timeout=30):
+    """Read at most cap plus one byte; never buffer child stderr or raw policies."""
+    deadline = time.monotonic() + timeout
+    process = subprocess.Popen(
+        argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, start_new_session=True, bufsize=0,
+    )
+    finished = False
+    chunks = []
+    total = 0
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                fail("ACCESS_DIAGNOSE_INCONCLUSIVE")
+            readable, _, _ = select.select([process.stdout], [], [], remaining)
+            if not readable:
+                fail("ACCESS_DIAGNOSE_INCONCLUSIVE")
+            chunk = os.read(process.stdout.fileno(), min(65536, cap + 1 - total))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > cap:
+                fail("ACCESS_DIAGNOSE_INCONCLUSIVE")
+            chunks.append(chunk)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            fail("ACCESS_DIAGNOSE_INCONCLUSIVE")
+        code = process.wait(timeout=remaining)
+        finished = True
+        return code, b"".join(chunks)
+    finally:
+        if not finished:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait(timeout=5)
+        process.stdout.close()
+
+
 def access_diagnose(root, env, run=None):
     """One read-only policy explanation for this exact caller, object and permission."""
     setup.preauth(env)
-    caller = run or subprocess.run
+    caller = run or bounded_policy_query
     at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     argv = [
         "gcloud", "policy-troubleshoot", "iam", FULL_OBJECT_RESOURCE,
@@ -240,10 +284,10 @@ def access_diagnose(root, env, run=None):
         "--project=trillionlane-dev", "--format=json", "--quiet",
     ]
     try:
-        result = caller(argv, capture_output=True, timeout=30, check=False)
-        if result.returncode != 0 or len(result.stdout) > 1048576:
+        returncode, output = caller(argv)
+        if returncode != 0:
             fail("ACCESS_DIAGNOSE_INCONCLUSIVE")
-        value = json.loads(result.stdout, object_pairs_hook=tagging.unique)
+        value = json.loads(output, object_pairs_hook=tagging.unique)
         access_tuple = value.get("accessTuple") if type(value) is dict else None
         access = value.get("overallAccessState") if type(value) is dict else None
         if (
