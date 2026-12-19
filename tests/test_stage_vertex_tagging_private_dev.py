@@ -7,9 +7,40 @@ from pathlib import Path
 import sys
 
 import pytest
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts import stage_vertex_tagging_private_dev as stage  # noqa: E402
+
+
+def test_private_secret_only_referenced_in_dedicated_environment_stage():
+    workflow = yaml.safe_load(
+        (Path(__file__).resolve().parents[1] / ".github/workflows/setup-vertex-tagging-dev.yml").read_text()
+    )
+    jobs = workflow["jobs"]
+    assert jobs["setup"]["environment"] == "mf-data-dev"
+    assert jobs["setup"]["if"] == "inputs.action != 'stage-private-input'"
+    assert jobs["private_stage"]["environment"] == "mf-data-tagging-private-dev"
+    assert jobs["private_stage"]["if"] == "inputs.action == 'stage-private-input'"
+    assert jobs["admission"].get("environment") is None
+    assert jobs["private_stage"]["needs"] == "admission"
+    steps = jobs["private_stage"]["steps"]
+    secret_reference = "${{ secrets.MFDATA_TAGGING_PILOT_BUNDLE_B64 }}"
+    bound_steps = [step for step in steps if secret_reference in str(step)]
+    assert len(bound_steps) == 2
+    assert {step["name"] for step in bound_steps} == {
+        "Prepare fixed private input intent before WIF",
+        "Upload exact held private input once through WIF",
+    }
+    assert all("if" not in step for step in bound_steps)
+    assert secret_reference not in str(jobs["admission"])
+    assert secret_reference not in str(jobs["setup"])
+    preflight = next(
+        step for step in jobs["setup"]["steps"]
+        if step.get("name") == "Probe only exact private input metadata through WIF"
+    )
+    assert preflight["if"] == "inputs.action == 'private-input-preflight'"
+    assert secret_reference not in str(preflight)
 
 
 def environment(raw):
