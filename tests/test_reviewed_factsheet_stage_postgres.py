@@ -14,7 +14,7 @@ from mfdataindia.enrichment.reviewed_factsheet_stage import E9_BATCH_SHA256, sta
 pytestmark = pytest.mark.postgres
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests/fixtures/e9_reviewed_batch.json"
-MIGRATION = ROOT / "sql/optional/045_reviewed_factsheet_evidence.sql"
+MIGRATION = ROOT / "sql/optional/056_reviewed_factsheet_evidence.sql"
 
 
 def _fund_facts_snapshot(conn):

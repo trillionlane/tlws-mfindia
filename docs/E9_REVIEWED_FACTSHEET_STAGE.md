@@ -10,7 +10,7 @@ The fixed source fixture is `tests/fixtures/e9_reviewed_batch.json` (SHA-256
 `reviewed_factsheet_stage.parse_reviewed_batch` rejects changed bytes and
 preserves issuer, PDF scheme label/hash/page, publisher edition, numeric/text
 source literals, candidate family ID, and explicit known/unknown metric date.
-Optional migration `045_reviewed_factsheet_evidence.sql` creates only the
+Optional migration `056_reviewed_factsheet_evidence.sql` creates only the
 private `mf_e9.reviewed_factsheet_evidence` table in the fixed
 `mfdataindia_test` scratch database. The stager rejects any other database
 and inserts the 36

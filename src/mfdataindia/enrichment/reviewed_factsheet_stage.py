@@ -140,7 +140,7 @@ def parse_reviewed_batch(raw: bytes) -> list[dict]:
 def stage_reviewed_batch(conn, raw: bytes) -> dict[str, int]:
     """Atomically insert exact evidence; repeat is no-op, content drift aborts.
 
-    The caller must install optional migration 045 in the fixed scratch DB.
+    The caller must install optional migration 056 in the fixed scratch DB.
     This function never reads or writes `mf.fund_facts` or `mf.fund_family`.
     """
     rows = parse_reviewed_batch(raw)
