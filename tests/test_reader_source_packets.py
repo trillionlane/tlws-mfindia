@@ -228,6 +228,17 @@ def test_normal_ci_bundle_requires_exact_trusted_run_context(monkeypatch):
     with pytest.raises(ValueError):
         packets.historical_v4_pair(legacy(), "LEGACY_BASE44", identity=IDENTITY, bundle=actual)
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    plan["event"] = "workflow_dispatch"
+    assert packets.normal_ci_bundle(GIT) == BUNDLE
+    plan["event"] = "push"
+    with pytest.raises(ValueError):
+        packets.normal_ci_bundle(GIT)
+    plan["event"] = "workflow_dispatch"
+    plan["mode"] = "standard"
+    with pytest.raises(ValueError):
+        packets.normal_ci_bundle(GIT)
+    plan["mode"] = "full"
     monkeypatch.setenv("GITHUB_REPOSITORY", "unrelated/repo")
     with pytest.raises(ValueError):
         packets.normal_ci_bundle(GIT)
