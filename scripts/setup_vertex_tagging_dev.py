@@ -32,13 +32,8 @@ ACT_AS_TEST_URL = (
     "https://iam.googleapis.com/v1/projects/-/serviceAccounts/"
     + tagging.WORKER + ":testIamPermissions"
 )
-CREATE_TEST_URL = (
-    "https://cloudresourcemanager.googleapis.com/v1/projects/trillionlane-dev:testIamPermissions"
-)
-TEST_PERMISSIONS = {
-    ACT_AS_TEST_URL: "iam.serviceAccounts.actAs",
-    CREATE_TEST_URL: "run.jobs.create",
-}
+VALIDATE_URL = CREATE_URL + "&validateOnly=true"
+ACT_AS_PERMISSION = "iam.serviceAccounts.actAs"
 WORKFLOW = (
     "trillionlane/tlws-mfindia/.github/workflows/setup-vertex-tagging-dev.yml@refs/heads/main"
 )
@@ -61,6 +56,10 @@ def require(ok, reason):
 
 def sha(raw):
     return hashlib.sha256(raw).hexdigest()
+
+
+def create_body():
+    return tagging.canonical(tagging.request_template(IMAGE, RUNTIME_SOURCE))
 
 
 def store(root, name, value):
@@ -180,8 +179,11 @@ class Cloud:
             )
             or (method == "POST" and url == CREATE_URL)
             or (
-                method == "POST" and url in TEST_PERMISSIONS
-                and body == tagging.canonical({"permissions": [TEST_PERMISSIONS[url]]})
+                method == "POST" and url == VALIDATE_URL and body == create_body()
+            )
+            or (
+                method == "POST" and url == ACT_AS_TEST_URL
+                and body == tagging.canonical({"permissions": [ACT_AS_PERMISSION]})
             ),
             "URL_FORBIDDEN",
         )
@@ -208,30 +210,57 @@ class Cloud:
 
 
 def permission_preflight(root, cloud):
-    """Probe two exact caller permissions without consuming the create intent."""
-    results = {}
-    for url, permission in TEST_PERMISSIONS.items():
-        try:
-            value = cloud.request(
-                "POST", url, tagging.canonical({"permissions": [permission]})
-            )
-        except Stop as exc:
-            store(root, "PERMISSION_OBSERVATION.json", {
-                "state": "PROBE_STOP", "permission": permission,
-                "reason": str(exc), "granted_so_far": results,
-            })
-            raise
-        if not (
-            type(value) is dict
-            and set(value) in (set(), {"permissions"})
-            and value.get("permissions", []) in ([], [permission])
-        ):
-            store(root, "PERMISSION_OBSERVATION.json", {
-                "state": "PROBE_STOP", "permission": permission,
-                "reason": "PERMISSION_PROBE_INVALID", "granted_so_far": results,
-            })
-            raise Stop("PERMISSION_PROBE_INVALID")
-        results[permission] = value.get("permissions", []) == [permission]
+    """Validate the exact nonpersisting create request before any local submission."""
+    results = {
+        ACT_AS_PERMISSION: False,
+        "exact_create_validate_only": False,
+        "job_absent_after_validate_only": False,
+    }
+    def stop(reason, stage):
+        store(root, "PERMISSION_OBSERVATION.json", {
+            "state": "PROBE_STOP", "stage": stage,
+            "reason": reason, "confirmed": results,
+        })
+        raise Stop(reason)
+
+    try:
+        value = cloud.request(
+            "POST", ACT_AS_TEST_URL,
+            tagging.canonical({"permissions": [ACT_AS_PERMISSION]}),
+        )
+    except Stop as exc:
+        stop(str(exc), "ACT_AS")
+    if not (
+        type(value) is dict
+        and set(value) in (set(), {"permissions"})
+        and value.get("permissions", []) in ([], [ACT_AS_PERMISSION])
+    ):
+        stop("PERMISSION_PROBE_INVALID", "ACT_AS")
+    results[ACT_AS_PERMISSION] = value.get("permissions", []) == [ACT_AS_PERMISSION]
+    if not results[ACT_AS_PERMISSION]:
+        store(root, "PERMISSION_OBSERVATION.json", results)
+        return results
+    try:
+        validated = cloud.request("POST", VALIDATE_URL, create_body())
+    except Stop as exc:
+        stop(str(exc), "EXACT_CREATE_VALIDATE_ONLY")
+    if not (
+        type(validated) is dict
+        and validated.get("done") is True
+        and "error" not in validated
+        and type(validated.get("response")) is dict
+        and validated["response"].get("name") == tagging.JOB
+    ):
+        stop("VALIDATION_INCONCLUSIVE", "EXACT_CREATE_VALIDATE_ONLY")
+    results["exact_create_validate_only"] = True
+    try:
+        after = cloud.request("GET", tagging.JOB_URL)
+    except Stop as exc:
+        stop(str(exc), "POST_VALIDATE_JOB_GET")
+    store(root, "VALIDATE_ONLY_POST_JOB_OBSERVATION.json", job_observation(after))
+    if after != {"$absent": True}:
+        stop("VALIDATION_PERSISTENCE_UNKNOWN", "POST_VALIDATE_JOB_GET")
+    results["job_absent_after_validate_only"] = True
     store(root, "PERMISSION_OBSERVATION.json", results)
     return results
 
@@ -257,6 +286,7 @@ def execute(action, root, cloud):
     if action == "inspect":
         return {"state": "INSPECT_ONLY", "job": job_observation(observed)}
     if action == "permission-preflight":
+        require(observed == {"$absent": True}, "JOB_NOT_UNUSED")
         return {
             "state": "PERMISSION_PREFLIGHT_ONLY",
             "job": job_observation(observed),
@@ -265,7 +295,7 @@ def execute(action, root, cloud):
     require(observed == {"$absent": True}, "JOB_NOT_UNUSED")
     permissions = permission_preflight(root, cloud)
     require(all(permissions.values()), "JOB_CREATE_PERMISSION_UNPROVEN")
-    body = tagging.canonical(tagging.request_template(IMAGE, RUNTIME_SOURCE))
+    body = create_body()
     store(
         root,
         "SUBMISSION_STARTED.json",
