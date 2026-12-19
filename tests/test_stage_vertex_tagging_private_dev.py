@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 
 import pytest
+import requests
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -19,12 +20,21 @@ def test_private_secret_only_referenced_in_dedicated_environment_stage():
     )
     jobs = workflow["jobs"]
     assert jobs["setup"]["environment"] == "mf-data-dev"
-    assert jobs["setup"]["if"] == "inputs.action != 'stage-private-input'"
+    assert jobs["setup"]["if"] == (
+        "inputs.action != 'stage-private-input' && inputs.action != 'recover-private-input'"
+    )
     assert jobs["private_stage"]["environment"] == "mf-data-tagging-private-dev"
-    assert jobs["private_stage"]["if"] == "inputs.action == 'stage-private-input'"
+    assert jobs["private_stage"]["if"] == (
+        "inputs.action == 'stage-private-input' || inputs.action == 'recover-private-input'"
+    )
     assert jobs["admission"].get("environment") is None
     assert jobs["private_stage"]["needs"] == "admission"
+    options = workflow[True]["workflow_dispatch"]["inputs"]["action"]["options"]
+    assert "private-input-access-diagnose" in options
+    assert "recover-private-input" in options
     steps = jobs["private_stage"]["steps"]
+    intent_step = next(step for step in steps if step.get("id") == "stage_intent")
+    assert stage.RECOVERY_INTENT in intent_step["with"]["name"]
     secret_reference = "${{ secrets.MFDATA_TAGGING_PILOT_BUNDLE_B64 }}"
     bound_steps = [step for step in steps if secret_reference in str(step)]
     assert len(bound_steps) == 2
@@ -41,6 +51,12 @@ def test_private_secret_only_referenced_in_dedicated_environment_stage():
     )
     assert preflight["if"] == "inputs.action == 'private-input-preflight'"
     assert secret_reference not in str(preflight)
+    diagnose = next(
+        step for step in jobs["setup"]["steps"]
+        if step.get("name") == "Diagnose exact private input create access without bundle"
+    )
+    assert diagnose["if"] == "inputs.action == 'private-input-access-diagnose'"
+    assert secret_reference not in str(diagnose)
 
 
 def environment(raw):
@@ -88,6 +104,32 @@ class Github:
         assert kwargs["allow_redirects"] is False
         return Response(200, {"total_count": self.count, "artifacts": [
             {"name": stage.INTENT} for _ in range(self.count)
+        ]})
+
+
+class RecoveryGithub:
+    def __init__(self, *, recovery_count=0, failed_status="completed", old_id=None):
+        self.recovery_count = recovery_count
+        self.failed_status = failed_status
+        self.old_id = stage.FAILED_STAGE_INTENT_ID if old_id is None else old_id
+        self.calls = []
+
+    def get(self, url, **kwargs):
+        self.calls.append(url)
+        assert kwargs["allow_redirects"] is False
+        if url == stage.RECOVERY_ARTIFACTS_URL:
+            return Response(200, {"total_count": self.recovery_count, "artifacts": [
+                {"name": stage.RECOVERY_INTENT} for _ in range(self.recovery_count)
+            ]})
+        if url == stage.FAILED_STAGE_RUN_URL:
+            return Response(200, {
+                "id": stage.FAILED_STAGE_RUN, "run_attempt": 1,
+                "status": self.failed_status, "conclusion": "failure",
+                "head_sha": stage.FAILED_STAGE_SOURCE,
+            })
+        assert url == stage.ARTIFACTS_URL
+        return Response(200, {"total_count": 1, "artifacts": [
+            {"name": stage.INTENT, "id": self.old_id}
         ]})
 
 
@@ -208,6 +250,88 @@ def test_read_only_probe_does_not_retain_malformed_response(tmp_path, synthetic)
     assert json.loads(observed)["reason"] == "GCS_RESPONSE_INCONCLUSIVE"
 
 
+def test_exact_access_diagnose_uses_same_principal_and_no_bundle(tmp_path, synthetic):
+    env = environment(synthetic)
+    del env[stage.SECRET]
+    calls = []
+
+    def fake_run(argv):
+        calls.append(argv)
+        return 0, stage.tagging.canonical({
+            "overallAccessState": "CANNOT_ACCESS", "accessTuple": {
+                "principal": stage.tagging.DEPLOYER,
+                "fullResourceName": stage.FULL_OBJECT_RESOURCE,
+                "permission": "storage.objects.create",
+            },
+        })
+
+    result = stage.access_diagnose(tmp_path, env, fake_run)
+    assert result["access"] == "CANNOT_ACCESS"
+    argv = calls[0]
+    assert argv[:4] == ["gcloud", "policy-troubleshoot", "iam", stage.FULL_OBJECT_RESOURCE]
+    assert "--principal-email=" + stage.tagging.DEPLOYER in argv
+    assert "--resource-name=" + stage.CONDITION_OBJECT_NAME in argv
+    assert "--permission=storage.objects.create" in argv
+    assert synthetic not in (tmp_path / "PRIVATE_INPUT_ACCESS.json").read_bytes()
+
+
+def test_access_diagnose_failure_is_fixed_inconclusive_no_raw(tmp_path, synthetic):
+    env = environment(synthetic)
+    del env[stage.SECRET]
+
+    def fake_run(argv):
+        return 1, b"private policy details"
+
+    with pytest.raises(ValueError, match="ACCESS_DIAGNOSE_INCONCLUSIVE"):
+        stage.access_diagnose(tmp_path, env, fake_run)
+    observed = (tmp_path / "PRIVATE_INPUT_ACCESS.json").read_bytes()
+    assert json.loads(observed)["state"] == "ACCESS_DIAGNOSE_INCONCLUSIVE"
+    assert b"private policy details" not in observed and b"secret" not in observed
+
+
+def test_policy_query_caps_stdout_and_discards_stderr():
+    good = [
+        sys.executable, "-c",
+        "import sys; sys.stderr.buffer.write(b'private stderr'); "
+        "sys.stdout.buffer.write(b'{}')",
+    ]
+    assert stage.bounded_policy_query(good, cap=32, timeout=3) == (0, b"{}")
+    overflow = [
+        sys.executable, "-c",
+        "import sys,time; sys.stdout.buffer.write(b'x'*131072); "
+        "sys.stdout.buffer.flush(); time.sleep(10)",
+    ]
+    with pytest.raises(ValueError, match="ACCESS_DIAGNOSE_INCONCLUSIVE"):
+        stage.bounded_policy_query(overflow, cap=1024, timeout=3)
+
+
+def test_policy_query_timeout_kills_child():
+    sleeper = [sys.executable, "-c", "import time; time.sleep(10)"]
+    with pytest.raises(ValueError, match="ACCESS_DIAGNOSE_INCONCLUSIVE"):
+        stage.bounded_policy_query(sleeper, cap=1024, timeout=0.1)
+
+
+def test_policy_query_default_one_mib_cap():
+    overflow = [
+        sys.executable, "-c",
+        "import sys,time; sys.stdout.buffer.write(b'x'*2097152); "
+        "sys.stdout.buffer.flush(); time.sleep(10)",
+    ]
+    with pytest.raises(ValueError, match="ACCESS_DIAGNOSE_INCONCLUSIVE"):
+        stage.bounded_policy_query(overflow, timeout=3)
+
+
+def test_access_diagnose_only_can_access_returns_success(monkeypatch, tmp_path):
+    monkeypatch.setattr(stage, "access_diagnose", lambda *_: {
+        "state": "ACCESS_DIAGNOSED_POLICY_MODEL_ONLY", "access": "CANNOT_ACCESS",
+    })
+    assert stage.main(["--mode", "access-diagnose", "--output", str(tmp_path)]) == 1
+    monkeypatch.setattr(stage, "access_diagnose", lambda *_: {
+        "state": "ACCESS_DIAGNOSED_POLICY_MODEL_ONLY", "access": "CAN_ACCESS",
+    })
+    assert stage.main(["--mode", "access-diagnose", "--output", str(tmp_path)]) == 0
+
+
 def test_postupload_uncertainty_is_spent_and_no_retry(tmp_path, synthetic):
     env = environment(synthetic)
     stage.prepare(tmp_path, env, Github())
@@ -215,6 +339,72 @@ def test_postupload_uncertainty_is_spent_and_no_retry(tmp_path, synthetic):
     with pytest.raises(ValueError, match="GCS_HTTP_503"):
         stage.execute(tmp_path, env, gcs, "fixed-token")
     assert len(gcs.calls) == 2
+    assert (tmp_path / "STAGE_SUBMISSION_STARTED.json").exists()
+    assert not (tmp_path / "STAGE_RECEIPT.json").exists()
+    assert json.loads((tmp_path / "STAGE_STOP.json").read_bytes()) == {
+        "state": "STAGE_STOP_INSPECT_ONLY", "phase": "CREATE_POST",
+        "failure_class": "HTTP_STATUS", "http_status": 503,
+        "name": stage.NAME, "recovery_of_run": None,
+    }
+
+
+def test_recovery_has_new_intent_and_exact_failed_parent(tmp_path, synthetic):
+    env = environment(synthetic)
+    github = RecoveryGithub()
+    result = stage.prepare(tmp_path, env, github, recovery=True)
+    assert result["state"] == "STAGE_INTENT_PREPARED"
+    assert github.calls == [
+        stage.RECOVERY_ARTIFACTS_URL, stage.FAILED_STAGE_RUN_URL, stage.ARTIFACTS_URL,
+    ]
+    assert json.loads((tmp_path / "STAGE_INTENT.json").read_bytes())["recovery_of_run"] == (
+        stage.FAILED_STAGE_RUN
+    )
+    outcome = stage.execute(tmp_path, env, GCS(synthetic), "fixed-token", recovery=True)
+    assert outcome["recovery_of_run"] == stage.FAILED_STAGE_RUN
+
+
+@pytest.mark.parametrize("github", [
+    RecoveryGithub(recovery_count=1), RecoveryGithub(failed_status="in_progress"),
+    RecoveryGithub(old_id=1),
+])
+def test_recovery_rejects_duplicate_or_unproven_predecessor(tmp_path, synthetic, github):
+    with pytest.raises(ValueError):
+        stage.prepare(tmp_path, environment(synthetic), github, recovery=True)
+    assert not list(tmp_path.iterdir())
+
+
+def test_recovery_http_failure_only_records_allowlisted_phase_status(tmp_path, synthetic):
+    env = environment(synthetic)
+    stage.prepare(tmp_path, env, RecoveryGithub(), recovery=True)
+    with pytest.raises(ValueError, match="GCS_HTTP_403"):
+        stage.execute(tmp_path, env, GCS(synthetic, post_status=403), "fixed-token", recovery=True)
+    stop = json.loads((tmp_path / "STAGE_STOP.json").read_bytes())
+    assert stop == {
+        "state": "STAGE_STOP_INSPECT_ONLY", "phase": "CREATE_POST",
+        "failure_class": "HTTP_STATUS", "http_status": 403,
+        "name": stage.NAME, "recovery_of_run": stage.FAILED_STAGE_RUN,
+    }
+    assert synthetic not in (tmp_path / "STAGE_STOP.json").read_bytes()
+    assert not (tmp_path / "STAGE_RECEIPT.json").exists()
+
+
+def test_recovery_transport_uncertainty_has_no_raw_diagnostic_or_retry(tmp_path, synthetic):
+    class TimeoutGCS(GCS):
+        def request(self, method, url, **kwargs):
+            if len(self.calls) == 1:
+                self.calls.append((method, url, kwargs))
+                raise requests.exceptions.Timeout("private input and token text")
+            return super().request(method, url, **kwargs)
+
+    env = environment(synthetic)
+    stage.prepare(tmp_path, env, RecoveryGithub(), recovery=True)
+    gcs = TimeoutGCS(synthetic)
+    with pytest.raises(requests.exceptions.Timeout):
+        stage.execute(tmp_path, env, gcs, "fixed-token", recovery=True)
+    assert [call[0] for call in gcs.calls] == ["GET", "POST"]
+    observed = (tmp_path / "STAGE_STOP.json").read_bytes()
+    assert json.loads(observed)["failure_class"] == "TRANSPORT_TIMEOUT"
+    assert b"private input" not in observed and b"token" not in observed
     assert (tmp_path / "STAGE_SUBMISSION_STARTED.json").exists()
     assert not (tmp_path / "STAGE_RECEIPT.json").exists()
 
