@@ -26,6 +26,10 @@ def proof(root):
 class Cloud:
     def __init__(self):
         self.posts = []
+        self.probes = []
+        self.denied = set()
+        self.validation = "accepted"
+        self.persisted_on_validate = False
         self.present = False
         self.drift = False
 
@@ -49,6 +53,21 @@ class Cloud:
                 "name": "projects/trillionlane-dev/locations/asia-south1/operations/fixed123",
                 "done": True,
             }
+        if method == "POST" and url == setup.ACT_AS_TEST_URL:
+            assert body == setup.tagging.canonical({"permissions": [setup.ACT_AS_PERMISSION]})
+            self.probes.append(setup.ACT_AS_PERMISSION)
+            return {} if setup.ACT_AS_PERMISSION in self.denied else {"permissions": [setup.ACT_AS_PERMISSION]}
+        if method == "POST" and url == setup.VALIDATE_URL:
+            assert body == setup.create_body()
+            self.probes.append("exact_create_validate_only")
+            if self.persisted_on_validate:
+                self.present = True
+            if self.validation == "denied":
+                raise setup.Stop("HTTP_STATUS_403")
+            if self.validation == "unknown":
+                return {"name": "projects/trillionlane-dev/locations/asia-south1/operations/fixed123"}
+            assert self.validation == "accepted"
+            return {"done": True, "response": {"name": setup.tagging.JOB}}
         raise AssertionError((method, url))
 
 
@@ -58,6 +77,7 @@ def test_fixed_help_only_create_and_exact_gen2_readback(tmp_path):
     result = setup.execute("create-job", tmp_path, cloud)
     assert result["state"] == "UNARMED_JOB_OBSERVED"
     assert len(cloud.posts) == 1
+    assert cloud.probes == ["iam.serviceAccounts.actAs", "exact_create_validate_only"]
     body = json.loads(cloud.posts[0][1])
     assert body == setup.tagging.request_template(setup.IMAGE, setup.RUNTIME_SOURCE)
     assert body["template"]["containers"][0]["args"] == ["--help"]
@@ -73,12 +93,18 @@ def test_inspect_only_and_used_job_never_create(tmp_path):
     cloud = Cloud()
     assert setup.execute("inspect", tmp_path, cloud)["state"] == "INSPECT_ONLY"
     assert cloud.posts == []
+    assert cloud.probes == []
     cloud.present = True
     (tmp_path / "another").mkdir()
     proof(tmp_path / "another")
     with pytest.raises(setup.Stop, match="JOB_NOT_UNUSED"):
         setup.execute("create-job", tmp_path / "another", cloud)
     assert cloud.posts == []
+    (tmp_path / "preflight-present").mkdir()
+    proof(tmp_path / "preflight-present")
+    with pytest.raises(setup.Stop, match="JOB_NOT_UNUSED"):
+        setup.execute("permission-preflight", tmp_path / "preflight-present", cloud)
+    assert cloud.probes == []
 
 
 def test_image_proof_tamper_stops_before_job_read(tmp_path):
@@ -89,6 +115,107 @@ def test_image_proof_tamper_stops_before_job_read(tmp_path):
     with pytest.raises(setup.Stop, match="IMAGE_PROOF_INVALID"):
         setup.execute("create-job", tmp_path, Cloud())
     assert not (tmp_path / "SUBMISSION_STARTED.json").exists()
+
+
+def test_permission_preflight_act_as_denial_is_read_only_and_blocks_create(tmp_path):
+    proof(tmp_path)
+    cloud = Cloud()
+    cloud.denied.add(setup.ACT_AS_PERMISSION)
+    read = setup.execute("permission-preflight", tmp_path, cloud)
+    assert read["state"] == "PERMISSION_PREFLIGHT_ONLY"
+    assert read["permissions"] == {
+        "iam.serviceAccounts.actAs": False,
+        "exact_create_validate_only": False,
+        "job_absent_after_validate_only": False,
+    }
+    assert cloud.posts == []
+    assert cloud.probes == [setup.ACT_AS_PERMISSION]
+    assert not (tmp_path / "SUBMISSION_STARTED.json").exists()
+    next_root = tmp_path / "create"
+    next_root.mkdir()
+    proof(next_root)
+    with pytest.raises(setup.Stop, match="JOB_CREATE_PERMISSION_UNPROVEN"):
+        setup.execute("create-job", next_root, cloud)
+    assert cloud.posts == []
+    assert not (next_root / "SUBMISSION_STARTED.json").exists()
+
+
+@pytest.mark.parametrize("validation", ["denied", "unknown"])
+def test_act_as_positive_exact_validation_stops_before_create(tmp_path, validation):
+    proof(tmp_path)
+    cloud = Cloud()
+    cloud.validation = validation
+    with pytest.raises(setup.Stop, match="HTTP_STATUS_403|VALIDATION_INCONCLUSIVE"):
+        setup.execute("permission-preflight", tmp_path, cloud)
+    assert cloud.probes == [setup.ACT_AS_PERMISSION, "exact_create_validate_only"]
+    assert cloud.posts == []
+    assert not (tmp_path / "SUBMISSION_STARTED.json").exists()
+    observed = json.loads((tmp_path / "PERMISSION_OBSERVATION.json").read_bytes())
+    assert observed["state"] == "PROBE_STOP"
+    assert observed["stage"] == "EXACT_CREATE_VALIDATE_ONLY"
+    next_root = tmp_path / "create"
+    next_root.mkdir()
+    proof(next_root)
+    with pytest.raises(setup.Stop, match="HTTP_STATUS_403|VALIDATION_INCONCLUSIVE"):
+        setup.execute("create-job", next_root, cloud)
+    assert cloud.posts == []
+    assert not (next_root / "SUBMISSION_STARTED.json").exists()
+
+
+def test_validate_only_unexpected_persistence_stops_before_create(tmp_path):
+    proof(tmp_path)
+    cloud = Cloud()
+    cloud.persisted_on_validate = True
+    with pytest.raises(setup.Stop, match="VALIDATION_PERSISTENCE_UNKNOWN"):
+        setup.execute("permission-preflight", tmp_path, cloud)
+    assert cloud.posts == []
+    assert not (tmp_path / "SUBMISSION_STARTED.json").exists()
+    assert json.loads((tmp_path / "VALIDATE_ONLY_POST_JOB_OBSERVATION.json").read_bytes())["state"] == "FIXED_JOB_PRESENT"
+
+
+def test_permission_preflight_positive_has_no_create_or_intent(tmp_path):
+    proof(tmp_path)
+    cloud = Cloud()
+    read = setup.execute("permission-preflight", tmp_path, cloud)
+    assert read == {
+        "state": "PERMISSION_PREFLIGHT_ONLY",
+        "job": {"state": "FIXED_JOB_ABSENT"},
+        "permissions": {
+            "iam.serviceAccounts.actAs": True,
+            "exact_create_validate_only": True,
+            "job_absent_after_validate_only": True,
+        },
+    }
+    assert cloud.posts == []
+    assert not (tmp_path / "SUBMISSION_STARTED.json").exists()
+    assert json.loads((tmp_path / "PERMISSION_OBSERVATION.json").read_bytes()) == read["permissions"]
+    assert json.loads((tmp_path / "VALIDATE_ONLY_POST_JOB_OBSERVATION.json").read_bytes()) == {
+        "state": "FIXED_JOB_ABSENT"
+    }
+
+
+def test_permission_preflight_malformed_response_retains_redacted_stop(tmp_path):
+    class Malformed(Cloud):
+        def request(self, method, url, body=None):
+            if url == setup.ACT_AS_TEST_URL:
+                return {"permissions": ["iam.serviceAccounts.actAs", "unexpected"]}
+            return super().request(method, url, body)
+
+    proof(tmp_path)
+    cloud = Malformed()
+    with pytest.raises(setup.Stop, match="PERMISSION_PROBE_INVALID"):
+        setup.execute("permission-preflight", tmp_path, cloud)
+    assert cloud.posts == []
+    assert json.loads((tmp_path / "PERMISSION_OBSERVATION.json").read_bytes()) == {
+        "state": "PROBE_STOP",
+        "stage": "ACT_AS",
+        "reason": "PERMISSION_PROBE_INVALID",
+        "confirmed": {
+            "iam.serviceAccounts.actAs": False,
+            "exact_create_validate_only": False,
+            "job_absent_after_validate_only": False,
+        },
+    }
 
 
 def test_provider_template_drift_after_one_post_is_inspect_only(tmp_path):
@@ -167,7 +294,76 @@ def test_real_transport_adapter_uses_only_fixed_job_paths_and_one_post(monkeypat
     assert http.calls[1][2]["allow_redirects"] is False
     with pytest.raises(setup.Stop, match="URL_FORBIDDEN"):
         cloud.request("POST", setup.CREATE_URL.replace("dev-a", "dev-b"), b"{}")
+    with pytest.raises(setup.Stop, match="URL_FORBIDDEN"):
+        cloud.request("POST", setup.ACT_AS_TEST_URL, b"{}")
+    with pytest.raises(setup.Stop, match="URL_FORBIDDEN"):
+        cloud.request("POST", setup.VALIDATE_URL, b"{}")
     assert len(http.calls) == 2
+
+
+def test_real_permission_transport_exact_urls_bodies_and_redacted_403(tmp_path, monkeypatch):
+    monkeypatch.setattr(setup, "token", lambda: "fixed-test-token")
+
+    class Response:
+        def __init__(self, status, value):
+            self.status_code, self.value = status, value
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+        def iter_content(self, _):
+            yield setup.tagging.canonical(self.value)
+
+    class HTTP:
+        def __init__(self, denied_validation=False):
+            self.calls = []
+            self.denied_validation = denied_validation
+
+        def request(self, method, url, **kwargs):
+            self.calls.append((method, url, kwargs))
+            if url == setup.ACT_AS_TEST_URL:
+                return Response(200, {"permissions": [setup.ACT_AS_PERMISSION]})
+            if url == setup.VALIDATE_URL and self.denied_validation:
+                return Response(403, {"sensitive": "never retained"})
+            if url == setup.VALIDATE_URL:
+                return Response(200, {"done": True, "response": {"name": setup.tagging.JOB}})
+            if url == setup.tagging.JOB_URL:
+                return Response(404, {})
+            raise AssertionError(url)
+
+    good = HTTP()
+    result = setup.permission_preflight(tmp_path, setup.Cloud(good))
+    assert result == {
+        "iam.serviceAccounts.actAs": True,
+        "exact_create_validate_only": True,
+        "job_absent_after_validate_only": True,
+    }
+    assert [(method, url, opts["data"]) for method, url, opts in good.calls] == [
+        ("POST", setup.ACT_AS_TEST_URL,
+         setup.tagging.canonical({"permissions": [setup.ACT_AS_PERMISSION]})),
+        ("POST", setup.VALIDATE_URL, setup.create_body()),
+        ("GET", setup.tagging.JOB_URL, None),
+    ]
+    assert all(call[2]["allow_redirects"] is False for call in good.calls)
+    denied_root = tmp_path / "denied"
+    denied_root.mkdir()
+    denied = HTTP(denied_validation=True)
+    with pytest.raises(setup.Stop, match="HTTP_STATUS_403"):
+        setup.permission_preflight(denied_root, setup.Cloud(denied))
+    assert len(denied.calls) == 2
+    observed = json.loads((denied_root / "PERMISSION_OBSERVATION.json").read_bytes())
+    assert observed == {
+        "state": "PROBE_STOP", "stage": "EXACT_CREATE_VALIDATE_ONLY",
+        "reason": "HTTP_STATUS_403", "confirmed": {
+            "iam.serviceAccounts.actAs": True,
+            "exact_create_validate_only": False,
+            "job_absent_after_validate_only": False,
+        },
+    }
+    assert "sensitive" not in (denied_root / "PERMISSION_OBSERVATION.json").read_text()
 
 
 def test_prior_fixed_create_artifact_blocks_repeat_before_wif():
