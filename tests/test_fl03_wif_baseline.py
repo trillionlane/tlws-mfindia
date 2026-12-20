@@ -131,6 +131,21 @@ def secret(dsn=None):
     }
 
 
+def test_secret_response_accepts_only_fixed_project_id_or_numeric_name():
+    doc = secret()
+    assert r.parameters(doc)["user"] == r.ROLE
+    doc["name"] = r.CANONICAL_SECRET
+    assert r.parameters(doc)["user"] == r.ROLE
+    for name in (
+        r.CANONICAL_SECRET.replace("135678656281", "999999999999"),
+        r.CANONICAL_SECRET.replace("/versions/1", "/versions/2"),
+        r.CANONICAL_SECRET.replace("tlws-mf-review-read-dsn-dev", "other"),
+    ):
+        doc["name"] = name
+        with pytest.raises(p.ReleaseError, match="WIF_READER_SECRET_TARGET"):
+            r.parameters(doc)
+
+
 @pytest.mark.parametrize(
     "change",
     ["instance", "role", "database", "options", "passfile", "secret", "version"],

@@ -118,8 +118,43 @@ def test_http_denial_records_only_fixed_phase_status(monkeypatch, tmp_path):
     assert sorted(p.name for p in output.iterdir()) == ["paired-private-stop.json"]
     assert json.loads((output / "paired-private-stop.json").read_bytes()) == {
         "state": "INCONCLUSIVE", "reason": "PRIVATE_CREATE_HTTP_403",
+        "phase": m.PRIVATE_CREATE,
     }
     assert raw not in (output / "paired-private-stop.json").read_bytes()
+
+
+def test_secret_denial_records_only_fixed_phase_and_status(monkeypatch, tmp_path):
+    @contextmanager
+    def denied(auth, window, env):
+        with m.phases.observe(m.phases.SECRET, diagnosis=m.phases.SECRET_HTTP_403):
+            raise RuntimeError("private secret response body must not leave the runner")
+        yield  # pragma: no cover
+
+    output = tmp_path / "redacted"
+    with pytest.raises(m.fixed.Stop, match="PAIRED_PRIVATE_STOP_NO_RETRY"):
+        m.run(output, {"EXPECTED_WIF_PROVIDER": m.PROVIDER}, acquire=denied,
+              auth_type=lambda env: Auth())
+    assert json.loads((output / "paired-private-stop.json").read_bytes()) == {
+        "state": "INCONCLUSIVE", "reason": "PAIRED_PRIVATE_STOP_NO_RETRY",
+        "phase": m.phases.SECRET, "diagnosis": m.phases.SECRET_HTTP_403,
+    }
+    assert b"private secret response body" not in (output / "paired-private-stop.json").read_bytes()
+
+
+def test_unclassified_failure_does_not_infer_secret_or_upload(tmp_path):
+    @contextmanager
+    def unexpected(auth, window, env):
+        raise RuntimeError("private provider error")
+        yield  # pragma: no cover
+
+    output = tmp_path / "redacted"
+    with pytest.raises(m.fixed.Stop, match="PAIRED_PRIVATE_STOP_NO_RETRY"):
+        m.run(output, {"EXPECTED_WIF_PROVIDER": m.PROVIDER}, acquire=unexpected,
+              auth_type=lambda env: Auth())
+    assert json.loads((output / "paired-private-stop.json").read_bytes()) == {
+        "state": "INCONCLUSIVE", "reason": "PAIRED_PRIVATE_STOP_NO_RETRY",
+        "phase": m.READER_ACQUIRE, "diagnosis": m.phases.UNCLASSIFIED,
+    }
 
 
 @pytest.mark.parametrize("status,expected", [
@@ -177,6 +212,57 @@ def test_operation_keeps_private_rows_out_of_public_artifact(monkeypatch, tmp_pa
 class SimpleLease:
     connection = object()
     proof = {"connection_closed": True, "proxy_stopped": True}
+
+
+def test_projection_failure_records_stage_without_rows(monkeypatch, tmp_path):
+    monkeypatch.setattr(m.reader, "identity_only", lambda conn, window: None)
+
+    def private_failure(conn):
+        raise RuntimeError("raw NAV rows")
+
+    monkeypatch.setattr(m.fixed, "_project", private_failure)
+
+    @contextmanager
+    def acquire(auth, window, env):
+        yield SimpleLease()
+
+    output = tmp_path / "redacted"
+    with pytest.raises(m.fixed.Stop, match="PAIRED_PRIVATE_STOP_NO_RETRY"):
+        m.run(output, {"EXPECTED_WIF_PROVIDER": m.PROVIDER}, acquire=acquire,
+              auth_type=lambda env: Auth())
+    stop = (output / "paired-private-stop.json").read_bytes()
+    assert json.loads(stop) == {
+        "state": "INCONCLUSIVE", "reason": "PAIRED_PRIVATE_STOP_NO_RETRY",
+        "phase": m.PROJECTION, "diagnosis": m.phases.UNCLASSIFIED,
+    }
+    assert b"raw NAV rows" not in stop
+
+
+def test_ambiguous_upload_records_stage_without_http_guess(monkeypatch, tmp_path):
+    monkeypatch.setattr(m.reader, "identity_only", lambda conn, window: None)
+    monkeypatch.setattr(m.fixed, "_project", lambda conn: b'{"rows":"private"}')
+
+    @contextmanager
+    def acquire(auth, window, env):
+        yield SimpleLease()
+
+    calls = []
+
+    def uncertain(auth, payload, window):
+        calls.append(payload)
+        raise TimeoutError("provider response unknown")
+
+    output = tmp_path / "redacted"
+    with pytest.raises(m.fixed.Stop, match="PAIRED_PRIVATE_STOP_NO_RETRY"):
+        m.run(output, {"EXPECTED_WIF_PROVIDER": m.PROVIDER}, acquire=acquire,
+              auth_type=lambda env: Auth(), uploader=uncertain)
+    stop = (output / "paired-private-stop.json").read_bytes()
+    assert len(calls) == 1
+    assert json.loads(stop) == {
+        "state": "INCONCLUSIVE", "reason": "PAIRED_PRIVATE_STOP_NO_RETRY",
+        "phase": m.PRIVATE_CREATE, "diagnosis": m.phases.UNCLASSIFIED,
+    }
+    assert b"private" not in stop and b"provider response" not in stop
 
 
 def test_wrong_numeric_project_provider_stops_before_reader(tmp_path):

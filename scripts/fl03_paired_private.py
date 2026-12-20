@@ -8,17 +8,24 @@ from pathlib import Path
 import sys
 
 import fl03_paired_read as fixed
+import fl03_preflight_phases as phases
 import fl03_readonly_evidence as evidence
 import fl03_wif_baseline as baseline
 import fl03_wif_reader as reader
 
 BUCKET = "tlws_mf_data_source"
-NAME = "mfdata-reader-diagnostics/e9-nav/paired-1e9b0389-c7b7b6b-v1.private.json"
+NAME = "mfdata-reader-diagnostics/e9-nav/paired-1e9b0389-c7b7b6b-v2.private.json"
 UPLOAD = "https://storage.googleapis.com/upload/storage/v1/b/" + BUCKET + "/o"
 PROVIDER = (
     "projects/135678656281/locations/global/workloadIdentityPools/github-pool/"
     "providers/tlws-mf-data-github"
 )
+READER_ACQUIRE = "READER_ACQUIRE"
+PROJECTION = "PAIRED_PROJECTION"
+READER_CLEANUP = "READER_CLEANUP"
+PRIVATE_CREATE = "PRIVATE_CREATE"
+RECEIPT = "RECEIPT_WRITE"
+PAIR_PHASES = frozenset((READER_ACQUIRE, PROJECTION, READER_CLEANUP, PRIVATE_CREATE, RECEIPT))
 
 
 class UploadHTTPStop(fixed.Stop):
@@ -85,26 +92,46 @@ def upload(auth, payload, window=None, *, session=evidence.session):
 def run(output, env, *, acquire=reader.acquire, auth_type=baseline.Auth, uploader=upload):
     """The only public artifact is a bounded digest receipt or fixed STOP."""
     recorder = evidence.Recorder(output)
+    diagnostic = None
+    stage = phases.UNCLASSIFIED
     try:
-        if env.get("EXPECTED_WIF_PROVIDER") != PROVIDER:
-            raise fixed.Stop("WIF_PROVIDER_PIN")
-        window = evidence.Window()
-        auth = auth_type(env)
-        with acquire(auth, window, env) as lease:
-            reader.identity_only(lease.connection, window)
-            payload = fixed._project(lease.connection)
-        if not (lease.proof["connection_closed"] and lease.proof["proxy_stopped"]):
-            raise fixed.Stop("READER_CLEANUP_UNCERTAIN")
-        auth.revalidate()
-        window.remaining()
-        receipt = uploader(auth, payload, window)
-        recorder.json("paired-private-receipt.json", receipt)
-        return receipt
+        with phases.scope() as diagnostic:
+            with phases.observe(phases.BINDING):
+                if env.get("EXPECTED_WIF_PROVIDER") != PROVIDER:
+                    raise fixed.Stop("WIF_PROVIDER_PIN")
+                auth = auth_type(env)
+            window = evidence.Window()
+            stage = READER_ACQUIRE
+            with acquire(auth, window, env) as lease:
+                reader.identity_only(lease.connection, window)
+                stage = PROJECTION
+                payload = fixed._project(lease.connection)
+            stage = READER_CLEANUP
+            with phases.observe(phases.CLEANUP):
+                if not (lease.proof["connection_closed"] and lease.proof["proxy_stopped"]):
+                    raise fixed.Stop("READER_CLEANUP_UNCERTAIN")
+            auth.revalidate()
+            window.remaining()
+            stage = PRIVATE_CREATE
+            receipt = uploader(auth, payload, window)
+            stage = RECEIPT
+            recorder.json("paired-private-receipt.json", receipt)
+            return receipt
     except UploadHTTPStop as error:
-        recorder.json("paired-private-stop.json", {"state": "INCONCLUSIVE", "reason": error.reason})
+        recorder.json("paired-private-stop.json", {
+            "state": "INCONCLUSIVE", "reason": error.reason,
+            "phase": PRIVATE_CREATE,
+        })
         raise fixed.Stop("PAIRED_PRIVATE_STOP_NO_RETRY") from None
     except Exception:
-        recorder.json("paired-private-stop.json", {"state": "INCONCLUSIVE", "reason": "PAIRED_PRIVATE_STOP_NO_RETRY"})
+        observed_phase = phases.label(diagnostic)
+        if observed_phase == phases.UNCLASSIFIED and stage in PAIR_PHASES:
+            observed_phase = stage
+        recorder.json("paired-private-stop.json", {
+            "state": "INCONCLUSIVE", "reason": "PAIRED_PRIVATE_STOP_NO_RETRY",
+            "phase": observed_phase,
+            "diagnosis": phases.secret_diagnosis(diagnostic),
+        })
         raise fixed.Stop("PAIRED_PRIVATE_STOP_NO_RETRY") from None
 
 

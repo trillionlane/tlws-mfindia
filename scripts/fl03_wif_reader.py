@@ -21,6 +21,9 @@ import fl03_preflight_phases as phases
 
 INSTANCE = "trillionlane-dev:asia-south1:tlws-mf-data-dev"
 SECRET = "projects/trillionlane-dev/secrets/tlws-mf-review-read-dsn-dev/versions/1"
+CANONICAL_SECRET = (
+    "projects/135678656281/secrets/tlws-mf-review-read-dsn-dev/versions/1"
+)
 ACCESS = "https://secretmanager.googleapis.com/v1/" + SECRET + ":access"
 ROLE, DATABASE = "mfdata_verified_reader", "mfdataindia"
 PROXY_SHA = "07d61ae3876cf51377317d87996927a97beee5d1210fd33ef6dbcd6a2d8b1185"
@@ -46,7 +49,7 @@ def parameters(doc):
     with phases.observe(phases.SECRET, diagnosis=phases.SECRET_ENVELOPE):
         p.require(
             type(doc) is dict
-            and doc.get("name") == SECRET
+            and doc.get("name") in {SECRET, CANONICAL_SECRET}
             and set(doc) <= {"name", "payload"}
             and type(doc.get("payload")) is dict
             and set(doc["payload"]) <= {"data", "dataCrc32c"},

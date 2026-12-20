@@ -1,6 +1,6 @@
 """Failure-phase labels only. No exception inspection, I/O or execution authority.
 
-Inactive outside permission-preflight. Boundaries are leaves; unexpected nesting
+Inactive outside an explicit preflight or paired-read scope. Boundaries are leaves; unexpected nesting
 and independent failures (including cleanup) collapse to UNCLASSIFIED. No error
 objects, messages, paths, provider data or phase history are retained.
 """
