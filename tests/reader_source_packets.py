@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import zlib
 
 import reader_source_reference as old
@@ -24,6 +25,18 @@ _policy_path = Path(__file__).resolve().parents[1] / "scripts/ci_risk_policy.py"
 _policy_spec = spec_from_file_location("ci_risk_policy", _policy_path)
 ci_policy = module_from_spec(_policy_spec)
 _policy_spec.loader.exec_module(ci_policy)
+_standard_path = _policy_path.with_name("ci_standard_policy.py")
+_standard_spec = spec_from_file_location("ci_standard_policy", _standard_path)
+standard_policy = module_from_spec(_standard_spec)
+_previous_legacy = sys.modules.get("ci_risk_policy")
+sys.modules["ci_risk_policy"] = ci_policy
+try:
+    _standard_spec.loader.exec_module(standard_policy)
+finally:
+    if _previous_legacy is None:
+        del sys.modules["ci_risk_policy"]
+    else:
+        sys.modules["ci_risk_policy"] = _previous_legacy
 
 PROFILES = ("LEGACY_BASE44", *variants.PROFILES)
 PARTS = ("A", "B")
@@ -92,13 +105,19 @@ def normal_ci_bundle(checkout):
     attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
     require(re.fullmatch(r"[1-9][0-9]{0,19}", run) is not None
             and re.fullmatch(r"[1-9][0-9]{0,5}", attempt) is not None)
-    plan = ci_policy.verify_plan(ci_policy.environment_plan())
+    if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
+        plan = standard_policy.verify_plan(standard_policy.environment_plan())
+    else:
+        plan = ci_policy.verify_plan(ci_policy.environment_plan())
     require(plan["checkout"] == checkout and plan["mode"] == "full"
             and plan["event"] == os.environ["GITHUB_EVENT_NAME"])
     if plan["event"] == "workflow_dispatch":
         require(os.environ.get("GITHUB_REF") == "refs/heads/main"
-                and plan["version"] == 1 and plan["head"] == checkout
-                and plan["base"] is None and plan["paths"] == [])
+                and plan["version"] == 2 and plan["head"] == checkout
+                and plan["base"] is None and plan["paths"] == []
+                and plan["sql_coverage"] == "REQUESTED_MANUAL_BREAKING_CHANGE"
+                and isinstance(plan["breaking_change_reason"], str)
+                and 8 <= len(plan["breaking_change_reason"]) <= 500)
     bundle = {"run_id": int(run), "attempt": int(attempt), "head": plan["head"],
               "checkout": plan["checkout"], "ci_binding": ci_policy.digest(plan)}
     require_bundle(bundle, expected_git=checkout)

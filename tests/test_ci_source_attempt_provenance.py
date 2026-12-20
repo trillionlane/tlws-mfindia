@@ -51,10 +51,13 @@ def test_actual_attempt_does_not_replace_existing_ci_binding(monkeypatch, field,
 
 def dispatch_context(monkeypatch):
     plan = context(monkeypatch)
-    plan["event"] = "workflow_dispatch"
+    plan.update(event="workflow_dispatch", version=2,
+                sql_coverage="REQUESTED_MANUAL_BREAKING_CHANGE",
+                breaking_change_reason="Supervised exact-main native SQL verification")
     monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
     monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
     monkeypatch.setenv("CI_BINDING", packets.ci_policy.digest(plan))
+    monkeypatch.setattr(packets.standard_policy, "environment_plan", lambda: plan)
     return plan
 
 
@@ -81,7 +84,9 @@ def test_manual_full_wrong_ref_mode_or_binding_stops(monkeypatch, change):
 @pytest.mark.parametrize("field,value", [
     ("head", "f" * 40), ("checkout", "f" * 40),
     ("base", "f" * 40), ("paths", ["src/other.py"]),
-    ("event", "push"), ("version", 2),
+    ("event", "push"), ("version", 1),
+    ("sql_coverage", "NOT_RUN_BY_POLICY"),
+    ("breaking_change_reason", None),
 ])
 def test_manual_full_changed_plan_field_stops(monkeypatch, field, value):
     plan = dispatch_context(monkeypatch)
@@ -91,6 +96,36 @@ def test_manual_full_changed_plan_field_stops(monkeypatch, field, value):
     monkeypatch.setenv("CI_BINDING", packets.ci_policy.digest(plan))
     with pytest.raises(ValueError):
         packets.normal_ci_bundle(GIT)
+
+
+def test_actual_manual_full_event_uses_v2_binding(monkeypatch, tmp_path):
+    checkout = "5047bec91d582e611feb51e58e99362d2a662b55"
+    reason = "Verify exact-main PR #249 manual FULL source binding for supervised DEV NAV catalogue restoration"
+    event = {"ref": "refs/heads/main", "inputs": {
+        "full_postgres": "true", "breaking_change_reason": reason,
+    }}
+    path = tmp_path / "event.json"
+    path.write_text(packets.json.dumps(event))
+    monkeypatch.setattr(packets.ci_policy, "git", lambda *args, **kwargs: checkout.encode())
+    for key, value in {
+        "GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "trillionlane/tlws-mfindia",
+        "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
+        "GITHUB_EVENT_PATH": str(path), "GITHUB_SHA": checkout,
+        "GITHUB_RUN_ID": "50665189374", "GITHUB_RUN_ATTEMPT": "1",
+        "CI_PLAN_RESULT": "success", "CI_MODE": "full",
+        "CI_BINDING": "2f37f8c7bfaf882e57a22c6f9637e9b6a48b435a7ae36cad95f659d5aa02b981",
+    }.items():
+        monkeypatch.setenv(key, value)
+    plan = packets.standard_policy.environment_plan()
+    assert plan["version"] == 2 and plan["mode"] == "full"
+    assert packets.ci_policy.digest(plan) == "2f37f8c7bfaf882e57a22c6f9637e9b6a48b435a7ae36cad95f659d5aa02b981"
+    assert packets.normal_ci_bundle(checkout) == {
+        "run_id": 50665189374, "attempt": 1, "head": checkout,
+        "checkout": checkout, "ci_binding": packets.ci_policy.digest(plan),
+    }
+    monkeypatch.setenv("CI_BINDING", "0" * 64)
+    with pytest.raises(ValueError):
+        packets.normal_ci_bundle(checkout)
 
 
 def framing_only(monkeypatch):
