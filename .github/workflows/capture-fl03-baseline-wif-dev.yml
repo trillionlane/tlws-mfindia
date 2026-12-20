@@ -1,4 +1,4 @@
-name: FL03 read-only or explicitly MUTATING targeted setup DEV
+name: FL03 read-only, private paired result create, or explicitly MUTATING targeted setup DEV
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
       operation:
         description: "Read-only FL03/inspection, or independently approved MUTATING targeted setup"
         type: choice
-        options: [permission-preflight, collect, vertex-metadata-inspect, vertex-targeted-setup-mutating]
+        options: [permission-preflight, collect, paired-nav-e9-private, vertex-metadata-inspect, vertex-targeted-setup-mutating]
         required: true
       verify_run:
         description: "Collection only: automatic current-main FULL Verify run"
@@ -85,6 +85,9 @@ jobs:
           set -euo pipefail
           test "$EXPECTED_PROJECT" = "trillionlane-dev"
           test "$EXPECTED_WIF_ACCOUNT" = "tlws-mf-data-deploy-dev@trillionlane-dev.iam.gserviceaccount.com"
+          if [[ "$OPERATION" == "paired-nav-e9-private" ]]; then
+            test "$EXPECTED_WIF_PROVIDER" = "projects/135678656281/locations/global/workloadIdentityPools/github-pool/providers/tlws-mf-data-github"
+          fi
           test "$GITHUB_RUN_ATTEMPT" = "1"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           if [[ "$OPERATION" != "vertex-metadata-inspect" ]]; then
@@ -108,7 +111,7 @@ jobs:
             test -n "$INSPECTION_MANIFEST"
             [[ "$APPROVED_INSPECTION_HASH" =~ ^[0-9a-f]{64}$ ]]
             test "$INSPECTION_HASH" = "$APPROVED_INSPECTION_HASH"
-          elif [[ "$OPERATION" == "permission-preflight" ]]; then
+          elif [[ "$OPERATION" == "permission-preflight" || "$OPERATION" == "paired-nav-e9-private" ]]; then
             test -z "$VERIFY_RUN$VERIFY_ATTEMPT$BUILD_RUN$BUILD_ATTEMPT"
           else
             test "$OPERATION" = "collect"
@@ -159,7 +162,7 @@ jobs:
           python -m pip install --disable-pip-version-check uv==0.11.3
           uv sync --frozen --all-extras
       - name: One read-only operation with no follow-on
-        if: inputs.operation != 'vertex-targeted-setup-mutating'
+        if: inputs.operation != 'vertex-targeted-setup-mutating' && inputs.operation != 'paired-nav-e9-private'
         run: |
           set -euo pipefail
           if [[ "$OPERATION" == "vertex-metadata-inspect" ]]; then
@@ -172,6 +175,11 @@ jobs:
             args+=(--verify-run "$VERIFY_RUN" --verify-attempt "$VERIFY_ATTEMPT" --build-run "$BUILD_RUN" --build-attempt "$BUILD_ATTEMPT")
           fi
           uv run python scripts/fl03_wif_baseline.py "${args[@]}"
+      - name: One paired read and create-only private result
+        if: inputs.operation == 'paired-nav-e9-private'
+        run: |
+          set -euo pipefail
+          uv run python scripts/fl03_paired_private.py --output "$RUNNER_TEMP/fl03-baseline"
       - name: Execute exactly one MUTATING targeted setup substep
         if: inputs.operation == 'vertex-targeted-setup-mutating'
         env:
