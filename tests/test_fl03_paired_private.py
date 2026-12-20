@@ -93,9 +93,55 @@ def test_failed_create_does_not_retry(monkeypatch):
         return response
 
     monkeypatch.setattr(session, "post", rejected)
-    with pytest.raises(m.fixed.Stop, match="PRIVATE_CREATE_UNCERTAIN"):
+    with pytest.raises(m.UploadHTTPStop, match="PRIVATE_CREATE_HTTP_403"):
         m.upload(Auth(), b"{}", session=lambda: session)
     assert len(calls) == 1 and session.closed
+
+
+def test_http_denial_records_only_fixed_phase_status(monkeypatch, tmp_path):
+    raw = b'{"rows":"private-nav-and-family-data"}'
+    monkeypatch.setattr(m.fixed, "_project", lambda conn: raw)
+    monkeypatch.setattr(m.reader, "identity_only", lambda conn, window: None)
+
+    @contextmanager
+    def acquire(auth, window, env):
+        yield SimpleLease()
+
+    def denied(auth, payload, window):
+        assert payload == raw
+        raise m.UploadHTTPStop(403)
+
+    output = tmp_path / "redacted"
+    with pytest.raises(m.fixed.Stop, match="PAIRED_PRIVATE_STOP_NO_RETRY"):
+        m.run(output, {"EXPECTED_WIF_PROVIDER": m.PROVIDER}, acquire=acquire,
+              auth_type=lambda env: Auth(), uploader=denied)
+    assert sorted(p.name for p in output.iterdir()) == ["paired-private-stop.json"]
+    assert json.loads((output / "paired-private-stop.json").read_bytes()) == {
+        "state": "INCONCLUSIVE", "reason": "PRIVATE_CREATE_HTTP_403",
+    }
+    assert raw not in (output / "paired-private-stop.json").read_bytes()
+
+
+@pytest.mark.parametrize("status,expected", [
+    (401, "401"), (412, "412"), (500, "OTHER"), (403.0, "OTHER"), ("403", "OTHER"),
+])
+def test_http_status_is_allowlisted(status, expected):
+    assert m.UploadHTTPStop(status).reason == f"PRIVATE_CREATE_HTTP_{expected}"
+
+
+def test_noninteger_success_status_stops_without_receipt():
+    session = Session({"bucket": m.BUCKET, "name": m.NAME, "generation": "17", "size": "2"})
+    original = session.post
+
+    def malformed(*args, **kwargs):
+        response = original(*args, **kwargs)
+        response.status_code = 200.0
+        return response
+
+    session.post = malformed
+    with pytest.raises(m.UploadHTTPStop, match="PRIVATE_CREATE_HTTP_OTHER"):
+        m.upload(Auth(), b"{}", session=lambda: session)
+    assert session.closed
 
 
 def test_workflow_private_operation_has_only_redacted_artifact():
