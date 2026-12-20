@@ -4,7 +4,20 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import date
+import re
+from datetime import date, timedelta
+
+
+def _bounded_date(value, *, optional=False):
+    if value is None and optional:
+        return None
+    if type(value) is str:
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+            raise ValueError("invalid date")
+        value = date.fromisoformat(value)
+    if type(value) is not date or value.year < 1900:
+        raise ValueError("invalid date")
+    return value
 
 
 def project(receipt: dict) -> dict:
@@ -32,16 +45,15 @@ def project(receipt: dict) -> dict:
             raise ValueError("invalid price counts")
         operations = inserted + updated
 
-    observed = receipt.get("as_of")
-    last_good = receipt.get("catalogue_snapshot_date")
-    if isinstance(observed, str):
-        observed = date.fromisoformat(observed)
-    if isinstance(last_good, str):
-        last_good = date.fromisoformat(last_good)
-    if type(observed) is not date or (last_good is not None and type(last_good) is not date):
-        raise ValueError("invalid dates")
+    observed = _bounded_date(receipt.get("as_of"))
+    last_good = _bounded_date(receipt.get("catalogue_snapshot_date"), optional=True)
+    if "nav_last" not in receipt:
+        raise ValueError("missing NAV date")
+    nav_last = _bounded_date(receipt["nav_last"], optional=True)
     if last_good is not None and last_good > observed:
         raise ValueError("future catalogue date")
+    if nav_last is not None and nav_last > observed + timedelta(days=1):
+        raise ValueError("future NAV date")
 
     fingerprint = None
     hold_count = 0
@@ -74,6 +86,7 @@ def project(receipt: dict) -> dict:
         "price_state": price_state,
         "price_operations": operations,
         "price_operation_observed": operations is not None and operations > 0,
+        "nav_last": nav_last.isoformat() if nav_last else None,
         "last_full_catalogue_date": last_good.isoformat() if last_good else None,
         "last_full_catalogue_age_days": (observed - last_good).days if last_good else None,
         "hold_count": hold_count,
@@ -81,24 +94,51 @@ def project(receipt: dict) -> dict:
     }
 
 
-def transition(current: dict, previous: dict | None) -> str:
-    """Compare against a separately verified durable cursor; never send an alert."""
+def transition(current: dict, previous: dict | None, *, stale_after_days: int) -> dict:
+    """Compare independent hold/stale signals; never send an alert."""
+    if type(stale_after_days) is not int or not 1 <= stale_after_days <= 3650:
+        raise ValueError("invalid stale threshold")
     if type(current) is not dict or current.get("catalogue_state") not in {
         "CATALOGUE_HELD", "CATALOGUE_PUBLISHED", "CATALOGUE_UNCHANGED"
     }:
         raise ValueError("invalid current state")
-    if previous is None:
-        return "CANDIDATE_NO_DURABLE_CURSOR"
-    if type(previous) is not dict or previous.get("catalogue_state") not in {
-        "CATALOGUE_HELD", "CATALOGUE_PUBLISHED", "CATALOGUE_UNCHANGED"
-    }:
-        raise ValueError("invalid durable cursor")
+    age = current.get("last_full_catalogue_age_days")
+    if age is not None and (type(age) is not int or age < 0):
+        raise ValueError("invalid current age")
+    prior_valid = (
+        type(previous) is dict
+        and previous.get("catalogue_state") in {
+            "CATALOGUE_HELD", "CATALOGUE_PUBLISHED", "CATALOGUE_UNCHANGED"
+        }
+        and type(previous.get("last_full_catalogue_age_days")) is int
+        and previous["last_full_catalogue_age_days"] >= 0
+        and (previous["catalogue_state"] != "CATALOGUE_HELD"
+             or (type(previous.get("hold_roster_sha256")) is str
+                 and re.fullmatch(r"[0-9a-f]{64}", previous["hold_roster_sha256"])))
+    )
+    if not prior_valid:
+        return {"hold": "CANDIDATE_NO_DURABLE_CURSOR", "stale": "CANDIDATE_NO_DURABLE_CURSOR"}
+
+    prior_age = previous["last_full_catalogue_age_days"]
+    if age is None:
+        stale = "NO_LAST_GOOD"
+    elif age >= stale_after_days and prior_age < stale_after_days:
+        stale = "STALE_CROSSED"
+    elif age >= stale_after_days:
+        stale = "STALE_REPEATED"
+    elif prior_age >= stale_after_days:
+        stale = "STALENESS_CLEARED"
+    else:
+        stale = "BELOW_THRESHOLD"
+
     if current["catalogue_state"] != "CATALOGUE_HELD":
-        return "RECOVERED" if previous["catalogue_state"] == "CATALOGUE_HELD" else "HEALTHY"
-    if previous["catalogue_state"] != "CATALOGUE_HELD":
-        return "NEW_HOLD"
-    if not current.get("hold_roster_sha256") or not previous.get("hold_roster_sha256"):
-        return "HOLD_ROSTER_UNAVAILABLE"
-    if current["hold_roster_sha256"] == previous.get("hold_roster_sha256"):
-        return "REPEAT_SUPPRESSED"
-    return "CHANGED_HOLD"
+        hold = "RECOVERED" if previous["catalogue_state"] == "CATALOGUE_HELD" else "HEALTHY"
+    elif not current.get("hold_roster_sha256"):
+        hold = "HOLD_ROSTER_UNAVAILABLE"
+    elif previous["catalogue_state"] != "CATALOGUE_HELD":
+        hold = "NEW_HOLD"
+    elif current["hold_roster_sha256"] == previous["hold_roster_sha256"]:
+        hold = "REPEAT_SUPPRESSED"
+    else:
+        hold = "CHANGED_HOLD"
+    return {"hold": hold, "stale": stale}
