@@ -25,7 +25,7 @@ class UploadHTTPStop(fixed.Stop):
     """Only the fixed GCS upload phase and allowlisted HTTP status leave the worker."""
 
     def __init__(self, status):
-        code = status if status in (400, 401, 403, 404, 409, 412, 429) else "OTHER"
+        code = status if type(status) is int and status in (400, 401, 403, 404, 409, 412, 429) else "OTHER"
         self.reason = f"PRIVATE_CREATE_HTTP_{code}"
         super().__init__(self.reason)
 
@@ -55,7 +55,7 @@ def upload(auth, payload, window=None, *, session=evidence.session):
             stream=True,
             allow_redirects=False,
         ) as response:
-            if response.status_code not in (200, 201):
+            if type(response.status_code) is not int or response.status_code not in (200, 201):
                 raise UploadHTTPStop(response.status_code)
             raw = evidence.bounded(response, 16384, window)
         metadata = json.loads(raw, object_pairs_hook=evidence.unique)

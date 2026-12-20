@@ -122,9 +122,26 @@ def test_http_denial_records_only_fixed_phase_status(monkeypatch, tmp_path):
     assert raw not in (output / "paired-private-stop.json").read_bytes()
 
 
-@pytest.mark.parametrize("status,expected", [(401, "401"), (412, "412"), (500, "OTHER")])
+@pytest.mark.parametrize("status,expected", [
+    (401, "401"), (412, "412"), (500, "OTHER"), (403.0, "OTHER"), ("403", "OTHER"),
+])
 def test_http_status_is_allowlisted(status, expected):
     assert m.UploadHTTPStop(status).reason == f"PRIVATE_CREATE_HTTP_{expected}"
+
+
+def test_noninteger_success_status_stops_without_receipt():
+    session = Session({"bucket": m.BUCKET, "name": m.NAME, "generation": "17", "size": "2"})
+    original = session.post
+
+    def malformed(*args, **kwargs):
+        response = original(*args, **kwargs)
+        response.status_code = 200.0
+        return response
+
+    session.post = malformed
+    with pytest.raises(m.UploadHTTPStop, match="PRIVATE_CREATE_HTTP_OTHER"):
+        m.upload(Auth(), b"{}", session=lambda: session)
+    assert session.closed
 
 
 def test_workflow_private_operation_has_only_redacted_artifact():
