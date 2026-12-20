@@ -39,12 +39,56 @@ def test_runner_attempt_is_canonical_positive_ascii(monkeypatch, attempt):
 
 
 @pytest.mark.parametrize("field,value", [
-    ("GITHUB_REPOSITORY", "other/repo"), ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+    ("GITHUB_REPOSITORY", "other/repo"), ("GITHUB_EVENT_NAME", "schedule"),
     ("CI_PLAN_RESULT", "failure"), ("CI_BINDING", "0" * 64), ("CI_MODE", "docs"),
 ])
 def test_actual_attempt_does_not_replace_existing_ci_binding(monkeypatch, field, value):
     context(monkeypatch)
     monkeypatch.setenv(field, value)
+    with pytest.raises(ValueError):
+        packets.normal_ci_bundle(GIT)
+
+
+def dispatch_context(monkeypatch):
+    plan = context(monkeypatch)
+    plan["event"] = "workflow_dispatch"
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    monkeypatch.setenv("CI_BINDING", packets.ci_policy.digest(plan))
+    return plan
+
+
+def test_manual_full_bundle_is_bound_to_main_checkout_and_attempt(monkeypatch):
+    plan = dispatch_context(monkeypatch)
+    assert packets.normal_ci_bundle(GIT) == {
+        "run_id": 123, "attempt": 2, "head": GIT, "checkout": GIT,
+        "ci_binding": packets.ci_policy.digest(plan),
+    }
+
+
+@pytest.mark.parametrize("change", [
+    ("GITHUB_REF", "refs/heads/other"),
+    ("CI_MODE", "targeted"),
+    ("CI_BINDING", "0" * 64),
+])
+def test_manual_full_wrong_ref_mode_or_binding_stops(monkeypatch, change):
+    dispatch_context(monkeypatch)
+    monkeypatch.setenv(*change)
+    with pytest.raises(ValueError):
+        packets.normal_ci_bundle(GIT)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("head", "f" * 40), ("checkout", "f" * 40),
+    ("base", "f" * 40), ("paths", ["src/other.py"]),
+    ("event", "push"), ("version", 2),
+])
+def test_manual_full_changed_plan_field_stops(monkeypatch, field, value):
+    plan = dispatch_context(monkeypatch)
+    plan[field] = value
+    # Even if the runner receives a matching forged CI_BINDING, the closed
+    # dispatch shape must still bind exact main, head and checkout.
+    monkeypatch.setenv("CI_BINDING", packets.ci_policy.digest(plan))
     with pytest.raises(ValueError):
         packets.normal_ci_bundle(GIT)
 

@@ -87,7 +87,7 @@ def normal_ci_bundle(checkout):
     """Bind PR head and executed checkout independently via the CI plan."""
     require(os.environ.get("GITHUB_ACTIONS") == "true"
             and os.environ.get("GITHUB_REPOSITORY") == "trillionlane/tlws-mfindia"
-            and os.environ.get("GITHUB_EVENT_NAME") in ("pull_request", "push"))
+            and os.environ.get("GITHUB_EVENT_NAME") in ("pull_request", "push", "workflow_dispatch"))
     run = os.environ.get("GITHUB_RUN_ID", "")
     attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
     require(re.fullmatch(r"[1-9][0-9]{0,19}", run) is not None
@@ -95,6 +95,10 @@ def normal_ci_bundle(checkout):
     plan = ci_policy.verify_plan(ci_policy.environment_plan())
     require(plan["checkout"] == checkout and plan["mode"] == "full"
             and plan["event"] == os.environ["GITHUB_EVENT_NAME"])
+    if plan["event"] == "workflow_dispatch":
+        require(os.environ.get("GITHUB_REF") == "refs/heads/main"
+                and plan["version"] == 1 and plan["head"] == checkout
+                and plan["base"] is None and plan["paths"] == [])
     bundle = {"run_id": int(run), "attempt": int(attempt), "head": plan["head"],
               "checkout": plan["checkout"], "ci_binding": ci_policy.digest(plan)}
     require_bundle(bundle, expected_git=checkout)
