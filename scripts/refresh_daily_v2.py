@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from mfdataindia.ingest.amfi_client import AmfiClient  # noqa: E402
 from mfdataindia.jobs import nav_continuity as nav  # noqa: E402
+from mfdataindia.jobs.nav_health import project as health_projection  # noqa: E402
 from mfdataindia.load import family_continuity as family  # noqa: E402
 from mfdataindia.store.dsn import resolve_dsn  # noqa: E402
 from mfdataindia.store.postgres import PostgresStore  # noqa: E402
@@ -23,7 +24,7 @@ from mfdataindia.store.postgres import PostgresStore  # noqa: E402
 
 def receipt(prices, catalogue, freshness, fetch, *, as_of):
     published = catalogue["state"] in {"CATALOGUE_PUBLISHED", "CATALOGUE_UNCHANGED"}
-    return {
+    result = {
         "status": "DAILY_REFRESH_OK" if published else "DAILY_REFRESH_CATALOGUE_HELD",
         "as_of": as_of,
         "fetch": {"content_sha256": fetch.content_sha256},
@@ -31,6 +32,13 @@ def receipt(prices, catalogue, freshness, fetch, *, as_of):
         "catalogue": catalogue,
         **freshness,
     }
+    try:
+        result["health"] = health_projection(result)
+    except (KeyError, TypeError, ValueError):
+        # Optional telemetry cannot turn a held catalogue into success or
+        # suppress the original final receipt if its shape is unexpected.
+        result["health"] = {"state": "UNAVAILABLE"}
+    return result
 
 
 def main(argv=None):
