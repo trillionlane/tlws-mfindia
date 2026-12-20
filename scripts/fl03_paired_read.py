@@ -14,6 +14,14 @@ FILES = (
 )
 MAX_PRIVATE_BYTES = 8 * 1024 * 1024
 SNAPSHOT = "SELECT pg_current_snapshot()::text AS reader_snapshot"
+E9_SOURCE_ROWS = frozenset(range(1, 19))
+NAV_CODES = frozenset((
+    134026, 136110, 144836, 144839, 145044, 145051, 146960, 146962,
+    148505, 148508, 150569, 150573, 151533, 152315, 152316, 152674,
+    152676, 153670, 153671, 154855, 154856, 154866, 154867, 154868,
+    154869,
+))
+HOLD_SOURCE_SHA256 = "634e12b008cda37a97588b8e7866a1c1c077f1036ced0b2d169cd4c2455b3ee8"
 
 
 class Stop(Exception):
@@ -56,12 +64,29 @@ def _project(conn):
     try:
         conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         snapshot = _snapshot(conn)
-        for name, query, cap in fixed:
+        for index, (name, query, cap) in enumerate(fixed):
             rows = conn.execute(query).fetchmany(cap + 1)
             if len(rows) >= cap:
                 raise Stop("ROW_CAP")
             if any(type(row) is not dict for row in rows):
                 raise Stop("ROW_SHAPE")
+            if index == 0:
+                if any(
+                    type(row.get("source_row")) is not int
+                    or type(row.get("amfi_scheme_code")) is not int
+                    for row in rows
+                ) or {row["source_row"] for row in rows} != E9_SOURCE_ROWS:
+                    raise Stop("E9_SOURCE_COVERAGE")
+            elif index == 1:
+                if len(rows) != 1 or rows[0].get("source_hash") != HOLD_SOURCE_SHA256:
+                    raise Stop("NAV_HOLD_COVERAGE")
+            elif index == 2:
+                if len(rows) != len(NAV_CODES) or any(
+                    type(row.get("requested_amfi_code")) is not int for row in rows
+                ) or {row["requested_amfi_code"] for row in rows} != NAV_CODES:
+                    raise Stop("NAV_CODE_COVERAGE")
+            elif index in (3, 4, 5) and not rows:
+                raise Stop("REQUIRED_ROWS_MISSING")
             for row in rows:
                 token = row.get("reader_snapshot", row.get("nav_reader_snapshot"))
                 if name != "e9.sql" and type(token) is not str:

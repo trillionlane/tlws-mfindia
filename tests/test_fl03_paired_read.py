@@ -22,13 +22,18 @@ class Cursor:
 
 
 class Connection:
-    def __init__(self, *, drift=False, over_cap=False, missing_token=False, duplicate=False):
+    def __init__(self, *, drift=False, over_cap=False, missing_token=False, duplicate=False,
+                 missing_e9=False, partial_e9=False, missing_hold=False, missing_nav_code=False):
         self.queries = []
         self.rollbacks = 0
         self.drift = drift
         self.over_cap = over_cap
         self.missing_token = missing_token
         self.duplicate = duplicate
+        self.missing_e9 = missing_e9
+        self.partial_e9 = partial_e9
+        self.missing_hold = missing_hold
+        self.missing_nav_code = missing_nav_code
 
     def execute(self, query):
         self.queries.append(query)
@@ -38,11 +43,24 @@ class Connection:
             return Cursor([{"reader_snapshot": "7:7:" if not (self.drift and len(self.queries) > 2) else "8:8:"}])
         if self.over_cap and len(self.queries) == 3:
             return Cursor([{"source_row": 1}] * 5001)
-        if self.duplicate and len(self.queries) == 3:
-            row = {"source_row": 1, "amfi_scheme_code": 123}
-            return Cursor([row, row])
-        if self.missing_token and len(self.queries) == 4:
+        if self.missing_token and len(self.queries) == 6:
             return Cursor([{"value": 4}])
+        if len(self.queries) == 3:
+            rows = [{"source_row": source_row, "amfi_scheme_code": 100000 + source_row}
+                    for source_row in m.E9_SOURCE_ROWS]
+            if self.duplicate:
+                rows.append(dict(rows[0]))
+            return Cursor([] if self.missing_e9 else rows[:-1] if self.partial_e9 else rows)
+        if len(self.queries) == 4:
+            return Cursor([] if self.missing_hold else [{
+                "reader_snapshot": "7:7:", "source_hash": m.HOLD_SOURCE_SHA256,
+            }])
+        if len(self.queries) == 5:
+            codes = sorted(m.NAV_CODES)
+            if self.missing_nav_code:
+                codes = codes[:-1]
+            return Cursor([{"reader_snapshot": "7:7:", "requested_amfi_code": code}
+                           for code in codes])
         return Cursor([{"reader_snapshot": "7:7:", "value": len(self.queries)}])
 
     def rollback(self):
@@ -72,6 +90,10 @@ def test_snapshot_drift_and_cap_stop_with_rollback():
         ({"over_cap": True}, "ROW_CAP"),
         ({"missing_token": True}, "SNAPSHOT_FIELD"),
         ({"duplicate": True}, "DUPLICATE_KEY"),
+        ({"missing_e9": True}, "E9_SOURCE_COVERAGE"),
+        ({"partial_e9": True}, "E9_SOURCE_COVERAGE"),
+        ({"missing_hold": True}, "NAV_HOLD_COVERAGE"),
+        ({"missing_nav_code": True}, "NAV_CODE_COVERAGE"),
     ):
         conn = Connection(**opts)
         with pytest.raises(m.Stop, match=reason):
