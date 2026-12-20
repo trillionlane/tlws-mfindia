@@ -57,10 +57,11 @@ def fetch():
                        datetime(2026, 11, 11, 15, tzinfo=timezone.utc), 0, "FIXTURE")
 
 
-def publish_catalogue(store, schemes):
+def publish_catalogue(store, schemes, *, source_hash="a" * 64):
     report = ParseReport(data_rows=len(schemes), distinct_amcs=1, distinct_categories=1)
     return nav.publish_catalogue(
-        store, schemes, report, fetch(), as_of=DAY, feed_date=DAY, scope="FULL",
+        store, schemes, report, replace(fetch(), content_sha256=source_hash),
+        as_of=DAY, feed_date=DAY, scope="FULL",
         integrity_manifest=integrity_manifest,
         validate_completeness=lambda *a, **kw: {"fixture": "composition only"},
         validate_summary=validate_dataset_summary,
@@ -75,6 +76,96 @@ def family_links(conn):
         JOIN mf_identity.variant_families b USING(amfi_scheme_code)
         ORDER BY v.amfi_scheme_code
     """).fetchall()
+
+
+def test_native_current_four_identity_transition_classes_preserve_catalogue(nav_store):
+    """Publish documented changes without losing family links or committed NAV."""
+    stable = scheme(1, "Stable Fund", "INFTEST00001")
+    sundaram = replace(
+        scheme(144836, "Sundaram Services Fund", "INF903JA1FB0",
+               amc="Sundaram Mutual Fund", plan="DIRECT"), option="IDCW",
+    )
+    uti_first = scheme(
+        154855, "UTI Nifty India New Age Consumption Index Fund", None,
+        amc="UTI Mutual Fund", plan="DIRECT",
+    )
+    uti_monthly = replace(
+        scheme(134026, "UTI Banking & PSU Debt Fund", "INF789FC1HE1",
+               amc="UTI Mutual Fund", plan="DIRECT"), option="IDCW",
+        isin_div_reinvestment="INF789FC1HF8",
+    )
+    absl = replace(
+        scheme(151533, "Aditya Birla Sun Life CRISIL Liquid Overnight ETF",
+               "INF209KB18T9", amc="Aditya Birla Sun Life Mutual Fund",
+               plan="UNLABELLED"), is_etf=True, option="UNKNOWN",
+    )
+    old = [stable, sundaram, uti_first, uti_monthly, absl]
+    store = nav_store
+    start(store, [replace(row, nav_date=date(2026, 11, 4)) for row in old])
+    conn = store.connect()
+    before = {row["amfi_scheme_code"]: row for row in family_links(conn)}
+    incoming = normalize_issuers([
+        stable,
+        replace(sundaram, isin_div_reinvestment="INF903JA1FC8"),
+        replace(uti_first, isin_div_payout_or_growth="INF789F1AI09"),
+        replace(uti_monthly, isin_div_payout_or_growth="INF789FC1HC5",
+                isin_div_reinvestment="INF789FC1HD3"),
+        replace(absl, scheme_name="Aditya Birla Sun Life CRISIL Liquid Overnight ETF-IDCW",
+                option="IDCW"),
+    ])
+    assert nav.publish_prices(store, incoming, fetch(), as_of=DAY)["load"]["inserted"] == 1
+    committed_nav = conn.execute(
+        "SELECT * FROM mf.nav_history ORDER BY amfi_scheme_code, nav_date"
+    ).fetchall()
+    result = publish_catalogue(store, incoming)
+    assert result["state"] == "CATALOGUE_PUBLISHED"
+    assert result["renames"] == []
+    after = {row["amfi_scheme_code"]: row for row in family_links(conn)}
+    # The unlabelled ETF is intentionally excluded from family variants.
+    assert after.keys() == before.keys() == {1, 144836, 154855, 134026}
+    for code in before:
+        assert after[code]["family_id"] == before[code]["family_id"]
+        assert after[code]["tlws_mf_id"] == before[code]["tlws_mf_id"]
+        assert after[code]["slug"] == before[code]["slug"]
+    assert conn.execute(
+        "SELECT * FROM mf.nav_history ORDER BY amfi_scheme_code, nav_date"
+    ).fetchall() == committed_nav
+    assert conn.execute("""
+        SELECT amfi_scheme_code, option_type,
+               isin_growth_or_div_payout, isin_div_reinvest
+        FROM mf.funds WHERE amfi_scheme_code IN (144836, 154855, 134026, 151533)
+        ORDER BY amfi_scheme_code
+    """).fetchall() == [
+        {"amfi_scheme_code": 134026, "option_type": "IDCW",
+         "isin_growth_or_div_payout": "INF789FC1HC5",
+         "isin_div_reinvest": "INF789FC1HD3"},
+        {"amfi_scheme_code": 144836, "option_type": "IDCW",
+         "isin_growth_or_div_payout": "INF903JA1FB0",
+         "isin_div_reinvest": "INF903JA1FC8"},
+        {"amfi_scheme_code": 151533, "option_type": "IDCW",
+         "isin_growth_or_div_payout": "INF209KB18T9",
+         "isin_div_reinvest": None},
+        {"amfi_scheme_code": 154855, "option_type": "GROWTH",
+         "isin_growth_or_div_payout": "INF789F1AI09",
+         "isin_div_reinvest": None},
+    ]
+    assert nav.freshness(store)["catalogue_snapshot_date"] == DAY
+    version = nav.freshness(store)["dataset_version"]
+    assert publish_catalogue(store, incoming)["state"] == "CATALOGUE_UNCHANGED"
+    assert nav.freshness(store)["dataset_version"] == version
+    assert conn.execute("SELECT count(*) AS n FROM mf.source_snapshot_runs").fetchone()["n"] == 1
+
+    unauthorized = [replace(row, isin_div_reinvestment="INF903JA1ZZ9")
+                    if row.amfi_scheme_code == "144836" else row for row in incoming]
+    hold = publish_catalogue(store, unauthorized, source_hash="b" * 64)
+    assert hold["state"] == "CATALOGUE_HELD"
+    assert ("144836", "IDENTIFIERS_CHANGED") in hold["holds"]
+    assert {row["amfi_scheme_code"]: row for row in family_links(conn)} == after
+    assert nav.freshness(store)["dataset_version"] == version
+    assert conn.execute(
+        "SELECT * FROM mf.nav_history ORDER BY amfi_scheme_code, nav_date"
+    ).fetchall() == committed_nav
+    assert conn.execute("SELECT count(*) AS n FROM mf.source_snapshot_runs").fetchone()["n"] == 1
 
 
 def test_native_all_25_rekeys_preserve_ids_slugs_tags_and_replay(nav_store):
