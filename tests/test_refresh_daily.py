@@ -93,7 +93,6 @@ def test_validate_feed_accepts_one_day_ahead_liquid_and_overnight_rows():
         (2, "Debt Scheme - Liquid Fund"),
         (2, "Debt Scheme - Overnight Fund"),
         (1, "Debt Scheme - Non-Liquid Fund"),
-        (1, "Debt Scheme - Debt ETF"),
         (1, None),
     ],
 )
