@@ -20,6 +20,7 @@ from test_reader_source_variants_postgres import source_variant_db as source_var
 from test_reader_source_reference_postgres import source_reference_db as source_reference_db
 from reader_execution_native_fixture import populate
 from reader_execution_fixtures import execution_custody as execution_custody
+import reader_source_packets as packets
 
 pytestmark = pytest.mark.postgres
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,8 +34,7 @@ def compilation(dsn):
     projection = views.definition_projection(state, candidates)
     checkout = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=ROOT, text=True).strip()
-    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-    head = event["pull_request"]["head"]["sha"] if "pull_request" in event else event["after"]
+    head = packets.normal_ci_bundle(checkout)["head"]
     assert subprocess.check_output(["git", "rev-parse", head + "^{tree}"], cwd=ROOT, text=True).strip() == tree
     result = {"format": "RO02_HOSTED_SOURCE_VIEW_COMPILATION_V1_NOT_LIVE_ACCEPTANCE",
         "head": head, "checkout": checkout, "tree": tree,
