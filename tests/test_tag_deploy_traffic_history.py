@@ -52,6 +52,8 @@ def test_unlisted_external_and_tampered_bytes_fail_closed(tmp_path: Path) -> Non
         previous(".github/workflows/deploy-dev.yml", arbitrary)
     with pytest.raises(AssertionError):
         previous(NAV_CONTINUITY, (ROOT / NAV_CONTINUITY).read_bytes() + b"\n")
+    with pytest.raises(AssertionError):
+        previous("scripts/refresh_daily_v2.py", (ROOT / "scripts/refresh_daily_v2.py").read_bytes() + b"\n")
 
 
 def test_manifest_base_is_exact_tag04_main() -> None:
