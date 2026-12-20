@@ -16,6 +16,10 @@ MANIFEST_SHA256 = "2db476fa6c07a6ebb7566e97521a84c20306dcb864bf96b9f5124bd209190
 ISSUER_BINDING_BASE = "f8f67c137d5ed946ce8f9161b388d601b601ac07"
 NAV_CONTINUITY = "src/mfdataindia/jobs/nav_continuity.py"
 ISSUER_BINDING_NAV_SHA256 = "a66eb1b95290f89a17b39e908f12a8c17bfac0c3177b66b1b69d602f3e76ff3d"
+NAV_HEALTH_BASE = "1e9b0389ce0dd8a7a2ea238755cbe28d9aac4cbb"
+NAV_HEALTH_SCRIPT = "scripts/refresh_daily_v2.py"
+NAV_HEALTH_SCRIPT_SHA256 = "cd1eafc53664b57824b05d5d453e03b558638a66c1e1926d293b693827335226"
+NAV_HEALTH_PARENT_SHA256 = "425876bbc459f98a19469e2fed225c9795d3801b92c3fbd4f4f7bd1a5d6dedf8"
 
 TAG_STREAM_BASE = "f90f740302769ab93c0d0edcb02fdc677a13c8bf"
 TAG_STORE = "src/mfdataindia/tagging/store.py"
@@ -46,6 +50,9 @@ def _old(name):
 def before_issuer_binding(name, data):
     from dataset_source_history import source_native_previous
     data = source_native_previous(ROOT / name, data)
+    if name == NAV_HEALTH_SCRIPT and hashlib.sha256(data).hexdigest() == NAV_HEALTH_SCRIPT_SHA256:
+        data = subprocess.check_output(["git", "show", f"{NAV_HEALTH_BASE}:{name}"], cwd=ROOT)
+        assert hashlib.sha256(data).hexdigest() == NAV_HEALTH_PARENT_SHA256
     if name == TAG_UNIT and hashlib.sha256(data).hexdigest() == TAG_STATEMENT_UNIT_SHA256:
         data = subprocess.check_output(["git", "show", f"{TAG_STATEMENT_BASE}:{name}"], cwd=ROOT)
         assert hashlib.sha256(data).hexdigest() == TAG_STREAM_UNIT_SHA256
