@@ -12,6 +12,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import fl03_paired_private as m  # noqa: E402
 
 
+def test_v3_uses_distinct_one_shot_object():
+    assert m.NAME == "mfdata-reader-diagnostics/e9-nav/paired-1e9b0389-c7b7b6b-v3.private.json"
+    assert m.NAME not in {
+        "mfdata-reader-diagnostics/e9-nav/paired-1e9b0389-c7b7b6b-v1.private.json",
+        "mfdata-reader-diagnostics/e9-nav/paired-1e9b0389-c7b7b6b-v2.private.json",
+    }
+
+
 class Response:
     status_code = 201
     headers = {"Content-Encoding": "identity"}
