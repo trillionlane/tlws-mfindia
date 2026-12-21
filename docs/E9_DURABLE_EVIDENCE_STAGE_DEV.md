@@ -38,10 +38,13 @@ stop marker without DSN, SQL or row data.
 
 - An admin applies the already reviewed optional migration 056 to DEV under a
   separately reviewed schema operation. No automatic deploy path applies it.
-  The current exact schema/privilege effect candidate is
-  `artifacts/mfdata-e9-schema-privilege-effect-20261221-v3/EFFECT.json`,
-  SHA-256 `e8faf783aca184af706894dc279f5d0ff360172e0a1aee6937126cb5560021d`.
-  It is **proposed pending independent verdict**, not authority to apply SQL.
+  The current exact schema/privilege effect is
+  `artifacts/mfdata-e9-schema-privilege-effect-20261221-v4/EFFECT.json`,
+  SHA-256 `1907d20659ff2ed9d299ab58f122be85d0640641e1ca03285b7fb7fde3a94f60`
+  (SQL SHA-256 `e697306b4582be0a972699832450a0f46c5775733a355eef6f4c770994c03033`).
+  Its independent verdict SHA-256 is
+  `b480209c9e5cf1e79bad1915bc6ba15e369bc8ea29d2db1eb5f197ad012b1dd7`:
+  **APPROVED_OFFLINE_EFFECT_ONLY**, not authority to apply SQL or run the Job.
 - The existing `mfdata_ingest` database role needs schema `mf_e9` `USAGE` and
   **only** table `INSERT, SELECT` on `mf_e9.reviewed_factsheet_evidence`.
   Its existing read reachability to `mf.dataset_summary`, `mf.fund_family`,
