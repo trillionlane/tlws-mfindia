@@ -136,6 +136,10 @@ def test_vertex_and_ledger_have_exact_effects_no_retry():
     unheld = pilot.canonical({"bucket": worker.BUCKET, "name": target, "size": "2", "generation": "123", "temporaryHold": False})
     with pytest.raises(ValueError, match="LEDGER_UNCONFIRMED"):
         worker.Ledger(ACCESS, HTTP(post=[Response(201, unheld)])).create("operation.json", b"{}")
+    duplicate = HTTP(post=[Response(412, b"")])
+    with pytest.raises(ValueError, match="LEDGER_UNCONFIRMED"):
+        worker.Ledger(ACCESS, duplicate).create("operation.json", b"{}")
+    assert len(duplicate.calls) == 1
     with pytest.raises(ValueError, match="LEDGER_BOUND"):
         worker.Ledger(ACCESS, HTTP()).create("arbitrary.json", b"{}")
 

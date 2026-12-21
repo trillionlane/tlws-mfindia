@@ -88,9 +88,9 @@ class Cloud:
             "name": op.JOB, "uid": value["job_uid"], "etag": value["job_etag"],
             "template": template(value["runtime_source_commit"]),
         }
-        self.names = {op.PRIVATE_INPUT, op.BINDING}
         self.executions = {}
         self.reservation = {"$absent": True}
+        self.execution_receipt = {"$absent": True}
         self.fail_create = False
         self.run_response = {"name": "projects/trillionlane-dev/locations/asia-south1/operations/abc123"}
 
@@ -107,15 +107,14 @@ class Cloud:
     def object_metadata(self, name, generation):
         if name == op.RESERVATION:
             return self.reservation
+        if name == op.EXECUTION_RECEIPT:
+            return self.execution_receipt
         prefix = "private_input" if name == op.PRIVATE_INPUT else "binding"
         return {
             "bucket": op.BUCKET, "name": name,
             "generation": self.ready[prefix + "_generation"],
             "size": str(self.ready[prefix + "_size"]), "temporaryHold": True,
         }
-
-    def list_prefix(self):
-        return {"items": [{"name": name} for name in sorted(self.names)]}
 
     def create_held(self, name, value):
         if self.fail_create:
@@ -172,7 +171,7 @@ def test_one_launch_reserves_before_post_and_never_uses_old_job(tmp_path):
     assert cloud.posts[0][0] == op.JOB_URL + ":run"
 
 
-@pytest.mark.parametrize("drift", ["template", "mount", "request_pin", "prefix", "execution", "reservation"])
+@pytest.mark.parametrize("drift", ["template", "mount", "request_pin", "execution", "reservation", "receipt"])
 def test_prelaunch_drift_stops_before_reservation_or_runjob(drift, tmp_path):
     value = ready()
     cloud = Cloud(value)
@@ -183,12 +182,12 @@ def test_prelaunch_drift_stops_before_reservation_or_runjob(drift, tmp_path):
         value["job_template_sha256"] = op.sha(op.canonical(cloud.job["template"]))
     elif drift == "request_pin":
         value["job_template_sha256"] = op.sha(op.canonical(op.request_template(IMAGE, SOURCE)))
-    elif drift == "prefix":
-        cloud.names.add(op.PREFIX + "ledger/operation.json")
     elif drift == "execution":
         cloud.executions = {"executions": [{"name": "used"}]}
-    else:
+    elif drift == "reservation":
         cloud.reservation = {"name": op.RESERVATION}
+    else:
+        cloud.execution_receipt = {"name": op.EXECUTION_RECEIPT}
     with pytest.raises(ValueError):
         op.launch(cloud, value, tmp_path / "outcome")
     assert cloud.creates == [] and cloud.posts == []
