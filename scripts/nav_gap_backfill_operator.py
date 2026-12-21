@@ -21,7 +21,7 @@ IMAGE_PREFIX = "asia-south1-docker.pkg.dev/trillionlane-dev/tlws-mf-data-dev/mfd
 CLOUDSQL_INSTANCE = "trillionlane-dev:asia-south1:tlws-mf-data-dev"
 WINDOWS = {
     "dec05_17": ("2026-12-05", "2026-12-17", "tlws-mf-nav-gap-0517-r2-dev"),
-    "dec18": ("2026-12-18", "2026-12-18", "tlws-mf-nav-gap-18-dev"),
+    "dec18": ("2026-12-18", "2026-12-18", "tlws-mf-nav-gap-18-r2-dev"),
 }
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 HEX40 = re.compile(r"[0-9a-f]{40}\Z")
@@ -160,8 +160,11 @@ def image_bytes(ready: dict) -> None:
 
 
 def job_args(ready: dict) -> list[str]:
+    # gcloud's --args rejects duplicate argument values. The one-day window
+    # has the same start/end; compact ISO retains date.fromisoformat semantics.
+    to_date = ready["to_date"].replace("-", "") if ready["window"] == "dec18" else ready["to_date"]
     return ["/app/scripts/recover_nav_gap.py", "--from-date", ready["from_date"],
-            "--to-date", ready["to_date"], "--apply", "--expected-version",
+            "--to-date", to_date, "--apply", "--expected-version",
             str(ready["expected_version"]), "--expected-rows", str(ready["expected_rows"]),
             "--source-sha256", *ready["source_sha256"], "--expected-roster-sha256",
             ready["expected_roster_sha256"], "--expected-holds", str(ready["expected_holds"]),
