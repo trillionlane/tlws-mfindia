@@ -181,7 +181,7 @@ def test_wrong_active_identity_stops_before_image_or_job(monkeypatch):
     assert len(calls) == 1 and calls[0][:3] == ["gcloud", "auth", "list"]
 
 
-def test_installed_image_bytes_are_checked_without_network(monkeypatch):
+def test_installed_image_bytes_are_checked_at_runtime_venv_path_without_network(monkeypatch, capsys):
     ready = checked(manifest())
     calls = []
     actual = [ready["script_sha256"], ready["parser_sha256"]]
@@ -195,6 +195,15 @@ def test_installed_image_bytes_are_checked_without_network(monkeypatch):
     monkeypatch.setattr(op, "command", fake)
     op.image_bytes(ready)
     assert ["--network=none"] == [a for a in calls[-1] if a == "--network=none"]
+    assert "/app/.venv/lib/python3.12/site-packages/mfdataindia/ingest/amfi_nav_history.py" in calls[-1][-1]
+    assert "/app/src/mfdataindia/ingest/amfi_nav_history.py" not in calls[-1][-1]
+    dockerfile = (op.ROOT / "Dockerfile").read_text()
+    assert "COPY --from=build --chown=mfdataindia:mfdataindia /app/.venv /app/.venv" in dockerfile
+    assert "COPY --chown=mfdataindia:mfdataindia scripts ./scripts" in dockerfile
+    assert "COPY --chown=mfdataindia:mfdataindia src ./src" not in dockerfile
+    assert capsys.readouterr().out.splitlines() == [
+        "NAV_GAP_PHASE_DOCKER_AUTH", "NAV_GAP_PHASE_IMAGE_PULL",
+        "NAV_GAP_PHASE_INSTALLED_BYTES"]
     ready["parser_sha256"] = "0" * 64
     with pytest.raises(RuntimeError, match="installed recovery source differs"):
         op.image_bytes(ready)
@@ -238,7 +247,10 @@ def test_one_use_success_requires_exact_template_and_postcommit(monkeypatch, cap
 
     monkeypatch.setattr(op, "command", fake)
     op.operate(ready)
-    observed = json.loads(capsys.readouterr().out)
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[:3] == ["NAV_GAP_PHASE_ACTIVE_ACCOUNT", "NAV_GAP_PHASE_JOB_CREATE",
+                         "NAV_GAP_PHASE_JOB_TEMPLATE_READBACK"]
+    observed = json.loads(lines[-1])
     assert observed["state"] == "EXECUTION_POSTCOMMIT_VERIFIED"
     assert observed["committed_rows"] == ready["expected_rows"]
     assert sum(c[:4] == ["gcloud", "run", "jobs", "create"] for c in calls) == 1

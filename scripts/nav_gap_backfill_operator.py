@@ -145,10 +145,13 @@ def command(args: list[str], *, timeout: int = 60) -> str:
 
 def image_bytes(ready: dict) -> None:
     host = f"{REGION}-docker.pkg.dev"
+    print("NAV_GAP_PHASE_DOCKER_AUTH", flush=True)
     command(["gcloud", "auth", "configure-docker", host, "--quiet"])
+    print("NAV_GAP_PHASE_IMAGE_PULL", flush=True)
     command(["docker", "pull", ready["image"]], timeout=180)
+    print("NAV_GAP_PHASE_INSTALLED_BYTES", flush=True)
     program = ("import hashlib,json,pathlib; "
-               "p=['/app/scripts/recover_nav_gap.py','/app/src/mfdataindia/ingest/amfi_nav_history.py']; "
+               "p=['/app/scripts/recover_nav_gap.py','/app/.venv/lib/python3.12/site-packages/mfdataindia/ingest/amfi_nav_history.py']; "
                "print(json.dumps([hashlib.sha256(pathlib.Path(x).read_bytes()).hexdigest() for x in p]))")
     raw = command(["docker", "run", "--rm", "--network=none",
                    "--entrypoint=/app/.venv/bin/python", ready["image"], "-c", program], timeout=120)
@@ -204,6 +207,7 @@ def read_receipt(job: str, execution: str, expected_rows: int, prior_version: in
 
 
 def operate(ready: dict) -> None:
+    print("NAV_GAP_PHASE_ACTIVE_ACCOUNT", flush=True)
     account = command(["gcloud", "auth", "list", "--filter=status:ACTIVE",
                        "--format=value(account)"]).strip()
     if account != DEPLOY_SA:
@@ -235,7 +239,9 @@ def operate(ready: dict) -> None:
               "--cpu=1", "--memory=1Gi", "--quiet"]
     # Create is deliberately non-updating. Any error or uncertain response stops;
     # no second attempt and no fallback to `jobs deploy`.
+    print("NAV_GAP_PHASE_JOB_CREATE", flush=True)
     command(create, timeout=120)
+    print("NAV_GAP_PHASE_JOB_TEMPLATE_READBACK", flush=True)
     observed = checked_json(command(["gcloud", "run", "jobs", "describe", job,
                                      *common, "--format=json"]))
     execution_template = observed.get("spec", {}).get("template", {})
