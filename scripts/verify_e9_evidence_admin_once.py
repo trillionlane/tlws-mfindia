@@ -12,7 +12,8 @@ from psycopg.rows import dict_row
 
 from mfdataindia.enrichment.reviewed_factsheet_stage_admin_once import verify_private_postcommit
 from stage_e9_evidence_admin_once import (
-    BASELINE, BATCH, INSTANCE, INTENT, MANIFEST, RECEIPT, _create_once, _private_bytes,
+    BASELINE, BATCH, INTENT, MANIFEST, RECEIPT, _create_once, _private_bytes,
+    approved_proxy_host,
 )
 
 READBACK = INTENT.with_name("PRIVATE_READER_READBACK.json")
@@ -31,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
         dsn = os.environ["MFDATAINDIA_READER_DSN"]
         fields = conninfo_to_dict(dsn)
         if (set(fields) - {"host", "port", "dbname", "user", "password", "sslmode", "application_name"} or
-                fields.get("host") != "/cloudsql/" + INSTANCE or
+                not approved_proxy_host(fields.get("host")) or
                 fields.get("port") not in (None, "5432") or
                 fields.get("dbname") != "mfdataindia" or
                 fields.get("user") != "mfdata_verified_reader" or

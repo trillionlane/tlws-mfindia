@@ -38,6 +38,8 @@ SELECT (SELECT nspowner::regrole::text FROM pg_namespace WHERE nspname='mf_e9') 
        (SELECT relowner::regrole::text FROM pg_class
          WHERE oid='mf_e9.reviewed_factsheet_evidence'::regclass) AS table_owner,
        (SELECT oid::text FROM pg_roles WHERE rolname='mfdata_verified_reader') AS reader_oid,
+       (SELECT rolsuper FROM pg_roles WHERE rolname='mfdata_verified_reader') AS reader_super,
+       (SELECT rolcreaterole FROM pg_roles WHERE rolname='mfdata_verified_reader') AS reader_createrole,
        ARRAY(SELECT a.grantee::text || ':' || a.privilege_type || ':' || a.is_grantable::text
                FROM pg_namespace n,
                     LATERAL aclexplode(coalesce(n.nspacl, acldefault('n',n.nspowner))) a
@@ -200,7 +202,8 @@ def verify_private_postcommit(conn, batch_raw: bytes, manifest_raw: bytes,
                     acl["reader_usage"] is not True or acl["reader_select"] is not True or
                     any(acl[k] is not False for k in (
                         "reader_create", "reader_insert", "reader_update", "reader_delete",
-                        "reader_truncate", "reader_other_membership"))):
+                        "reader_truncate", "reader_other_membership", "reader_super",
+                        "reader_createrole"))):
                 raise ValueError("E9 postcommit reader-only ACL differs")
             count = cur.execute(
                 "SELECT count(*) AS n FROM mf_e9.reviewed_factsheet_evidence"

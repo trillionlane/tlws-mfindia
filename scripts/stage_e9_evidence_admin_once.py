@@ -6,6 +6,7 @@ import json
 import os
 import hashlib
 import stat
+import re
 import sys
 from pathlib import Path
 
@@ -28,6 +29,23 @@ SCHEMA = Path(__file__).resolve().parents[1] / "sql/optional/057_e9_admin_one_ti
 INTENT = ROOT / "artifacts/mfdata-e9-admin-stage-live-20261221-v1/INTENT.json"
 RECEIPT = INTENT.with_name("RECEIPT.json")
 INSTANCE = "trillionlane-dev:asia-south1:tlws-mf-data-dev"
+_PROXY_HOST = re.compile(r"/private/tmp/e9-admin-[a-z0-9_]{8}/" + re.escape(INSTANCE))
+
+
+def approved_proxy_host(host: str | None) -> bool:
+    if not isinstance(host, str) or _PROXY_HOST.fullmatch(host) is None:
+        return False
+    target = Path(host)
+    try:
+        root = target.parent.lstat()
+        instance = target.lstat()
+        socket = (target / ".s.PGSQL.5432").lstat()
+    except OSError:
+        return False
+    return (stat.S_ISDIR(root.st_mode) and stat.S_IMODE(root.st_mode) == 0o700 and
+            root.st_uid == os.geteuid() and stat.S_ISDIR(instance.st_mode) and
+            instance.st_uid == os.geteuid() and stat.S_ISSOCK(socket.st_mode) and
+            socket.st_uid == os.geteuid())
 
 
 def _private_bytes(path: Path, sha: str) -> bytes:
@@ -79,7 +97,7 @@ def main(argv: list[str] | None = None) -> int:
         dsn = os.environ["MFDATAINDIA_DSN"]
         fields = conninfo_to_dict(dsn)
         if (set(fields) - {"host", "port", "dbname", "user", "password", "sslmode", "application_name"} or
-                fields.get("host") != "/cloudsql/" + INSTANCE or
+                not approved_proxy_host(fields.get("host")) or
                 fields.get("port") not in (None, "5432") or
                 fields.get("dbname") != "mfdataindia" or
                 fields.get("user") != "mfdata_admin" or

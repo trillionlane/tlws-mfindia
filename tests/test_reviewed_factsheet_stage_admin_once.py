@@ -5,6 +5,8 @@ from __future__ import annotations
 import importlib.util
 import hashlib
 import os
+import stat
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -100,6 +102,26 @@ def test_spent_intent_rejects_second_attempt(tmp_path):
     assert p.read_bytes() == first
 
 
+def test_only_pinned_local_proxy_socket_host_is_accepted(monkeypatch):
+    with tempfile.TemporaryDirectory(prefix="e9-admin-", dir="/private/tmp") as root:
+        os.chmod(root, 0o700)
+        host = Path(root) / cli.INSTANCE
+        host.mkdir()
+        original = Path.lstat
+
+        def fake_lstat(path):
+            if path == host / ".s.PGSQL.5432":
+                return SimpleNamespace(st_mode=stat.S_IFSOCK | 0o700, st_uid=os.geteuid())
+            return original(path)
+
+        monkeypatch.setattr(Path, "lstat", fake_lstat)
+        assert cli.approved_proxy_host(str(host))
+        assert not cli.approved_proxy_host("/cloudsql/" + cli.INSTANCE)
+        assert not cli.approved_proxy_host(str(host.parent / "wrong-instance"))
+        os.chmod(root, 0o755)
+        assert not cli.approved_proxy_host(str(host))
+
+
 def test_admin_stage_single_transaction_36_then_private_read(monkeypatch):
     codes, expected, current = _projection()
     rows = [{"batch_sha256": "a" * 64, "candidate_tlws_mf_id": family,
@@ -151,9 +173,12 @@ def test_admin_stage_single_transaction_36_then_private_read(monkeypatch):
                             "reader_usage": True, "reader_select": True,
                             "reader_create": False, "reader_insert": False,
                             "reader_update": False, "reader_delete": False,
-                            "reader_truncate": False, "reader_other_membership": False}
+                            "reader_truncate": False, "reader_other_membership": False,
+                            "reader_super": False, "reader_createrole": False}
                 if getattr(self, "bad_acl", False):
                     self.one["table_nonowner_acl"].append("99:SELECT:false")
+                if getattr(self, "bad_role", False):
+                    self.one["reader_createrole"] = True
             elif "INSERT INTO mf_e9.reviewed_factsheet_evidence" in sql:
                 key = (params["batch_sha256"], params["candidate_tlws_mf_id"], params["field"])
                 self.data[key] = params
@@ -185,6 +210,12 @@ def test_admin_stage_single_transaction_36_then_private_read(monkeypatch):
     assert reader.transactions == 1
     assert verified["fields"] == 36 and verified["unknown_dates"] == 23
     reader.bad_acl = True
+    with pytest.raises(ValueError, match="reader-only ACL"):
+        admin.verify_private_postcommit(
+            reader, b"batch", b"manifest", b"baseline", receipt
+        )
+    reader.bad_acl = False
+    reader.bad_role = True
     with pytest.raises(ValueError, match="reader-only ACL"):
         admin.verify_private_postcommit(
             reader, b"batch", b"manifest", b"baseline", receipt
