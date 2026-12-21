@@ -6,7 +6,6 @@ import importlib.util
 import hashlib
 import os
 import stat
-import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -103,23 +102,27 @@ def test_spent_intent_rejects_second_attempt(tmp_path):
 
 
 def test_only_pinned_local_proxy_socket_host_is_accepted(monkeypatch):
-    with tempfile.TemporaryDirectory(prefix="e9-admin-", dir="/private/tmp") as root:
-        os.chmod(root, 0o700)
-        host = Path(root) / cli.INSTANCE
-        host.mkdir()
-        original = Path.lstat
+    root = Path("/private/tmp/e9-admin-abcdefgh")
+    host = root / cli.INSTANCE
+    root_mode = {"value": 0o700}
 
-        def fake_lstat(path):
-            if path == host / ".s.PGSQL.5432":
-                return SimpleNamespace(st_mode=stat.S_IFSOCK | 0o700, st_uid=os.geteuid())
-            return original(path)
+    def fake_lstat(path):
+        if path == root:
+            mode = stat.S_IFDIR | root_mode["value"]
+        elif path == host:
+            mode = stat.S_IFDIR | 0o700
+        elif path == host / ".s.PGSQL.5432":
+            mode = stat.S_IFSOCK | 0o700
+        else:
+            raise FileNotFoundError(path)
+        return SimpleNamespace(st_mode=mode, st_uid=os.geteuid())
 
-        monkeypatch.setattr(Path, "lstat", fake_lstat)
-        assert cli.approved_proxy_host(str(host))
-        assert not cli.approved_proxy_host("/cloudsql/" + cli.INSTANCE)
-        assert not cli.approved_proxy_host(str(host.parent / "wrong-instance"))
-        os.chmod(root, 0o755)
-        assert not cli.approved_proxy_host(str(host))
+    monkeypatch.setattr(Path, "lstat", fake_lstat)
+    assert cli.approved_proxy_host(str(host))
+    assert not cli.approved_proxy_host("/cloudsql/" + cli.INSTANCE)
+    assert not cli.approved_proxy_host(str(host.parent / "wrong-instance"))
+    root_mode["value"] = 0o755
+    assert not cli.approved_proxy_host(str(host))
 
 
 def test_admin_stage_single_transaction_36_then_private_read(monkeypatch):
