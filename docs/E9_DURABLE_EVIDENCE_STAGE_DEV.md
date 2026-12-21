@@ -17,18 +17,22 @@ It is **not** included in the repository or public Job logs. The script checks
 both inputs before reading the existing `MFDATAINDIA_DSN` secret, and checks
 the Cloud SQL host, `mfdataindia` database and `mfdata_ingest` user before
 connecting. The manifest is tied to the independently reviewed dataset
-version 152 snapshot. A version change requires a new read and reviewed
-manifest; this entry will stop.
+version 152 snapshot as a historical identity witness. A later dataset version
+may reflect price-only NAV publication; this source never treats the v152
+target values as current. A fresh private target-value/identity read and
+separate effect review remain required at action time if the version advances.
 
-Inside one repeatable-read transaction the entry checks dataset version 152,
-all 18 current families and their unique active in-scope, column-provenance
+Inside one repeatable-read transaction the entry requires an integer dataset
+version at least 152 and checks all 18 current families and their unique
+active in-scope, column-provenance
 Regular Growth representatives before any insert. It then uses the existing
 insert-and-exact-content-compare SQL for all 36 rows. Unknown metric dates stay
 `NULL` with `UNKNOWN_NOT_STATED`; exact repeats insert zero rows; any content
 or identity drift aborts the transaction. The database row keeps
 `CANDIDATE_UNVERIFIED`; the verified identity witness stays in the separate
-reviewed private manifest. The only stdout success receipt is counts and a
-content digest. Errors emit one fixed stop marker without DSN, SQL or row data.
+reviewed private manifest. The only stdout success receipt is counts, the
+actual observed dataset version and a content digest. Errors emit one fixed
+stop marker without DSN, SQL or row data.
 
 ## Proposed one-time runtime and database effect — not released
 
@@ -58,7 +62,8 @@ content digest. Errors emit one fixed stop marker without DSN, SQL or row data.
   identifies existing migration and ingest service accounts and Jobs, but does
   not prove the new table privileges, protected optional-schema operation, or
   this proposed Job is runnable.
-- Before any run, verify the current version and identities, the exact optional
+- Before any run, privately read and review current target values and identities
+  if the dataset version has advanced beyond 152; then verify the exact optional
   table and least-privilege rights, the private manifest mount, image bytes and
   one-use Job absence. After a successful commit, independently read back the
   exact 36 evidence rows and digest in a private channel, verify a repeat

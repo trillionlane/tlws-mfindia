@@ -121,8 +121,9 @@ def stage_dev_reviewed_evidence(conn, batch_raw: bytes, manifest_raw: bytes) -> 
             version = cur.execute(
                 "SELECT dataset_version FROM mf.dataset_summary WHERE singleton"
             ).fetchone()
-            if version is None or version["dataset_version"] != DEV_DATASET_VERSION:
-                raise ValueError("DEV E9 dataset version differs from reviewed witness")
+            observed_version = version.get("dataset_version") if version is not None else None
+            if type(observed_version) is not int or observed_version < DEV_DATASET_VERSION:
+                raise ValueError("DEV E9 dataset version precedes reviewed witness")
             identities = cur.execute(_IDENTITY_SQL, (list(family_codes),)).fetchall()
             if (len(identities) != 18 or
                     {(r["family_id"], r["amfi_scheme_code"]) for r in identities} !=
@@ -145,7 +146,7 @@ def stage_dev_reviewed_evidence(conn, batch_raw: bytes, manifest_raw: bytes) -> 
         "input_fields": 36,
         "inserted": inserted,
         "unchanged": 36 - inserted,
-        "dataset_version": DEV_DATASET_VERSION,
+        "dataset_version": observed_version,
         "family_count": 18,
         "manifest_sha256": DEV_MANIFEST_SHA256,
         "evidence_sha256": hashlib.sha256(_canonical(observed_rows)).hexdigest(),

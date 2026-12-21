@@ -131,6 +131,16 @@ def test_dev_entry_inserts_36_then_zero_with_unknown_dates_and_no_facts(monkeypa
     assert not any("fund_facts" in sql for sql in conn.sql)
 
 
+def test_newer_version_with_exact_same_identity_reports_observed_version(monkeypatch):
+    batch, manifest, codes = reviewed_inputs(monkeypatch)
+    conn = FakeConnection(codes)
+    conn.version = 153
+    result = dev.stage_dev_reviewed_evidence(conn, batch, manifest)
+    assert result["dataset_version"] == 153
+    assert result["inserted"] == 36
+    assert len(conn.data) == 36
+
+
 @pytest.mark.parametrize("drift", ["manifest_hash", "batch_hash", "source_value",
                                     "source_date", "family_code", "scope"])
 def test_manifest_or_source_drift_stops_before_transaction(monkeypatch, drift):
@@ -157,18 +167,24 @@ def test_manifest_or_source_drift_stops_before_transaction(monkeypatch, drift):
     assert conn.transactions == 0 and not conn.data
 
 
-@pytest.mark.parametrize("drift", ["version", "code", "extra_code", "plan_source"])
+@pytest.mark.parametrize("drift", ["older_version", "noninteger_version", "code",
+                                    "extra_code", "plan_source", "newer_version_code"])
 def test_current_identity_drift_stops_before_evidence_insert(monkeypatch, drift):
     batch, manifest, codes = reviewed_inputs(monkeypatch)
     conn = FakeConnection(codes)
-    if drift == "version":
-        conn.version = 153
+    if drift == "older_version":
+        conn.version = 151
+    elif drift == "noninteger_version":
+        conn.version = "153"
     elif drift == "code":
         conn.identities[0]["amfi_scheme_code"] += 1
     elif drift == "extra_code":
         conn.identities.append({**conn.identities[0], "amfi_scheme_code": 999999})
     elif drift == "plan_source":
         conn.identities[0]["plan_source"] = "INFERRED"
+    elif drift == "newer_version_code":
+        conn.version = 153
+        conn.identities[0]["amfi_scheme_code"] += 1
     with pytest.raises(ValueError):
         dev.stage_dev_reviewed_evidence(conn, batch, manifest)
     assert conn.transactions == 1 and not conn.data
