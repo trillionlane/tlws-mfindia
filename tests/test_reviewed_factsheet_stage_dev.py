@@ -63,7 +63,7 @@ class FakeConnection:
         self.info = SimpleNamespace(dbname="mfdataindia", user="mfdata_ingest")
         self.autocommit = True
         self.version = 152
-        self.identities = [{"family_id": family, "amfi_scheme_code": code,
+        self.identities = [{"family_id": str(family), "amfi_scheme_code": code,
                             "plan_type": "REGULAR", "plan_source": "COLUMN",
                             "option_type": "GROWTH", "in_scope": True,
                             "is_active": True, "is_defunct": False}
@@ -103,6 +103,8 @@ class FakeConnection:
             self.one = {"dataset_version": self.version}
         elif "FROM mf.fund_family fam" in sql:
             assert len(params[0]) == 18
+            assert "fam.tlws_mf_id = ANY(%s::text[])" in sql
+            assert all(type(family) is str for family in params[0])
             self.all = self.identities
         elif "INSERT INTO mf_e9.reviewed_factsheet_evidence" in sql:
             key = params["batch_sha256"], params["candidate_tlws_mf_id"], params["field"]
@@ -175,7 +177,8 @@ def test_manifest_or_source_drift_stops_before_transaction(monkeypatch, drift):
 
 
 @pytest.mark.parametrize("drift", ["older_version", "noninteger_version", "code",
-                                    "extra_code", "plan_source", "newer_version_code"])
+                                    "extra_code", "plan_source", "newer_version_code",
+                                    "invalid_family", "noncanonical_family"])
 def test_current_identity_drift_stops_before_evidence_insert(monkeypatch, drift):
     batch, manifest, codes = reviewed_inputs(monkeypatch)
     conn = FakeConnection(codes)
@@ -192,6 +195,10 @@ def test_current_identity_drift_stops_before_evidence_insert(monkeypatch, drift)
     elif drift == "newer_version_code":
         conn.version = 153
         conn.identities[0]["amfi_scheme_code"] += 1
+    elif drift == "invalid_family":
+        conn.identities[0]["family_id"] = "not-a-uuid"
+    elif drift == "noncanonical_family":
+        conn.identities[0]["family_id"] = conn.identities[0]["family_id"].upper()
     with pytest.raises(ValueError):
         dev.stage_dev_reviewed_evidence(conn, batch, manifest)
     assert conn.transactions == 1 and not conn.data

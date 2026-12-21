@@ -32,7 +32,7 @@ _IDENTITY_SQL = """
       FROM mf.fund_family fam
       JOIN mf.fund_variants v ON v.group_key = fam.group_key
       JOIN mf.funds f ON f.amfi_scheme_code = v.amfi_scheme_code
-     WHERE fam.tlws_mf_id = ANY(%s::uuid[])
+     WHERE fam.tlws_mf_id = ANY(%s::text[])
        AND f.plan_type = 'REGULAR' AND f.option_type = 'GROWTH'
        AND f.in_scope AND f.is_active AND NOT f.is_defunct
      ORDER BY fam.tlws_mf_id, f.amfi_scheme_code
@@ -124,10 +124,20 @@ def stage_dev_reviewed_evidence(conn, batch_raw: bytes, manifest_raw: bytes) -> 
             observed_version = version.get("dataset_version") if version is not None else None
             if type(observed_version) is not int or observed_version < DEV_DATASET_VERSION:
                 raise ValueError("DEV E9 dataset version precedes reviewed witness")
-            identities = cur.execute(_IDENTITY_SQL, (list(family_codes),)).fetchall()
+            identities = cur.execute(
+                _IDENTITY_SQL, ([str(family) for family in family_codes],)
+            ).fetchall()
+            try:
+                observed = {
+                    (UUID(r["family_id"]), r["amfi_scheme_code"])
+                    for r in identities
+                    if (type(r["family_id"]) is str and
+                        str(UUID(r["family_id"])) == r["family_id"])
+                }
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError("DEV E9 current family identity differs") from exc
             if (len(identities) != 18 or
-                    {(r["family_id"], r["amfi_scheme_code"]) for r in identities} !=
-                    set(family_codes.items()) or
+                    len(observed) != 18 or observed != set(family_codes.items()) or
                     any(r["plan_type"] != "REGULAR" or r["plan_source"] != "COLUMN" or
                         r["option_type"] != "GROWTH" or r["in_scope"] is not True or
                         r["is_active"] is not True or r["is_defunct"] is not False
