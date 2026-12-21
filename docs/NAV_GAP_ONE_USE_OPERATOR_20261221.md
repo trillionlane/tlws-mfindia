@@ -6,6 +6,11 @@ then creates one fixed Job for the reviewed 5–17 December window or one differ
 fixed Job for 18 December. Each Job is create-only and may have zero or one
 execution. An existing Job, ambiguous create, uncertain execution, failed
 postcommit receipt, or drift stops the operation without retry or rollback.
+The earlier `tlws-mf-nav-gap-0517-dev` Job was created by a stopped setup run
+and is permanently reserved with zero executions. This successor uses only
+`tlws-mf-nav-gap-0517-r2-dev` for the first window; the second-window prior
+receipt must name that new Job. No update, deletion or reuse of the old Job is
+part of this operation.
 
 The two disjoint windows require **separate** protected dispatches. The first
 committed summary changes the dataset version. The 18 December readiness record
@@ -55,7 +60,12 @@ partial and excluded.
 The operator creates a fixed Job with the ingest service account, Cloud SQL
 attachment, exact numeric DSN secret version, immutable image, one task and
 zero retries. It reads back the complete critical template before the only
-RunJob submission. The container checks insert-only count and summary inside
+RunJob submission. The template guard accepts only the provider's exact
+24-minute timeout forms (`1440`, `1440s` or integer `1440`) and a missing
+secrets annotation only when the sole environment entry is the exact reviewed
+numeric-version `MFDATAINDIA_DSN` secret reference. It also requires a fresh
+generation-1 Job UID and Ready=True before RunJob. The container checks
+insert-only count and summary inside
 the write transaction, then opens a new read-only snapshot and verifies exact
 committed key/value/source rows, three source metadata IDs/hashes and an
 advanced dataset version. Only a bounded aggregate digest receipt is emitted.

@@ -1,0 +1,53 @@
+{
+  "metadata": {
+    "generation": 1,
+    "name": "__FIXED_JOB__",
+    "uid": "synthetic-new-job-uid"
+  },
+  "spec": {
+    "template": {
+      "metadata": {
+        "annotations": {
+          "run.googleapis.com/cloudsql-instances": "trillionlane-dev:asia-south1:tlws-mf-data-dev"
+        }
+      },
+      "spec": {
+        "parallelism": 1,
+        "taskCount": 1,
+        "template": {
+          "spec": {
+            "containers": [
+              {
+                "args": ["__REVIEWED_ARGS__"],
+                "command": ["/app/.venv/bin/python"],
+                "env": [
+                  {
+                    "name": "MFDATAINDIA_DSN",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "key": "1",
+                        "name": "tlws-mf-data-ingest-dsn-dev"
+                      }
+                    }
+                  }
+                ],
+                "image": "__IMMUTABLE_IMAGE__"
+              }
+            ],
+            "maxRetries": 0,
+            "serviceAccountName": "tlws-mf-data-ingest-dev@trillionlane-dev.iam.gserviceaccount.com",
+            "timeoutSeconds": "1440"
+          }
+        }
+      }
+    }
+  },
+  "status": {
+    "conditions": [
+      {
+        "status": "True",
+        "type": "Ready"
+      }
+    ]
+  }
+}
