@@ -42,4 +42,6 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v2
       - name: Verify image and operate one fixed E9 Job
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python scripts/e9_evidence_operator.py operate

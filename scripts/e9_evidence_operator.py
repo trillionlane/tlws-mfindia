@@ -7,6 +7,7 @@ separate exact source/effect review before this operation can authenticate.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -34,7 +35,9 @@ ROOT = Path(__file__).resolve().parents[1]
 # Deliberately NULL until image, exact secret versions, Job availability and
 # private reader route have their own reviewed action-time evidence.
 PINS = {
-    "main_head": None,
+    "workflow_id": None,
+    "opens_at_utc": None,
+    "expires_at_utc": None,
     "image": None,
     "job": None,
     "ingest_secret_version": None,
@@ -76,9 +79,31 @@ def validate(pins: dict, env: dict, root: Path = ROOT) -> dict:
             or env.get("GITHUB_ACTOR") != "deviojha09"
             or env.get("GITHUB_RUN_ATTEMPT") != "1"):
         fail("E9 closed main workflow context differs")
-    head = pins["main_head"]
-    if not isinstance(head, str) or not HEX40.fullmatch(head) or env.get("GITHUB_SHA") != head:
-        fail("E9 reviewed main head unpinned or changed")
+    head = env.get("GITHUB_SHA")
+    if not isinstance(head, str) or not HEX40.fullmatch(head):
+        fail("E9 current main head missing")
+    if (env.get("GITHUB_WORKFLOW") != "One-use E9 evidence stage DEV"
+            or env.get("GITHUB_WORKFLOW_REF") !=
+            "trillionlane/tlws-mfindia/.github/workflows/operate-e9-evidence-dev.yml@refs/heads/main"):
+        fail("E9 exact workflow identity differs")
+    if (type(pins["workflow_id"]) is not int or pins["workflow_id"] <= 0
+            or not isinstance(env.get("GITHUB_RUN_ID"), str)
+            or not env["GITHUB_RUN_ID"].isdigit()):
+        fail("E9 exact workflow or current run ID unpinned")
+    window = []
+    for key in ("opens_at_utc", "expires_at_utc"):
+        raw = pins[key]
+        if (not isinstance(raw, str) or not re.fullmatch(
+                r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", raw)):
+            fail("E9 short source-pinned UTC window missing")
+        try:
+            window.append(datetime.fromisoformat(raw.replace("Z", "+00:00")))
+        except ValueError as exc:
+            raise RuntimeError("E9 UTC window invalid") from exc
+    now = datetime.now(timezone.utc)
+    if not (window[0] <= now < window[1]
+            and timedelta(0) < window[1] - window[0] <= timedelta(hours=12)):
+        fail("E9 source-pinned dispatch window expired or invalid")
     image = pins["image"]
     if (not isinstance(image, str) or not image.startswith(IMAGE_PREFIX)
             or not HEX64.fullmatch(image[len(IMAGE_PREFIX):])):
@@ -101,6 +126,49 @@ def validate(pins: dict, env: dict, root: Path = ROOT) -> dict:
         if hashlib.sha256((root / relative).read_bytes()).hexdigest() != expected:
             fail("E9 exact admitted source bytes differ")
     return dict(pins)
+
+
+def verify_run_inventory(pins: dict, env: dict, fetch=None) -> None:
+    if fetch is None:
+        fetch = command
+    head = env["GITHUB_SHA"]
+    endpoint = ("repos/trillionlane/tlws-mfindia/actions/workflows/"
+                "operate-e9-evidence-dev.yml/runs?event=workflow_dispatch"
+                f"&branch=main&head_sha={head}&per_page=100")
+    value = checked_json(fetch(["gh", "api", endpoint], timeout=30))
+    if (type(value) is not dict or type(value.get("total_count")) is not int
+            or value["total_count"] != 1 or type(value.get("workflow_runs")) is not list
+            or len(value["workflow_runs"]) != 1):
+        fail("E9 exact workflow run inventory absent, incomplete or spent")
+    run = value["workflow_runs"][0]
+    if not isinstance(run, dict):
+        fail("E9 workflow run shape differs")
+    if not isinstance(run.get("actor"), dict) or not isinstance(run.get("repository"), dict):
+        fail("E9 workflow actor or repository shape differs")
+    path = run.get("path")
+    expected_path = ".github/workflows/operate-e9-evidence-dev.yml@"
+    if (type(run.get("id")) is not int or str(run["id"]) != env["GITHUB_RUN_ID"]
+            or run.get("workflow_id") != pins["workflow_id"]
+            or run.get("name") != "One-use E9 evidence stage DEV"
+            or run.get("event") != "workflow_dispatch"
+            or run.get("head_sha") != head or run.get("head_branch") != "main"
+            or run.get("run_attempt") != 1
+            or run.get("status") != "in_progress" or run.get("conclusion") is not None
+            or not isinstance(path, str) or not path.startswith(expected_path)
+            or path[len(expected_path):] not in ("main", "refs/heads/main")
+            or run.get("actor", {}).get("login") != "deviojha09"
+            or run.get("repository", {}).get("id") != 1403671867):
+        fail("E9 sole current workflow run differs from reviewed dispatch")
+    created = run.get("created_at")
+    if not isinstance(created, str):
+        fail("E9 run creation time missing")
+    try:
+        created_at = datetime.fromisoformat(created.replace("Z", "+00:00"))
+        start = datetime.fromisoformat(pins["opens_at_utc"].replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise RuntimeError("E9 run creation time invalid") from exc
+    if not start <= created_at <= datetime.now(timezone.utc):
+        fail("E9 run outside source-pinned window")
 
 
 def command(argv: list[str], *, timeout: int = 60) -> str:
@@ -230,6 +298,8 @@ def read_receipt(job: str, execution: str) -> dict:
 
 
 def operate(pins: dict) -> None:
+    # Repeat the exact GitHub inventory immediately before any provider mutation.
+    verify_run_inventory(pins, os.environ)
     common = [f"--project={PROJECT}", f"--region={REGION}"]
     if command(["gcloud", "auth", "list", "--filter=status:ACTIVE",
                 "--format=value(account)"]).strip() != DEPLOY_SA:
@@ -239,6 +309,10 @@ def operate(pins: dict) -> None:
     if not isinstance(listed, list) or any(x.get("metadata", {}).get("name") == pins["job"]
                                               for x in listed):
         fail("E9 one-use Job absence unproved")
+    # A queued second dispatch or expired source window can arise during image
+    # inspection. Recheck both immediately before the first mutation.
+    validate(pins, os.environ)
+    verify_run_inventory(pins, os.environ)
     # Create is the first mutation. Any uncertain result stops without retry.
     command(create_argv(pins), timeout=120)
     observed = checked_json(command(["gcloud", "run", "jobs", "describe", pins["job"],
@@ -270,6 +344,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         pins = validate(PINS, os.environ)
+        verify_run_inventory(pins, os.environ)
         if args.action == "operate":
             operate(pins)
     except Exception:
