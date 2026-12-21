@@ -126,6 +126,13 @@ def test_admin_e9_native_one_transaction_rollback_commit_and_reader(pg_dsn, monk
                 assert db.execute("SELECT to_regnamespace('mf_e9') AS n").fetchone()["n"] is None
                 db.execute("RESET ROLE")
                 db.execute("UPDATE mf.fund_facts SET benchmark='Index'")
+                db.execute("ALTER ROLE mfdata_verified_reader CREATEROLE")
+                db.execute("SET ROLE mfdata_admin")
+                with pytest.raises(psycopg.Error, match="effective role privileges"):
+                    admin.stage_admin_once(AsRole(db, "mfdata_admin"), batch, manifest, baseline, SCHEMA)
+                assert db.execute("SELECT to_regnamespace('mf_e9') AS n").fetchone()["n"] is None
+                db.execute("RESET ROLE")
+                db.execute("ALTER ROLE mfdata_verified_reader NOCREATEROLE")
                 db.execute("SET ROLE mfdata_admin")
                 receipt = admin.stage_admin_once(AsRole(db, "mfdata_admin"), batch, manifest, baseline, SCHEMA)
                 assert receipt["inserted"] == 36
