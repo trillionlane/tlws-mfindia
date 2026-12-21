@@ -56,10 +56,11 @@ def select(conn, *schemes):
 
 
 def test_one_missing_and_digest_stable():
-    rows, digest, holds = select(Conn(), source())
+    rows, digest, holds, hold_sha, skipped = select(Conn(), source())
     again = select(Conn(), source())
     assert rows == [(1001, DAY, Decimal("10.0000"), "AMFI_HISTORY", False)]
-    assert len(digest) == 64 and digest == again[1] and not holds
+    assert len(digest) == 64 and digest == again[1] and not holds and not skipped
+    assert hold_sha == recovery.hashlib.sha256(b"[]").hexdigest()
 
 
 def test_existing_equal_selects_zero_then_value_drift_aborts():
@@ -80,8 +81,8 @@ def test_duplicate_identical_and_conflicting_source_abort(second):
     {"plan": "DIRECT"}, {"plan_source": "COLUMN_BLANK"}, {"defunct": True},
 ])
 def test_source_day_not_explicit_regular_skipped(change):
-    rows, _, holds = select(Conn(), source(**change))
-    assert rows == [] and not holds
+    rows, _, holds, _, skipped = select(Conn(), source(**change))
+    assert rows == [] and not holds and not skipped
 
 
 @pytest.mark.parametrize("change", [
@@ -90,13 +91,32 @@ def test_source_day_not_explicit_regular_skipped(change):
     {"first_seen_in_source": date(2026, 12, 19)},
 ])
 def test_current_family_or_lifecycle_holds(change):
-    rows, _, holds = select(Conn(funds=[fund(**change)]), source())
+    rows, _, holds, hold_sha, skipped = select(Conn(funds=[fund(**change)]), source())
     assert rows == [] and holds == {"CURRENT_IDENTITY_OR_LIFECYCLE": 1}
+    assert len(hold_sha) == 64 and hold_sha != recovery.hashlib.sha256(b"[]").hexdigest()
+    assert not skipped
 
 
 def test_no_current_in_scope_mapping_is_not_selected():
-    rows, _, holds = select(Conn(funds=[fund(in_scope=False)]), source())
-    assert rows == [] and not holds
+    rows, _, holds, _, skipped = select(Conn(funds=[fund(in_scope=False)]), source())
+    assert rows == [] and not holds and skipped == {"CURRENT_OUT_OF_SCOPE": 1}
+    assert select(Conn(funds=[]), source())[4] == {"NO_CURRENT_FUND": 1}
+
+
+def test_same_hold_count_different_key_or_lifecycle_changes_digest():
+    first = select(Conn(funds=[fund(is_active=False)]), source())
+    changed = select(Conn(funds=[fund(is_active=False, last_seen_in_source=DAY)]), source())
+    assert first[2] == changed[2] == {"CURRENT_IDENTITY_OR_LIFECYCLE": 1}
+    assert first[3] != changed[3]
+    other_code = select(Conn(funds=[fund(amfi_scheme_code=1002, is_active=False)]),
+                        source(code=1002))
+    assert first[2] == other_code[2] and first[3] != other_code[3]
+
+
+def test_existing_nav_value_drift_aborts_even_when_current_fund_out_of_scope():
+    changed = [{"amfi_scheme_code": 1001, "nav_date": DAY, "nav": Decimal("11.0000")}]
+    with pytest.raises(RuntimeError, match="existing NAV differs"):
+        select(Conn(funds=[fund(in_scope=False)], committed=changed), source())
 
 
 def test_apply_roster_drift_stops_before_upsert(monkeypatch):
@@ -138,10 +158,79 @@ def test_apply_roster_drift_stops_before_upsert(monkeypatch):
                          (3, SimpleNamespace(content_sha256=HASH), [], [])])
     monkeypatch.setattr(recovery, "acquire_nav_data_operation_lock", lambda *_args: None)
     monkeypatch.setattr(recovery, "reviewed_missing", lambda *_args, **_kwargs:
-                        ([(1001, DAY, Decimal("10.0000"), "AMFI_HISTORY", False)], "b" * 64, {}))
+                        ([(1001, DAY, Decimal("10.0000"), "AMFI_HISTORY", False)],
+                         "b" * 64, {}, recovery.hashlib.sha256(b"[]").hexdigest(), {}))
     args = ["--from-date", str(DAY), "--to-date", str(DAY), "--apply",
             "--expected-version", "146", "--expected-rows", "1",
             "--source-sha256", HASH, HASH, HASH,
             "--expected-roster-sha256", "c" * 64]
     with pytest.raises(RuntimeError, match="reviewed NAV roster"):
         recovery.main(args)
+
+
+@pytest.mark.parametrize("count,hold_sha,insert", [
+    (0, recovery.hashlib.sha256(b"[]").hexdigest(), False),
+    (1, "c" * 64, True),
+    (1, "d" * 64, False),
+])
+def test_apply_requires_exact_reviewed_held_manifest_before_insert(
+        monkeypatch, capsys, count, hold_sha, insert):
+    class ApplyConn:
+        def execute(self, query):
+            self.row = ({"database": "mfdataindia", "principal": "mfdata_ingest"}
+                        if query.startswith("SELECT current_database()")
+                        else {"dataset_version": 146})
+            return self
+
+        def fetchone(self):
+            return self.row
+
+    class Store:
+        upserts = 0
+
+        def __init__(self, _):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def transaction(self):
+            return nullcontext(ApplyConn())
+
+        def upsert_nav(self, rows, **_):
+            Store.upserts += 1
+            assert list(rows) == [(1001, DAY, Decimal("10.0000"), "AMFI_HISTORY", False)]
+            return SimpleNamespace(updated=0, inserted=1, quarantined=0)
+
+        def record_fetch(self, *_):
+            pass
+
+        def refresh_dataset_summary(self, *_):
+            return {"nav_last": DAY}
+
+    fetch = SimpleNamespace(content_sha256=HASH,
+                            as_source_metadata=lambda *_: {"source": "AMFI_HISTORY"})
+    monkeypatch.setattr(recovery, "PostgresStore", Store)
+    monkeypatch.setattr(recovery, "resolve_dsn", lambda *_args, **_kwargs: "scratch-only")
+    monkeypatch.setattr(recovery, "AmfiClient", lambda **_kwargs: object())
+    monkeypatch.setattr(recovery, "fetch_window", lambda *_args: [
+        (tp, fetch, [], []) for tp in (1, 2, 3)])
+    monkeypatch.setattr(recovery, "acquire_nav_data_operation_lock", lambda *_args: None)
+    monkeypatch.setattr(recovery, "reviewed_missing", lambda *_args, **_kwargs: (
+        [(1001, DAY, Decimal("10.0000"), "AMFI_HISTORY", False)],
+        "b" * 64, {"CURRENT_IDENTITY_OR_LIFECYCLE": 1}, "c" * 64, {}))
+    args = ["--from-date", str(DAY), "--to-date", str(DAY), "--apply",
+            "--expected-version", "146", "--expected-rows", "1",
+            "--source-sha256", HASH, HASH, HASH,
+            "--expected-roster-sha256", "b" * 64,
+            "--expected-holds", str(count), "--expected-hold-sha256", hold_sha]
+    if insert:
+        assert recovery.main(args) == 0
+        assert '"rows": 1' in capsys.readouterr().out
+    else:
+        with pytest.raises(RuntimeError, match="reviewed NAV roster"):
+            recovery.main(args)
+    assert Store.upserts == int(insert)

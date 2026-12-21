@@ -84,30 +84,47 @@ def reviewed_missing(conn, batches, *, start, end):
     selected = []
     canonical = []
     holds = Counter()
+    held = []
+    skipped = Counter()
     for key, (price, tp, source_hash) in sorted(eligible.items()):
         code, day = key
-        fund = funds.get(code)
-        if fund is None or not fund["in_scope"]:
-            continue
         nav = Decimal(price[2]).quantize(Decimal("0.0001"))
         previous = committed.get(key)
         if previous is not None and Decimal(previous).quantize(Decimal("0.0001")) != nav:
             raise RuntimeError("existing NAV differs from official history; insert-only abort")
+        if previous is not None:
+            continue
+        fund = funds.get(code)
+        if fund is None:
+            skipped["NO_CURRENT_FUND"] += 1
+            continue
+        if not fund["in_scope"]:
+            skipped["CURRENT_OUT_OF_SCOPE"] += 1
+            continue
         if (fund["plan_type"] != "REGULAR" or fund["plan_source"] != "COLUMN"
                 or not fund["is_active"] or fund["is_defunct"]
                 or not fund["group_key"] or not fund["tlws_mf_id"]
                 or fund["first_seen_in_source"] is None
                 or fund["last_seen_in_source"] is None
                 or not fund["first_seen_in_source"] <= day <= fund["last_seen_in_source"]):
-            if key not in committed:
-                holds["CURRENT_IDENTITY_OR_LIFECYCLE"] += 1
-            continue
-        if previous is not None:
+            holds["CURRENT_IDENTITY_OR_LIFECYCLE"] += 1
+            held.append([
+                code, day.isoformat(), str(nav), tp, source_hash,
+                "CURRENT_IDENTITY_OR_LIFECYCLE", fund["plan_type"], fund["plan_source"],
+                fund["in_scope"], fund["is_active"], fund["is_defunct"],
+                (fund["first_seen_in_source"].isoformat()
+                 if fund["first_seen_in_source"] is not None else None),
+                (fund["last_seen_in_source"].isoformat()
+                 if fund["last_seen_in_source"] is not None else None),
+                str(fund["group_key"]) if fund["group_key"] is not None else None,
+                str(fund["tlws_mf_id"]) if fund["tlws_mf_id"] is not None else None,
+            ])
             continue
         selected.append(price)
         canonical.append([code, day.isoformat(), str(nav), tp, source_hash, fund["tlws_mf_id"]])
     digest = hashlib.sha256(json.dumps(canonical, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
-    return selected, digest, holds
+    hold_digest = hashlib.sha256(json.dumps(held, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
+    return selected, digest, holds, hold_digest, skipped
 
 
 def main(argv=None):
@@ -119,6 +136,8 @@ def main(argv=None):
     parser.add_argument("--expected-rows", type=int)
     parser.add_argument("--source-sha256", nargs=3, metavar="SHA256")
     parser.add_argument("--expected-roster-sha256")
+    parser.add_argument("--expected-holds", type=int, default=0)
+    parser.add_argument("--expected-hold-sha256", default=hashlib.sha256(b"[]").hexdigest())
     args = parser.parse_args(argv)
     start, end = args.from_date, args.to_date
     if not 0 <= (end - start).days < 14:
@@ -128,6 +147,11 @@ def main(argv=None):
                        or len(args.expected_roster_sha256) != 64
                        or any(ch not in "0123456789abcdef" for ch in args.expected_roster_sha256)):
         parser.error("--apply requires reviewed version, positive rows, three source hashes and roster SHA256")
+    if args.apply and (args.expected_holds < 0 or len(args.expected_hold_sha256) != 64
+                       or any(ch not in "0123456789abcdef" for ch in args.expected_hold_sha256)
+                       or (args.expected_holds == 0
+                           and args.expected_hold_sha256 != hashlib.sha256(b"[]").hexdigest())):
+        parser.error("--apply requires exact nonnegative held count and SHA256")
     dsn = resolve_dsn(None, purpose="AMFI NAV gap recovery")
     batches = fetch_window(AmfiClient(min_delay=1, max_retries=0, timeout=120), start, end)
     hashes = [fetch.content_sha256 for _, fetch, _, _ in batches]
@@ -148,8 +172,11 @@ def main(argv=None):
             version = conn.execute("SELECT dataset_version FROM mf.dataset_summary WHERE singleton").fetchone()
             if not version or version["dataset_version"] != args.expected_version:
                 raise RuntimeError("dataset version differs from the reviewed baseline")
-            rows, roster_sha, holds = reviewed_missing(conn, batches, start=start, end=end)
-            if holds or len(rows) != args.expected_rows or roster_sha != args.expected_roster_sha256:
+            rows, roster_sha, holds, hold_sha, skipped = reviewed_missing(
+                conn, batches, start=start, end=end)
+            if (len(rows) != args.expected_rows or roster_sha != args.expected_roster_sha256
+                    or sum(holds.values()) != args.expected_holds
+                    or hold_sha != args.expected_hold_sha256):
                 raise RuntimeError("reviewed NAV roster, lifecycle or count differs")
             result = store.upsert_nav(iter(rows), ensure_partitions=False)
             if result.updated or result.inserted != len(rows) or result.quarantined:
@@ -168,11 +195,14 @@ def main(argv=None):
             conn.read_only = True
             conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
             version = conn.execute("SELECT dataset_version FROM mf.dataset_summary WHERE singleton").fetchone()
-            rows, roster_sha, holds = reviewed_missing(conn, batches, start=start, end=end)
+            rows, roster_sha, holds, hold_sha, skipped = reviewed_missing(
+                conn, batches, start=start, end=end)
         print(json.dumps({
             "state": "REVIEW_MISSING_NAV", "expected_version": version["dataset_version"],
             "source_sha256": hashes, "expected_rows": len(rows),
             "roster_sha256": roster_sha, "holds": dict(holds),
+            "expected_holds": sum(holds.values()), "hold_sha256": hold_sha,
+            "skipped": dict(skipped),
             "by_date": dict(sorted(Counter(str(r[1]) for r in rows).items())),
         }))
     return 0

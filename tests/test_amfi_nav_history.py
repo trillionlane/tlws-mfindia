@@ -19,8 +19,26 @@ Test Mutual Fund
 100003;Test Unclaimed Fund;;;-;-;N.A.;01-Jan-2024
 """
 
+CURRENT_HEADER = (
+    "Scheme Code;Scheme Name;Plan;Option;ISIN Div Payout/ISIN Growth;"
+    "ISIN Div Reinvestment;Net Asset Value;Date"
+)
+
 
 class TestHistoryParser:
+    def test_exact_current_official_header_is_one_header_not_quarantine(self):
+        current = SAMPLE.replace(SAMPLE.splitlines()[0], CURRENT_HEADER, 1)
+        rows, report = parse_nav_history_report(current)
+        assert len(rows) == 5
+        assert report.header_rows == 1 and report.quarantined == 0
+
+    def test_current_header_near_miss_remains_quarantined(self):
+        altered = CURRENT_HEADER.replace(";Date", ";As Of Date")
+        rows, report = parse_nav_history_report(SAMPLE.replace(SAMPLE.splitlines()[0], altered, 1))
+        assert len(rows) == 5
+        assert report.header_rows == 0 and report.quarantined == 1
+        assert report.quarantine_reasons["non_numeric_scheme_code"] == 1
+
     def test_parses_per_date_rows(self):
         rows, report = parse_nav_history_report(SAMPLE)
         assert report.format == "NAVHIST_8COL"

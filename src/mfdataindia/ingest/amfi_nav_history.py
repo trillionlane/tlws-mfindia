@@ -43,6 +43,13 @@ from mfdataindia.ingest.amfi_navall import (
 
 __all__ = ["parse_nav_history_report", "parse_nav_history_file"]
 
+# Current official 8-column history reports use Scheme Name. Accept only the
+# complete observed header; malformed lookalikes must still be quarantined.
+_CURRENT_HEADER = (
+    "Scheme Code;Scheme Name;Plan;Option;ISIN Div Payout/ISIN Growth;"
+    "ISIN Div Reinvestment;Net Asset Value;Date"
+)
+
 
 def parse_nav_history_report(
     text: str,
@@ -76,7 +83,7 @@ def parse_nav_history_report(
         s = raw_line.strip()
         if not s:
             continue
-        if s.startswith(_HEADER_PREFIX_HISTORY):
+        if s.startswith(_HEADER_PREFIX_HISTORY) or s == _CURRENT_HEADER:
             report.header_rows += 1
             continue
 
