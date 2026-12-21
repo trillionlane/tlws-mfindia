@@ -20,17 +20,17 @@ partial and excluded.
    app image using the existing exact-main `prepare-image` flow. The operator
    separately pulls that digest and hashes the installed recovery script and
    parser in a network-disabled container before Job creation.
-2. Configure **new** `mf-data-nav-gap-backfill-dev` GitHub environment with one
-   named human reviewer who differs from the actual dispatch actor, prevent
-   self-review, exact `main` branch only and disabled administrator bypass.
-   This environment does not exist or have verified settings in this packet.
-   The workflow checks the authoritative environment and branch-policy API
-   responses before WIF. A dispatch by `deviojha09` cannot rely on that same
-   account as the sole required reviewer.
-3. Independently review and set the exact repo readiness JSON and its SHA-256
-   in `NAV_GAP_BACKFILL_READY_JSON` and
-   `APPROVED_NAV_GAP_BACKFILL_READY_SHA256`; confirm no environment-level
-   shadowing. A new readiness record is required for each window. It pins the
+2. Use the existing `mf-data-dev` operator environment and a manager-dispatched
+   exact-main workflow. That environment has no required-reviewer rule and is
+   **not** an independent approval gate. Separately review and retain the exact
+   ready JSON artifact and SHA before each dispatch; the caller-provided
+   `ready_sha256` only detects input byte mismatch and cannot prove an
+   independent approval. The workflow accepts at most 4,096 ASCII bytes of
+   canonical JSON with an exact metadata-only schema, rejecting extra fields,
+   duplicate keys, secrets, fund identities and NAV values.
+3. Pass the independently reviewed exact JSON and SHA-256 as bounded
+   `workflow_dispatch` inputs `ready_json` and `ready_sha256`. A new readiness
+   record is required for each window. It pins the
    source main SHA, immutable image, installed source bytes, exact Cloud SQL
    instance, ingest secret numeric version, expected dataset version, three
    fresh official response hashes, row count, roster SHA, hold count/SHA and
@@ -56,6 +56,6 @@ The workflow accepts one terminal execution and one exact receipt, and emits
 only execution name, counts, version and digests. Raw scheme rows and DSN bytes
 must stay out of public Actions logs and artifacts.
 
-No Job, environment, WIF, IAM, image or database operation is authorized by
-this source draft. It requires exact independent source/effect review and the
-fresh release prerequisites above before an operator can use it.
+No Job, WIF, IAM, image or database operation is authorized by this source
+draft. It requires exact independent source/effect review and the fresh
+readiness artifact above before an operator can use it.

@@ -8,6 +8,14 @@ on:
         required: true
         type: choice
         options: [dec05_17, dec18]
+      ready_json:
+        description: Reviewed, bounded nonsecret window metadata JSON (no fund rows)
+        required: true
+        type: string
+      ready_sha256:
+        description: SHA-256 of the separately reviewed exact ready JSON bytes
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -19,7 +27,7 @@ concurrency:
 jobs:
   backfill:
     if: github.repository_id == '1403671867' && github.repository == 'trillionlane/tlws-mfindia' && github.ref == 'refs/heads/main' && github.run_attempt == 1
-    environment: mf-data-nav-gap-backfill-dev
+    environment: mf-data-dev
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
@@ -28,8 +36,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       BACKFILL_WINDOW: ${{ inputs.window }}
-      BACKFILL_READY: ${{ vars.NAV_GAP_BACKFILL_READY_JSON }}
-      BACKFILL_READY_SHA256: ${{ vars.APPROVED_NAV_GAP_BACKFILL_READY_SHA256 }}
+      BACKFILL_READY: ${{ inputs.ready_json }}
+      BACKFILL_READY_SHA256: ${{ inputs.ready_sha256 }}
       PROJECT: trillionlane-dev
       REGION: asia-south1
       DEPLOY_SA: tlws-mf-data-deploy-dev@trillionlane-dev.iam.gserviceaccount.com
@@ -41,17 +49,13 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Validate protected one-use contract before WIF
+      - name: Validate closed one-use request before WIF
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(gh api repos/trillionlane/tlws-mfindia/branches/main --jq .commit.sha)" = "$GITHUB_SHA"
-          gh api repos/trillionlane/tlws-mfindia/environments/mf-data-nav-gap-backfill-dev > "$RUNNER_TEMP/nav-gap-environment.json"
-          gh api repos/trillionlane/tlws-mfindia/environments/mf-data-nav-gap-backfill-dev/deployment-branch-policies > "$RUNNER_TEMP/nav-gap-branches.json"
           python scripts/nav_gap_backfill_operator.py validate \
-            --environment "$RUNNER_TEMP/nav-gap-environment.json" \
-            --branches "$RUNNER_TEMP/nav-gap-branches.json" \
             --output "$RUNNER_TEMP/nav-gap-request.json"
       - uses: google-github-actions/auth@v2
         with:

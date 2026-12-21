@@ -31,44 +31,39 @@ def fail(message: str) -> None:
 
 
 def checked_json(raw: str):
-    data = json.loads(raw)
+    def unique(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                fail("duplicate operator JSON key")
+            value[key] = item
+        return value
+
+    data = json.loads(raw, object_pairs_hook=unique)
     if not isinstance(data, dict):
         fail("operator JSON must be an object")
     return data
 
 
-def validate_request(ready_raw: str, approved_sha: str, window: str, head: str,
-                     environment: dict, branches: dict, actor: str) -> dict:
+def validate_request(ready_raw: str, approved_sha: str, window: str, head: str) -> dict:
+    if len(ready_raw.encode("utf-8")) > 4096 or not ready_raw.isascii():
+        fail("public ready input exceeds bounded ASCII metadata contract")
     if not HEX64.fullmatch(approved_sha) or hashlib.sha256(ready_raw.encode()).hexdigest() != approved_sha:
         fail("reviewed readiness digest differs")
     if window not in WINDOWS or not HEX40.fullmatch(head):
         fail("closed window or head differs")
-    if (environment.get("name") != "mf-data-nav-gap-backfill-dev"
-            or environment.get("can_admins_bypass") is not False):
-        fail("protected environment settings differ")
-    rules = environment.get("protection_rules")
-    reviewer_rules = [r for r in rules if r.get("type") == "required_reviewers"] if isinstance(rules, list) else []
-    if (len(reviewer_rules) != 1
-            or reviewer_rules[0].get("prevent_self_review") is not True
-            or len(reviewer_rules[0].get("reviewers", [])) != 1):
-        fail("independent reviewer rule absent")
-    if environment.get("deployment_branch_policy") != {
-            "protected_branches": False, "custom_branch_policies": True}:
-        fail("protected environment branch mode differs")
-    if branches.get("total_count") != 1 or [b.get("name") for b in branches.get("branch_policies", [])] != ["main"]:
-        fail("protected environment must admit exact main only")
     ready = checked_json(ready_raw)
-    configured = reviewer_rules[0]["reviewers"][0]
-    reviewer = configured.get("reviewer", {}).get("login")
-    if (not isinstance(actor, str) or not actor or not isinstance(reviewer, str)
-            or reviewer != ready.get("reviewer_login") or reviewer == actor):
-        fail("reviewed independent human approver unavailable for dispatch actor")
+    keys = {"format", "window", "source_main", "image", "script_sha256",
+            "parser_sha256", "cloudsql_instance", "ingest_secret_version",
+            "expected_version", "expected_rows", "expected_holds",
+            "expected_roster_sha256", "expected_hold_sha256", "source_sha256"}
+    if set(ready) != (keys | {"prior"} if window == "dec18" else keys):
+        fail("public ready input has unknown, missing or private fields")
+    if json.dumps(ready, sort_keys=True, separators=(",", ":"), ensure_ascii=True) != ready_raw:
+        fail("public ready input must use exact canonical JSON bytes")
     start, end, job = WINDOWS[window]
     if (ready.get("format") != "MFDATA_NAV_GAP_ONE_USE_READY_V1"
-            or ready.get("window") != window or ready.get("from_date") != start
-            or ready.get("to_date") != end or ready.get("job") != job
-            or ready.get("source_main") != head or ready.get("project") != PROJECT
-            or ready.get("region") != REGION or ready.get("ingest_sa") != INGEST_SA):
+            or ready.get("window") != window or ready.get("source_main") != head):
         fail("reviewed source, resource or window differs")
     image = ready.get("image", "")
     if (not isinstance(image, str) or not re.fullmatch(
@@ -99,7 +94,10 @@ def validate_request(ready_raw: str, approved_sha: str, window: str, head: str,
         fail("reviewed source or roster hash missing")
     if window == "dec18":
         prior = ready.get("prior")
-        if (not isinstance(prior, dict) or prior.get("job") != WINDOWS["dec05_17"][2]
+        if (not isinstance(prior, dict) or set(prior) != {
+                "job", "execution", "receipt_sha256", "postcommit_version",
+                "expected_rows", "expected_version"}
+                or prior.get("job") != WINDOWS["dec05_17"][2]
                 or not isinstance(prior.get("execution"), str)
                 or not prior["execution"].startswith(prior["job"] + "-")
                 or not HEX64.fullmatch(prior.get("receipt_sha256", ""))
@@ -109,8 +107,8 @@ def validate_request(ready_raw: str, approved_sha: str, window: str, head: str,
                 or prior["expected_version"] <= 0
                 or prior.get("postcommit_version") != ready["expected_version"]):
             fail("second window lacks reviewed first-window receipt and version")
-    elif ready.get("prior") is not None:
-        fail("first window cannot claim a predecessor")
+    ready.update({"from_date": start, "to_date": end, "job": job,
+                  "project": PROJECT, "region": REGION, "ingest_sa": INGEST_SA})
     return ready
 
 
@@ -286,21 +284,16 @@ def operate(ready: dict) -> None:
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("validate", "operate"))
-    parser.add_argument("--environment", type=Path)
-    parser.add_argument("--branches", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--request", type=Path)
     args = parser.parse_args(argv)
     if args.action == "validate":
-        if not args.environment or not args.branches or not args.output:
-            parser.error("protected settings and private request output required")
+        if not args.output:
+            parser.error("validated local request output required")
         ready = validate_request(os.environ.get("BACKFILL_READY", ""),
                                  os.environ.get("BACKFILL_READY_SHA256", ""),
                                  os.environ.get("BACKFILL_WINDOW", ""),
-                                 os.environ.get("GITHUB_SHA", ""),
-                                 json.loads(args.environment.read_text()),
-                                 json.loads(args.branches.read_text()),
-                                 os.environ.get("GITHUB_ACTOR", ""))
+                                 os.environ.get("GITHUB_SHA", ""))
         args.output.write_text(json.dumps(ready, sort_keys=True))
         args.output.chmod(0o600)
     else:

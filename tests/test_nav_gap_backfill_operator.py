@@ -11,21 +11,11 @@ import nav_gap_backfill_operator as op  # noqa: E402
 
 
 HEAD = "a" * 40
-ENV = {"name": "mf-data-nav-gap-backfill-dev", "can_admins_bypass": False,
-       "deployment_branch_policy": {"protected_branches": False,
-                                    "custom_branch_policies": True},
-       "protection_rules": [{"type": "required_reviewers", "prevent_self_review": True,
-                             "reviewers": [{"reviewer": {"login": "independent"}}]},
-                            {"type": "branch_policy"}]}
-BRANCHES = {"total_count": 1, "branch_policies": [{"name": "main"}]}
 
 
 def manifest(window="dec05_17"):
-    start, end, job = op.WINDOWS[window]
     ready = {"format": "MFDATA_NAV_GAP_ONE_USE_READY_V1", "window": window,
-             "from_date": start, "to_date": end, "job": job, "source_main": HEAD,
-             "project": op.PROJECT, "region": op.REGION, "ingest_sa": op.INGEST_SA,
-             "reviewer_login": "independent",
+             "source_main": HEAD,
              "image": f"asia-south1-docker.pkg.dev/trillionlane-dev/review/mfdataindia@sha256:{'b' * 64}",
              "script_sha256": hashlib.sha256((op.ROOT / "scripts/recover_nav_gap.py").read_bytes()).hexdigest(),
              "parser_sha256": hashlib.sha256((op.ROOT / "src/mfdataindia/ingest/amfi_nav_history.py").read_bytes()).hexdigest(),
@@ -44,10 +34,10 @@ def manifest(window="dec05_17"):
     return ready
 
 
-def checked(ready, env=ENV, branches=BRANCHES):
-    raw = json.dumps(ready, sort_keys=True)
+def checked(ready):
+    raw = json.dumps(ready, sort_keys=True, separators=(",", ":"))
     return op.validate_request(raw, hashlib.sha256(raw.encode()).hexdigest(),
-                               ready["window"], HEAD, env, branches, "dispatch-actor")
+                               ready["window"], HEAD)
 
 
 def test_closed_first_and_output_dependent_second():
@@ -60,7 +50,8 @@ def test_closed_first_and_output_dependent_second():
 
 @pytest.mark.parametrize("change", [
     lambda r: r.update(job="tlws-mf-data-nav-refresh-dev"),
-    lambda r: r.update(from_date="2026-12-05", to_date="2026-12-18"),
+    lambda r: r.update(fund_code=1001),
+    lambda r: r.update(secret="private"),
     lambda r: r.update(image="mutable:latest"),
     lambda r: r.update(source_main="b" * 40),
     lambda r: r.update(script_sha256="c" * 64),
@@ -72,18 +63,6 @@ def test_rejects_resource_source_or_pin_drift(change):
     change(ready)
     with pytest.raises(RuntimeError):
         checked(ready)
-
-
-@pytest.mark.parametrize("env,branches", [
-    ({**ENV, "can_admins_bypass": True}, BRANCHES),
-    ({**ENV, "protection_rules": [{"type": "required_reviewers", "prevent_self_review": False,
-                                   "reviewers": [{"reviewer": {"login": "independent"}}]}]}, BRANCHES),
-    ({**ENV, "protection_rules": []}, BRANCHES),
-    (ENV, {"total_count": 2, "branch_policies": [{"name": "main"}, {"name": "dev"}]}),
-])
-def test_rejects_unguarded_environment(env, branches):
-    with pytest.raises(RuntimeError):
-        checked(manifest(), env, branches)
 
 
 def test_second_requires_first_receipt_and_matching_new_version():
@@ -98,18 +77,31 @@ def test_second_requires_first_receipt_and_matching_new_version():
 
 def test_digest_is_bound_to_exact_ready_bytes():
     ready = manifest()
-    raw = json.dumps(ready)
+    raw = json.dumps(ready, sort_keys=True, separators=(",", ":"))
     with pytest.raises(RuntimeError):
         op.validate_request(raw + " ", hashlib.sha256(raw.encode()).hexdigest(),
-                            ready["window"], HEAD, ENV, BRANCHES, "dispatch-actor")
+                            ready["window"], HEAD)
 
 
-def test_dispatch_actor_cannot_self_review():
+def test_public_input_size_duplicate_and_private_field_rejected():
     ready = manifest()
-    raw = json.dumps(ready)
-    with pytest.raises(RuntimeError, match="independent"):
-        op.validate_request(raw, hashlib.sha256(raw.encode()).hexdigest(),
-                            ready["window"], HEAD, ENV, BRANCHES, "independent")
+    raw = json.dumps(ready, sort_keys=True, separators=(",", ":"))
+    for changed in (raw + " " * 4097, raw[:-1] + ',"source_main":"' + HEAD + '"}',
+                    raw[:-1] + ',"raw_prices":[1]}'):
+        with pytest.raises(RuntimeError):
+            op.validate_request(changed, hashlib.sha256(changed.encode()).hexdigest(),
+                                ready["window"], HEAD)
+
+
+def test_existing_operator_environment_and_public_inputs_only():
+    text = (op.ROOT / ".github/workflows/operate-nav-gap-backfill-dev.yml").read_text()
+    assert "environment: mf-data-dev" in text
+    assert "environment: mf-data-nav-gap-backfill-dev" not in text
+    assert "BACKFILL_READY: ${{ inputs.ready_json }}" in text
+    assert "BACKFILL_READY_SHA256: ${{ inputs.ready_sha256 }}" in text
+    assert "NAV_GAP_BACKFILL_READY_JSON" not in text
+    assert "APPROVED_NAV_GAP_BACKFILL_READY_SHA256" not in text
+    assert "gh api repos/trillionlane/tlws-mfindia/branches/main" in text
 
 
 def test_provider_output_cap_is_enforced_while_reading():
