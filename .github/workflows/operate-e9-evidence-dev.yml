@@ -1,0 +1,48 @@
+name: One-use E9 evidence stage DEV
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tlws-mf-data-dev-mutations
+  cancel-in-progress: false
+
+jobs:
+  e9_evidence:
+    if: github.repository_id == '1403671867' && github.repository == 'trillionlane/tlws-mfindia' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.actor == 'deviojha09'
+    environment: mf-data-dev
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate closed E9 source and release pins before WIF
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(gh api repos/trillionlane/tlws-mfindia/branches/main --jq .commit.sha)" = "$GITHUB_SHA"
+          python scripts/e9_evidence_operator.py validate
+      - uses: google-github-actions/auth@v2
+        with:
+          create_credentials_file: true
+          project_id: trillionlane-dev
+          service_account: tlws-mf-data-deploy-dev@trillionlane-dev.iam.gserviceaccount.com
+          workload_identity_provider: projects/135678656281/locations/global/workloadIdentityPools/github-pool/providers/tlws-mf-data-github
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Verify image and operate one fixed E9 Job
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/e9_evidence_operator.py operate
