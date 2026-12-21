@@ -6,6 +6,7 @@ import hashlib
 import json
 import stat
 from pathlib import Path
+from nav_history_header_preservation import previous as header_previous
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +23,7 @@ MODIFIED = frozenset({
 
 
 def previous(name, data):
+    data = header_previous(name, data)
     # Restore the exact five-caller successor before historical inverses.
     if name in {"scripts/private_read_invokers_dev.sh", "tests/test_private_read_invokers.py"}:
         raw = INVOKER_PLAN_PATH.read_bytes()
