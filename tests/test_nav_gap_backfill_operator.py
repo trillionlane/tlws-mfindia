@@ -322,7 +322,7 @@ def test_second_window_requires_first_receipt_then_uses_its_own_new_job(monkeypa
 
 @pytest.mark.parametrize("drift", [
     "wrong_timeout", "wrong_annotation", "extra_env", "missing_secret",
-    "not_ready", "changed_generation", "empty_uid",
+    "not_ready", "changed_generation", "empty_uid", "old_name", "wrong_name",
 ])
 def test_provider_shape_drift_stops_before_runjob(monkeypatch, drift):
     ready = checked(manifest())
@@ -343,6 +343,10 @@ def test_provider_shape_drift_stops_before_runjob(monkeypatch, drift):
         observed["metadata"]["generation"] = 2
     elif drift == "empty_uid":
         observed["metadata"]["uid"] = ""
+    elif drift == "old_name":
+        observed["metadata"]["name"] = "tlws-mf-nav-gap-0517-dev"
+    elif drift == "wrong_name":
+        observed["metadata"]["name"] = "tlws-mf-nav-gap-unrelated-dev"
     calls = []
     monkeypatch.setattr(op, "image_bytes", lambda *_: None)
 

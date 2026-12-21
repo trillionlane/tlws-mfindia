@@ -251,7 +251,8 @@ def operate(ready: dict) -> None:
     env_entries = containers[0].get("env", []) if len(containers) == 1 else []
     annotations = execution_template.get("metadata", {}).get("annotations", {})
     ready_conditions = observed.get("status", {}).get("conditions", [])
-    if (observed.get("metadata", {}).get("generation") not in (1, "1")
+    if (observed.get("metadata", {}).get("name") != job
+            or observed.get("metadata", {}).get("generation") not in (1, "1")
             or not isinstance(observed.get("metadata", {}).get("uid"), str)
             or not observed["metadata"]["uid"]
             or not any(c.get("type") == "Ready" and c.get("status") == "True"
