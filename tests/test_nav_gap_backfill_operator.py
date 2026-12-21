@@ -1,8 +1,11 @@
 """Provider-free pre-WIF controls for the closed NAV gap operator."""
 import copy
+from datetime import date
 import hashlib
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 
 import pytest
@@ -48,8 +51,39 @@ def test_closed_first_and_output_dependent_second():
     assert first["job"] != "tlws-mf-nav-gap-0517-dev"
     assert second["prior"]["job"] == first["job"]
     assert first["job"] != second["job"]
+    assert second["job"] == "tlws-mf-nav-gap-18-r2-dev"
+    assert second["job"] != "tlws-mf-nav-gap-18-dev"
     assert op.job_args(first)[0] == "/app/scripts/recover_nav_gap.py"
     assert "--expected-hold-sha256" in op.job_args(second)
+    first_args = op.job_args(first)
+    second_args = op.job_args(second)
+    assert first_args[first_args.index("--to-date") + 1] == "2026-12-17"
+    assert second_args[second_args.index("--from-date") + 1] == "2026-12-18"
+    assert second_args[second_args.index("--to-date") + 1] == "20261218"
+    assert date.fromisoformat("20261218") == date.fromisoformat(second["to_date"])
+
+
+@pytest.mark.skipif(shutil.which("gcloud") is None, reason="gcloud SDK not installed")
+@pytest.mark.parametrize("window", ["dec05_17", "dec18"])
+def test_actual_gcloud_help_only_accepts_closed_job_args(window):
+    ready = checked(manifest(window))
+    argv = ["gcloud", "run", "jobs", "create", ready["job"],
+            "--args=" + ",".join(op.job_args(ready)), "--help"]
+    result = subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            check=False, timeout=20)
+    assert result.returncode == 0
+
+
+@pytest.mark.skipif(shutil.which("gcloud") is None, reason="gcloud SDK not installed")
+def test_actual_gcloud_help_only_rejects_duplicate_full_second_date():
+    ready = checked(manifest("dec18"))
+    args = op.job_args(ready)
+    args[args.index("--to-date") + 1] = ready["to_date"]
+    result = subprocess.run(["gcloud", "run", "jobs", "create", ready["job"],
+                             "--args=" + ",".join(args), "--help"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            check=False, timeout=20)
+    assert result.returncode != 0
 
 
 def test_spent_first_job_cannot_be_bound_as_second_window_predecessor():
@@ -131,16 +165,16 @@ def test_postcommit_log_receipt_is_exact_and_redacted(monkeypatch):
                               "source_fetch_ids": [1, 2, 3]}}
     monkeypatch.setattr(op, "command", lambda *_args, **_kwargs:
                         json.dumps([{"textPayload": json.dumps(receipt)}]))
-    actual, digest = op.read_receipt("tlws-mf-nav-gap-18-dev",
-                                     "tlws-mf-nav-gap-18-dev-abc", 1, 148)
+    actual, digest = op.read_receipt("tlws-mf-nav-gap-18-r2-dev",
+                                     "tlws-mf-nav-gap-18-r2-dev-abc", 1, 148)
     assert actual == receipt and len(digest) == 64
     monkeypatch.setattr(op, "command", lambda *_args, **_kwargs:
                         json.dumps([{"jsonPayload": receipt}]))
-    assert op.read_receipt("tlws-mf-nav-gap-18-dev",
-                           "tlws-mf-nav-gap-18-dev-abc", 1, 148)[1] == digest
+    assert op.read_receipt("tlws-mf-nav-gap-18-r2-dev",
+                           "tlws-mf-nav-gap-18-r2-dev-abc", 1, 148)[1] == digest
     receipt["rows"] = 2
     with pytest.raises(RuntimeError, match="receipt differs"):
-        op.read_receipt("tlws-mf-nav-gap-18-dev", "tlws-mf-nav-gap-18-dev-abc", 1, 148)
+        op.read_receipt("tlws-mf-nav-gap-18-r2-dev", "tlws-mf-nav-gap-18-r2-dev-abc", 1, 148)
 
 
 def test_template_drift_stops_before_execution(monkeypatch):
@@ -276,12 +310,15 @@ def test_one_use_success_requires_exact_template_and_postcommit(monkeypatch, cap
     assert not any("deploy" in c for c in calls)
 
 
-def test_second_window_requires_first_receipt_then_uses_its_own_new_job(monkeypatch):
+@pytest.mark.parametrize("old_name_readback", [False, True])
+def test_second_window_requires_first_receipt_then_uses_its_own_new_job(monkeypatch, old_name_readback):
     ready = checked(manifest("dec18"))
     prior = ready["prior"]
     current_execution = ready["job"] + "-synthetic"
     calls = []
     template = provider_template(ready)
+    if old_name_readback:
+        template["metadata"]["name"] = "tlws-mf-nav-gap-18-dev"
     def completed(name):
         return {"metadata": {"name": name}, "status": {
             "conditions": [{"type": "Completed", "status": "True"}]}}
@@ -312,12 +349,23 @@ def test_second_window_requires_first_receipt_then_uses_its_own_new_job(monkeypa
 
     monkeypatch.setattr(op, "read_receipt", receipt)
     monkeypatch.setattr(op, "command", fake)
-    op.operate(ready)
+    if old_name_readback:
+        with pytest.raises(RuntimeError, match="template differs"):
+            op.operate(ready)
+    else:
+        op.operate(ready)
     assert sum(c[:4] == ["gcloud", "run", "jobs", "create"] for c in calls) == 1
-    assert sum(c[:4] == ["gcloud", "run", "jobs", "execute"] for c in calls) == 1
+    assert sum(c[:4] == ["gcloud", "run", "jobs", "execute"] for c in calls) == (0 if old_name_readback else 1)
+    create = next(c for c in calls if c[:4] == ["gcloud", "run", "jobs", "create"])
+    assert create[4] == "tlws-mf-nav-gap-18-r2-dev"
+    assert "--args=" + ",".join(op.job_args(ready)) in create
+    assert "--from-date,2026-12-18,--to-date,20261218" in ",".join(create)
+    assert any(c[:4] == ["gcloud", "run", "jobs", "describe"]
+               and c[4] == ready["job"] for c in calls)
     assert any(c[:5] == ["gcloud", "run", "jobs", "executions", "describe"]
                and c[5] == prior["execution"] for c in calls)
     assert not any("tlws-mf-nav-gap-0517-dev" in value for c in calls for value in c)
+    assert not any("tlws-mf-nav-gap-18-dev" in value for c in calls for value in c)
 
 
 @pytest.mark.parametrize("drift", [

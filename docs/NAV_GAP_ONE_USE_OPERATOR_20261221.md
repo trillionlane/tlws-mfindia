@@ -11,6 +11,13 @@ and is permanently reserved with zero executions. This successor uses only
 `tlws-mf-nav-gap-0517-r2-dev` for the first window; the second-window prior
 receipt must name that new Job. No update, deletion or reuse of the old Job is
 part of this operation.
+The first attempt to set up the 18 December Job also stopped before a provider
+create call because `gcloud --args` rejects repeated identical date values.
+Its fixed name `tlws-mf-nav-gap-18-dev` is reserved even though the Job was
+absent on readback. The second window now uses only
+`tlws-mf-nav-gap-18-r2-dev`; its `--to-date` argument uses compact ISO
+`20261218`, which the existing `date.fromisoformat` parser treats as the same
+calendar day. The reviewed closed date range remains 18 December only.
 
 The two disjoint windows require **separate** protected dispatches. The first
 committed summary changes the dataset version. The 18 December readiness record
