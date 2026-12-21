@@ -13,7 +13,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAN_PATH = ROOT / "docs/NAV_GAP_ONE_USE_PARENT_PRESERVATION_20261221.json"
-PLAN_SHA = "28b14954ee517109e0947278181d30d395d590cfc9c62a6b2772f7744ad90da9"
+PLAN_SHA = "4acc54e30329716269e8c93ff7422ef2bd56a563c2e1d58ee5014869cac2db18"
 BASE = "62b48fc0e505e176499270e245687e23fee148ef"
 MODIFIED = frozenset({
     "scripts/recover_nav_gap.py",

@@ -60,7 +60,8 @@ def test_postcommit_exact_witness():
     ({"source": "AMFI"}, "value or provenance"),
     ({"missing_key": True}, "incomplete"),
     ({"missing_fetch": True}, "source records incomplete"),
-    ({"version": 148}, "version did not advance"),
+    ({"version": 148}, "version differs"),
+    ({"version": 150}, "version differs"),
 ])
 def test_postcommit_fails_closed(kwargs, reason):
     with pytest.raises(RuntimeError, match=reason):

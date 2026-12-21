@@ -215,7 +215,7 @@ def test_one_use_success_requires_exact_template_and_postcommit(monkeypatch, cap
         "run.googleapis.com/secrets":
             "tlws-mf-data-ingest-dsn-dev:projects/135678656281/secrets/tlws-mf-data-ingest-dsn-dev"}},
         "spec": {"taskCount": 1, "parallelism": 1, "template": {"spec": {
-            "maxRetries": 0, "serviceAccountName": op.INGEST_SA,
+            "maxRetries": 0, "timeoutSeconds": "1440s", "serviceAccountName": op.INGEST_SA,
             "containers": [{"image": ready["image"], "command": ["/app/.venv/bin/python"],
                             "args": op.job_args(ready), "env": [{"name": "MFDATAINDIA_DSN",
                                 "valueFrom": {"secretKeyRef": {"name": "tlws-mf-data-ingest-dsn-dev",

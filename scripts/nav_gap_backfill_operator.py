@@ -194,7 +194,7 @@ def read_receipt(job: str, execution: str, expected_rows: int, prior_version: in
     if (receipt.get("rows") != expected_rows or not isinstance(post, dict)
             or post.get("committed_rows") != expected_rows
             or not isinstance(post.get("dataset_version"), int)
-            or post["dataset_version"] <= prior_version
+            or post["dataset_version"] != prior_version + 1
             or not HEX64.fullmatch(post.get("committed_key_value_sha256", ""))
             or not isinstance(post.get("source_fetch_ids"), list)
             or len(post["source_fetch_ids"]) != 3):
@@ -231,7 +231,7 @@ def operate(ready: dict) -> None:
               f"--set-cloudsql-instances={ready['cloudsql_instance']}",
               f"--set-secrets=MFDATAINDIA_DSN=tlws-mf-data-ingest-dsn-dev:{ready['ingest_secret_version']}",
               "--command=/app/.venv/bin/python", "--args=" + ",".join(args),
-              "--tasks=1", "--parallelism=1", "--max-retries=0", "--task-timeout=18m",
+              "--tasks=1", "--parallelism=1", "--max-retries=0", "--task-timeout=24m",
               "--cpu=1", "--memory=1Gi", "--quiet"]
     # Create is deliberately non-updating. Any error or uncertain response stops;
     # no second attempt and no fallback to `jobs deploy`.
@@ -246,6 +246,7 @@ def operate(ready: dict) -> None:
     annotations = execution_template.get("metadata", {}).get("annotations", {})
     if (spec.get("taskCount") != 1 or spec.get("parallelism") != 1
             or task.get("maxRetries") != 0
+            or task.get("timeoutSeconds") not in (1440, "1440s")
             or task.get("serviceAccountName") != INGEST_SA
             or len(containers) != 1 or containers[0].get("image") != ready["image"]
             or containers[0].get("command") != ["/app/.venv/bin/python"]
@@ -264,7 +265,7 @@ def operate(ready: dict) -> None:
     # Submission is the irreversible boundary. On any failure, reconcile only.
     execution = command(["gcloud", "run", "jobs", "execute", job,
                          *common, "--wait", "--format=value(metadata.name)", "--quiet"],
-                        timeout=1500).strip()
+                        timeout=1800).strip()
     if not isinstance(execution, str) or not execution.startswith(job + "-"):
         fail("submitted execution name uncertain; no retry")
     terminal = checked_json(command(["gcloud", "run", "jobs", "executions", "describe",

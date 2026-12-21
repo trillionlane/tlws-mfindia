@@ -164,8 +164,8 @@ def postcommit_readback(conn, rows, fetch_ids, source_hashes, *, start, end, pri
                 or got["content_hash"] != source_hash):
             raise RuntimeError("postcommit source record differs")
     summary = conn.execute("SELECT dataset_version FROM mf.dataset_summary WHERE singleton").fetchone()
-    if not summary or summary["dataset_version"] <= prior_version:
-        raise RuntimeError("postcommit dataset version did not advance")
+    if not summary or summary["dataset_version"] != prior_version + 1:
+        raise RuntimeError("postcommit dataset version differs from one reviewed advance")
     digest_rows = [[code, day.isoformat(), str(nav), source]
                    for (code, day), (nav, source) in sorted(expected.items())]
     digest = hashlib.sha256(json.dumps(digest_rows, separators=(",", ":")).encode()).hexdigest()
