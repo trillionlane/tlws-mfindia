@@ -146,7 +146,7 @@ def verify_run_inventory(pins: dict, env: dict, fetch=None) -> None:
     if not isinstance(run.get("actor"), dict) or not isinstance(run.get("repository"), dict):
         fail("E9 workflow actor or repository shape differs")
     path = run.get("path")
-    expected_path = ".github/workflows/operate-e9-evidence-dev.yml@"
+    expected_path = ".github/workflows/operate-e9-evidence-dev.yml"
     if (type(run.get("id")) is not int or str(run["id"]) != env["GITHUB_RUN_ID"]
             or run.get("workflow_id") != pins["workflow_id"]
             or run.get("name") != "One-use E9 evidence stage DEV"
@@ -154,8 +154,7 @@ def verify_run_inventory(pins: dict, env: dict, fetch=None) -> None:
             or run.get("head_sha") != head or run.get("head_branch") != "main"
             or run.get("run_attempt") != 1
             or run.get("status") != "in_progress" or run.get("conclusion") is not None
-            or not isinstance(path, str) or not path.startswith(expected_path)
-            or path[len(expected_path):] not in ("main", "refs/heads/main")
+            or path != expected_path
             or run.get("actor", {}).get("login") != "deviojha09"
             or run.get("repository", {}).get("id") != 1403671867):
         fail("E9 sole current workflow run differs from reviewed dispatch")

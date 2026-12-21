@@ -52,7 +52,7 @@ def inventory(p, env):
         "name": "One-use E9 evidence stage DEV", "event": "workflow_dispatch",
         "head_sha": env["GITHUB_SHA"], "head_branch": "main", "run_attempt": 1,
         "status": "in_progress", "conclusion": None,
-        "path": ".github/workflows/operate-e9-evidence-dev.yml@refs/heads/main",
+        "path": ".github/workflows/operate-e9-evidence-dev.yml",
         "actor": {"login": "deviojha09"}, "repository": {"id": 1403671867},
         "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }]}
@@ -132,7 +132,8 @@ def test_sole_current_dispatch_is_bound_before_wif():
 
 
 @pytest.mark.parametrize("drift", ["second_run", "old_cancelled", "missing", "unknown",
-                                    "paginated", "wrong_workflow", "wrong_status"])
+                                    "paginated", "wrong_workflow", "wrong_status",
+                                    "wrong_suffix"])
 def test_second_dispatch_or_unknown_inventory_never_admits(drift):
     p, env = pins(), context()
     value = inventory(p, env)
@@ -152,6 +153,8 @@ def test_second_dispatch_or_unknown_inventory_never_admits(drift):
         value["workflow_runs"][0]["workflow_id"] += 1
     elif drift == "wrong_status":
         value["workflow_runs"][0]["status"] = "pending"
+    elif drift == "wrong_suffix":
+        value["workflow_runs"][0]["path"] += "@main"
     with pytest.raises(RuntimeError):
         operator.verify_run_inventory(p, env, lambda *_a, **_kw: json.dumps(value))
 
@@ -361,5 +364,6 @@ def test_workflow_has_no_public_payload_or_automatic_trigger():
     assert "inputs:" not in source and "persist-credentials: false" in source
     assert source.index("e9_evidence_operator.py validate") < source.index("google-github-actions/auth@v2")
     assert "github.actor == 'deviojha09'" in source
+    assert "actions: read" in source
     assert "projects/135678656281/locations/global/workloadIdentityPools/github-pool/providers/tlws-mf-data-github" in source
     assert operator.MANIFEST_SHA not in source
