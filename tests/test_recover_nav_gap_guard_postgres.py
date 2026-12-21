@@ -58,15 +58,17 @@ def batches():
 
 
 def test_scratch_insert_only_selector_and_lifecycle(scratch):
-    rows, digest, holds = reviewed_missing(scratch, batches(), start=DAY, end=DAY)
-    assert len(rows) == 1 and len(digest) == 64 and not holds
+    rows, digest, holds, hold_sha, skipped = reviewed_missing(scratch, batches(), start=DAY, end=DAY)
+    assert len(rows) == 1 and len(digest) == 64 and not holds and not skipped
+    assert len(hold_sha) == 64
     scratch.execute("INSERT INTO mf.nav_history VALUES (1001,%s,10.0000)", (DAY,))
-    rows, _, holds = reviewed_missing(scratch, batches(), start=DAY, end=DAY)
-    assert rows == [] and not holds
+    rows, _, holds, _, skipped = reviewed_missing(scratch, batches(), start=DAY, end=DAY)
+    assert rows == [] and not holds and not skipped
     scratch.execute("UPDATE mf.nav_history SET nav=11.0000 WHERE amfi_scheme_code=1001")
     with pytest.raises(RuntimeError, match="existing NAV differs"):
         reviewed_missing(scratch, batches(), start=DAY, end=DAY)
     scratch.execute("DELETE FROM mf.nav_history")
     scratch.execute("UPDATE mf.funds SET last_seen_in_source='2026-11-18' WHERE amfi_scheme_code=1001")
-    rows, _, holds = reviewed_missing(scratch, batches(), start=DAY, end=DAY)
+    rows, _, holds, hold_sha, skipped = reviewed_missing(scratch, batches(), start=DAY, end=DAY)
     assert rows == [] and holds == {"CURRENT_IDENTITY_OR_LIFECYCLE": 1}
+    assert len(hold_sha) == 64 and not skipped
