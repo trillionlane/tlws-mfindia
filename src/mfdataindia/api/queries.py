@@ -45,6 +45,7 @@ _FAMILY_PAGE_PROJECTION_HASHES = {
     "resolved": "9c56ab139df38976a31013a0d40e4cc4095937ffada08ba37d99696de35cfc3d",
     "baseline": "373e6dac89b372e4ece5ab19e1e255294cf1c8a084132b012f89331a8bf020a2",
     "overlay": "084cf8a532508d8760bafe2c0da017c5c0a7f33836c83b7179b58a11f2c4df13",
+    "selected": "ddae22fdf8aabe4fa8df440789f22248c3bc7868aa4cbea139cc4d414fb23060",
 }
 
 
@@ -52,7 +53,8 @@ def _family_page_projection_matches(conn) -> bool:
     definitions = conn.execute(
         "SELECT pg_get_viewdef(to_regclass('mf.current_fund_facts'),true) AS resolved, "
         "pg_get_viewdef(to_regclass('mf_live_facts.baseline'),true) AS baseline, "
-        "pg_get_viewdef(to_regclass('mf_live_facts.current_values'),true) AS overlay",
+        "pg_get_viewdef(to_regclass('mf_live_facts.current_values'),true) AS overlay, "
+        "pg_get_viewdef(to_regclass('mf_live_facts.selected_fields'),true) AS selected",
         {},
     ).fetchone()
     return bool(definitions) and all(
@@ -2103,8 +2105,9 @@ def list_fund_families(
             {"codes": codes},
         ).fetchall()
         overlay_rows = conn.execute(
-            "SELECT code,(\"values\"->>'aum')::numeric(20,6) AS aum "
-            "FROM mf_live_facts.current_values WHERE code=ANY(%(codes)s)",
+            "SELECT code,(value #>> '{}')::numeric(20,6) AS aum "
+            "FROM mf_live_facts.selected_fields "
+            "WHERE field='aum' AND code=ANY(%(codes)s)",
             {"codes": codes},
         ).fetchall()
         baseline = {row["amfi_scheme_code"]: row for row in baseline_rows}

@@ -119,10 +119,12 @@ def test_family_name_page_combines_exact_baseline_and_overlay_values(monkeypatch
     assert all(row["latest_nav_date"] == "2026-12-21" for row in rows)
     assert "current_fund_facts" not in conn.calls[1][0]
     assert conn.calls[2][1] == conn.calls[3][1] == {"codes": codes}
+    assert "FROM mf_live_facts.selected_fields" in conn.calls[3][0]
+    assert "WHERE field='aum'" in conn.calls[3][0]
 
 
 def test_family_projection_guard_rejects_definition_drift(monkeypatch):
-    definitions = {"resolved": "SELECT 1", "baseline": "SELECT 2", "overlay": "SELECT 3"}
+    definitions = {"resolved": "SELECT 1", "baseline": "SELECT 2", "overlay": "SELECT 3", "selected": "SELECT 4"}
     monkeypatch.setattr(queries, "_FAMILY_PAGE_PROJECTION_HASHES", {
         name: hashlib.sha256(value.encode()).hexdigest()
         for name, value in definitions.items()
