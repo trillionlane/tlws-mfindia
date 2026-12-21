@@ -33,9 +33,10 @@ partial and excluded.
    record is required for each window. It pins the
    source main SHA, immutable image, installed source bytes, exact Cloud SQL
    instance, ingest secret numeric version, expected dataset version, three
-   fresh official response hashes, row count, roster SHA, hold count/SHA and
-   the named reviewer. The earlier v148 offline observations (698 selected/263
-   held for 5–17; 50 selected/0 held for 18) are **not** release pins.
+   fresh official response hashes, row count, roster SHA and hold count/SHA.
+   Record the independent reviewer in the separate readiness artifact. The
+   earlier v148 offline observations (698 selected/263 held for 5–17;
+   50 selected/0 held for 18) are **not** release pins.
    The admitted image repository is fixed to
    `asia-south1-docker.pkg.dev/trillionlane-dev/tlws-mf-data-dev/mfdataindia`
    and the Cloud SQL instance to
