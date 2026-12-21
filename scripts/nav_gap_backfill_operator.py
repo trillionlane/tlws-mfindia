@@ -17,6 +17,8 @@ PROJECT = "trillionlane-dev"
 REGION = "asia-south1"
 INGEST_SA = "tlws-mf-data-ingest-dev@trillionlane-dev.iam.gserviceaccount.com"
 DEPLOY_SA = "tlws-mf-data-deploy-dev@trillionlane-dev.iam.gserviceaccount.com"
+IMAGE_PREFIX = "asia-south1-docker.pkg.dev/trillionlane-dev/tlws-mf-data-dev/mfdataindia@sha256:"
+CLOUDSQL_INSTANCE = "trillionlane-dev:asia-south1:tlws-mf-data-dev"
 WINDOWS = {
     "dec05_17": ("2026-12-05", "2026-12-17", "tlws-mf-nav-gap-0517-dev"),
     "dec18": ("2026-12-18", "2026-12-18", "tlws-mf-nav-gap-18-dev"),
@@ -66,8 +68,8 @@ def validate_request(ready_raw: str, approved_sha: str, window: str, head: str) 
             or ready.get("window") != window or ready.get("source_main") != head):
         fail("reviewed source, resource or window differs")
     image = ready.get("image", "")
-    if (not isinstance(image, str) or not re.fullmatch(
-            rf"{REGION}-docker\.pkg\.dev/{PROJECT}/[a-z0-9-]+/mfdataindia@sha256:[0-9a-f]{{64}}", image)):
+    if (not isinstance(image, str) or not image.startswith(IMAGE_PREFIX)
+            or not HEX64.fullmatch(image[len(IMAGE_PREFIX):])):
         fail("image is not an immutable reviewed MFData digest")
     if (not HEX64.fullmatch(ready.get("script_sha256", ""))
             or not HEX64.fullmatch(ready.get("parser_sha256", ""))):
@@ -77,7 +79,7 @@ def validate_request(ready_raw: str, approved_sha: str, window: str, head: str) 
         if hashlib.sha256(path.read_bytes()).hexdigest() != ready[key]:
             fail("reviewed source bytes differ from checked-out main")
     instance = ready.get("cloudsql_instance", "")
-    if not isinstance(instance, str) or not re.fullmatch(r"trillionlane-dev:asia-south1:[a-z0-9-]+", instance):
+    if instance != CLOUDSQL_INSTANCE:
         fail("exact Cloud SQL instance missing")
     secret_version = ready.get("ingest_secret_version")
     if not isinstance(secret_version, int) or secret_version <= 0:

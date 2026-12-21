@@ -36,6 +36,12 @@ partial and excluded.
    fresh official response hashes, row count, roster SHA, hold count/SHA and
    the named reviewer. The earlier v148 offline observations (698 selected/263
    held for 5–17; 50 selected/0 held for 18) are **not** release pins.
+   The admitted image repository is fixed to
+   `asia-south1-docker.pkg.dev/trillionlane-dev/tlws-mf-data-dev/mfdataindia`
+   and the Cloud SQL instance to
+   `trillionlane-dev:asia-south1:tlws-mf-data-dev`. The validator compares the
+   supplied script and parser digests against the checked-out exact main bytes
+   before WIF, then independently checks those bytes in the selected image.
 4. Verify current effective deploy-WIF permissions for Artifact Registry image
    download, Cloud Run Job create/get/run/execution read, Logging read and
    `iam.serviceAccounts.actAs` on the ingest service account. Verify ingest
