@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from test_nav_gap_held_roster_preservation import restore as held_restore
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,9 +32,10 @@ def restore_parent(name, raw):
     path = ROOT / name
     assert not path.is_symlink() and stat.S_ISREG(path.lstat().st_mode)
     assert bool(path.stat().st_mode & 0o111) == (row["mode"] == "100755")
-    assert sha(path.read_bytes()) == row["new_sha256"]
+    assert sha(held_restore(name, path.read_bytes())) == row["new_sha256"]
     if sha(raw) == row["old_sha256"]:
         return raw
+    raw = held_restore(name, raw)
     assert sha(raw) == row["new_sha256"] and len(raw) == row["new_bytes"]
     old = gzip.decompress(base64.b64decode(row["old_gzip_base64"]))
     assert len(old) == row["old_bytes"] and sha(old) == row["old_sha256"]
@@ -58,7 +60,7 @@ def test_exact_parent_inverse_and_added_file_boundary():
         path = ROOT / name
         assert not path.is_symlink() and stat.S_ISREG(path.lstat().st_mode)
         assert not path.stat().st_mode & 0o111
-        raw = path.read_bytes()
+        raw = held_restore(name, path.read_bytes())
         assert len(raw) == row["bytes"] and sha(raw) == row["sha256"]
         assert subprocess.run(
             ["git", "cat-file", "-e", BASE + ":" + name], cwd=ROOT,

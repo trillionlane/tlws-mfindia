@@ -13,12 +13,13 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAN_PATH = ROOT / "docs/NAV_GAP_HELD_ROSTER_PARENT_PRESERVATION_20261221.json"
-PLAN_SHA = "27c8325b047cadf470da1ded585ff3e8ccde88487b515bc598ea428445a5111e"
+PLAN_SHA = "8d6ae4ca9d90ea587f91be7722ec19754fd352d8b048f8aced012086fed637ea"
 BASE = "4014b02a311a865aca9b1d7a16c87937d5a31c5d"
 MODIFIED = frozenset({
     "scripts/recover_nav_gap.py",
     "tests/test_recover_nav_gap_guard.py",
     "tests/test_recover_nav_gap_guard_postgres.py",
+    "tests/test_nav_gap_backfill_parent_preservation.py",
 })
 
 
@@ -46,7 +47,7 @@ def restore(name, data):
     return old
 
 
-def test_three_changed_files_restore_exact_parent_bytes():
+def test_four_changed_files_restore_exact_parent_bytes():
     plan = json.loads(PLAN_PATH.read_bytes())
     assert set(plan["files"]) == MODIFIED
     for name in MODIFIED:
