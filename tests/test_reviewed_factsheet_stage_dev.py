@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import importlib.util
 import json
 from contextlib import contextmanager
 from pathlib import Path
@@ -13,7 +14,13 @@ import pytest
 
 from mfdataindia.enrichment import reviewed_factsheet_stage_dev as dev
 from mfdataindia.enrichment.reviewed_factsheet_stage import parse_reviewed_batch
-from scripts import stage_e9_evidence_dev as cli
+
+_CLI_SPEC = importlib.util.spec_from_file_location(
+    "stage_e9_evidence_dev", Path(__file__).resolve().parents[1] / "scripts/stage_e9_evidence_dev.py"
+)
+assert _CLI_SPEC is not None and _CLI_SPEC.loader is not None
+cli = importlib.util.module_from_spec(_CLI_SPEC)
+_CLI_SPEC.loader.exec_module(cli)
 
 FIXTURE = Path(__file__).parent / "fixtures/e9_reviewed_batch.json"
 
