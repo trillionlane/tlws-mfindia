@@ -9,6 +9,7 @@ to ``float`` only at the JSON boundary — never stored as float anywhere upstre
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from datetime import date, timedelta
@@ -35,6 +36,30 @@ _SORT_FAMILY = {
     "expense": "ff.expense_ratio ASC NULLS LAST",
     "return_5y": "ff.return_5year DESC NULLS LAST",
 }
+
+# The DEV name-page shortcut below is valid only for this exact installed
+# projection: resolved = baseline plus current_values, with AUM as the sole
+# overlaid field returned by this endpoint. A later projection change falls
+# back to the canonical view until its semantics are reviewed.
+_FAMILY_PAGE_PROJECTION_HASHES = {
+    "resolved": "9c56ab139df38976a31013a0d40e4cc4095937ffada08ba37d99696de35cfc3d",
+    "baseline": "373e6dac89b372e4ece5ab19e1e255294cf1c8a084132b012f89331a8bf020a2",
+    "overlay": "084cf8a532508d8760bafe2c0da017c5c0a7f33836c83b7179b58a11f2c4df13",
+}
+
+
+def _family_page_projection_matches(conn) -> bool:
+    definitions = conn.execute(
+        "SELECT pg_get_viewdef(to_regclass('mf.current_fund_facts'),true) AS resolved, "
+        "pg_get_viewdef(to_regclass('mf_live_facts.baseline'),true) AS baseline, "
+        "pg_get_viewdef(to_regclass('mf_live_facts.current_values'),true) AS overlay",
+        {},
+    ).fetchone()
+    return bool(definitions) and all(
+        isinstance(definitions.get(name), str)
+        and hashlib.sha256(definitions[name].encode()).hexdigest() == expected
+        for name, expected in _FAMILY_PAGE_PROJECTION_HASHES.items()
+    )
 
 #: Plan scope for every surface that discovers or navigates to a fund.
 #: ``mf.funds.plan_type`` is NOT NULL with a CHECK over
@@ -2012,13 +2037,27 @@ def list_fund_families(
     # behind an anti-flattening boundary. Facts/NAV ordering still evaluates the
     # entire eligible family cohort before pagination: paging those early would
     # silently change ranking semantics.
-    if sort not in ("nav", "aum", "expense", "return_5y"):
+    name_page = sort not in ("nav", "aum", "expense", "return_5y")
+    fast_projection = name_page and _family_page_projection_matches(conn)
+    facts_columns = "ff.aum, ff.expense_ratio, ff.return_5year"
+    if name_page:
         representatives = f"""
             SELECT * FROM ({base} WHERE rn = 1) s
             ORDER BY s.scheme_name, s.amfi_scheme_code
             LIMIT %(per)s OFFSET %(off)s
         """
-        facts_join = """
+        if fast_projection:
+            # The pinned resolved view expands a large evidence graph for each
+            # representative. Read its two constituent projections once for
+            # the already selected 50-code page, then apply its exact AUM
+            # precedence below. This preserves overlay-only rows and nulls.
+            facts_join = ""
+            facts_columns = (
+                "NULL::numeric AS aum, NULL::numeric AS expense_ratio, "
+                "NULL::numeric AS return_5year"
+            )
+        else:
+            facts_join = """
             LEFT JOIN LATERAL (
                 SELECT aum, expense_ratio, return_5year
                 FROM mf.current_fund_facts
@@ -2040,7 +2079,7 @@ def list_fund_families(
                s.scheme_category, s.is_active, s.is_defunct, s.isin_primary,
                s.amfi_amc_name, s.variant_count, s.fam_key,
                lt.nav AS latest_nav, lt.nav_date AS latest_nav_date,
-               ff.aum, ff.expense_ratio, ff.return_5year
+               {facts_columns}
         FROM ({representatives}) s
         LEFT JOIN LATERAL (
             SELECT n.nav, n.nav_date FROM mf.nav_history n
@@ -2053,6 +2092,34 @@ def list_fund_families(
         """,
         params,
     ).fetchall()
+
+    if fast_projection and rows:
+        codes = [row["amfi_scheme_code"] for row in rows]
+        if len(codes) != len(set(codes)):
+            raise ValueError("duplicate family representative on name page")
+        baseline_rows = conn.execute(
+            "SELECT amfi_scheme_code,aum,expense_ratio,return_5year "
+            "FROM mf_live_facts.baseline WHERE amfi_scheme_code=ANY(%(codes)s)",
+            {"codes": codes},
+        ).fetchall()
+        overlay_rows = conn.execute(
+            "SELECT code,(\"values\"->>'aum')::numeric(20,6) AS aum "
+            "FROM mf_live_facts.current_values WHERE code=ANY(%(codes)s)",
+            {"codes": codes},
+        ).fetchall()
+        baseline = {row["amfi_scheme_code"]: row for row in baseline_rows}
+        overlay = {row["code"]: row for row in overlay_rows}
+        if len(baseline) != len(baseline_rows) or len(overlay) != len(overlay_rows):
+            raise ValueError("duplicate current facts for family name page")
+        for row in rows:
+            code = row["amfi_scheme_code"]
+            original = baseline.get(code)
+            selected = overlay.get(code)
+            overlaid_aum = selected["aum"] if selected is not None else None
+            row["aum"] = (overlaid_aum if overlaid_aum is not None else
+                          original["aum"] if original is not None else None)
+            row["expense_ratio"] = original["expense_ratio"] if original is not None else None
+            row["return_5year"] = original["return_5year"] if original is not None else None
 
     for r in rows:
         r["latest_nav"] = _f(r["latest_nav"])

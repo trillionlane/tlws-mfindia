@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from family_query_ratification_history import previous as ratification_previous
 from ro01_historical_source import historical_parent
 from tag_deploy_traffic_history import previous as traffic_previous
 
@@ -24,6 +25,7 @@ def restore_pypdf_parent(path, data):
         name = Path(path).resolve().relative_to(ROOT).as_posix()
     except ValueError:
         return traffic_previous(path, data)
+    data = ratification_previous(path, data)
     if name in PATCH_MODIFIED and hashlib.sha256(data).hexdigest() == PLAN["modified"][name]["old_full_sha256"]:
         return data
     data = traffic_previous(path, data)
