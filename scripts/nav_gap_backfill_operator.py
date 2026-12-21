@@ -20,7 +20,7 @@ DEPLOY_SA = "tlws-mf-data-deploy-dev@trillionlane-dev.iam.gserviceaccount.com"
 IMAGE_PREFIX = "asia-south1-docker.pkg.dev/trillionlane-dev/tlws-mf-data-dev/mfdataindia@sha256:"
 CLOUDSQL_INSTANCE = "trillionlane-dev:asia-south1:tlws-mf-data-dev"
 WINDOWS = {
-    "dec05_17": ("2026-12-05", "2026-12-17", "tlws-mf-nav-gap-0517-dev"),
+    "dec05_17": ("2026-12-05", "2026-12-17", "tlws-mf-nav-gap-0517-r2-dev"),
     "dec18": ("2026-12-18", "2026-12-18", "tlws-mf-nav-gap-18-dev"),
 }
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
@@ -248,20 +248,27 @@ def operate(ready: dict) -> None:
     spec = execution_template.get("spec", {})
     task = spec.get("template", {}).get("spec", {})
     containers = task.get("containers", [])
-    secret_env = [e for e in containers[0].get("env", []) if e.get("name") == "MFDATAINDIA_DSN"] if len(containers) == 1 else []
+    env_entries = containers[0].get("env", []) if len(containers) == 1 else []
     annotations = execution_template.get("metadata", {}).get("annotations", {})
-    if (spec.get("taskCount") != 1 or spec.get("parallelism") != 1
+    ready_conditions = observed.get("status", {}).get("conditions", [])
+    if (observed.get("metadata", {}).get("generation") not in (1, "1")
+            or not isinstance(observed.get("metadata", {}).get("uid"), str)
+            or not observed["metadata"]["uid"]
+            or not any(c.get("type") == "Ready" and c.get("status") == "True"
+                       for c in ready_conditions)
+            or spec.get("taskCount") != 1 or spec.get("parallelism") != 1
             or task.get("maxRetries") != 0
-            or task.get("timeoutSeconds") not in (1440, "1440s")
+            or task.get("timeoutSeconds") not in (1440, "1440", "1440s")
             or task.get("serviceAccountName") != INGEST_SA
             or len(containers) != 1 or containers[0].get("image") != ready["image"]
             or containers[0].get("command") != ["/app/.venv/bin/python"]
             or containers[0].get("args") != args
             or annotations.get("run.googleapis.com/cloudsql-instances") != ready["cloudsql_instance"]
-            or annotations.get("run.googleapis.com/secrets") !=
-            "tlws-mf-data-ingest-dsn-dev:projects/135678656281/secrets/tlws-mf-data-ingest-dsn-dev"
-            or len(secret_env) != 1
-            or secret_env[0].get("valueFrom", {}).get("secretKeyRef") != {
+            or annotations.get("run.googleapis.com/secrets") not in (
+                None, "tlws-mf-data-ingest-dsn-dev:projects/135678656281/secrets/tlws-mf-data-ingest-dsn-dev")
+            or not isinstance(env_entries, list) or len(env_entries) != 1
+            or env_entries[0].get("name") != "MFDATAINDIA_DSN"
+            or env_entries[0].get("valueFrom", {}).get("secretKeyRef") != {
                 "name": "tlws-mf-data-ingest-dsn-dev", "key": str(ready["ingest_secret_version"])}):
         fail("created Job template differs; no execution")
     runs = json.loads(command(["gcloud", "run", "jobs", "executions", "list",

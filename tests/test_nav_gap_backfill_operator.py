@@ -1,4 +1,5 @@
 """Provider-free pre-WIF controls for the closed NAV gap operator."""
+import copy
 import hashlib
 import json
 from pathlib import Path
@@ -43,9 +44,20 @@ def checked(ready):
 def test_closed_first_and_output_dependent_second():
     first = checked(manifest())
     second = checked(manifest("dec18"))
+    assert first["job"] == "tlws-mf-nav-gap-0517-r2-dev"
+    assert first["job"] != "tlws-mf-nav-gap-0517-dev"
+    assert second["prior"]["job"] == first["job"]
     assert first["job"] != second["job"]
     assert op.job_args(first)[0] == "/app/scripts/recover_nav_gap.py"
     assert "--expected-hold-sha256" in op.job_args(second)
+
+
+def test_spent_first_job_cannot_be_bound_as_second_window_predecessor():
+    ready = manifest("dec18")
+    ready["prior"]["job"] = "tlws-mf-nav-gap-0517-dev"
+    ready["prior"]["execution"] = "tlws-mf-nav-gap-0517-dev-old"
+    with pytest.raises(RuntimeError, match="second window lacks"):
+        checked(ready)
 
 
 @pytest.mark.parametrize("change", [
@@ -209,21 +221,26 @@ def test_installed_image_bytes_are_checked_at_runtime_venv_path_without_network(
         op.image_bytes(ready)
 
 
-def test_one_use_success_requires_exact_template_and_postcommit(monkeypatch, capsys):
+def provider_template(ready, timeout="1440"):
+    # Structural shape is redacted from a real gcloud Job describe. No raw
+    # private response, token, DSN or actual UID enters the repository.
+    fixture = op.ROOT / "tests/fixtures/nav_gap_job_describe_redacted_v1.json"
+    observed = json.loads(fixture.read_text())
+    observed["metadata"]["name"] = ready["job"]
+    task = observed["spec"]["template"]["spec"]["template"]["spec"]
+    task["timeoutSeconds"] = timeout
+    task["containers"][0]["image"] = ready["image"]
+    task["containers"][0]["args"] = op.job_args(ready)
+    return observed
+
+
+@pytest.mark.parametrize("timeout", [1440, "1440", "1440s"])
+def test_one_use_success_requires_exact_template_and_postcommit(monkeypatch, capsys, timeout):
     ready = checked(manifest())
     calls = []
     job = ready["job"]
     execution = job + "-abc"
-    template = {"spec": {"template": {"metadata": {"annotations": {
-        "run.googleapis.com/cloudsql-instances": ready["cloudsql_instance"],
-        "run.googleapis.com/secrets":
-            "tlws-mf-data-ingest-dsn-dev:projects/135678656281/secrets/tlws-mf-data-ingest-dsn-dev"}},
-        "spec": {"taskCount": 1, "parallelism": 1, "template": {"spec": {
-            "maxRetries": 0, "timeoutSeconds": "1440s", "serviceAccountName": op.INGEST_SA,
-            "containers": [{"image": ready["image"], "command": ["/app/.venv/bin/python"],
-                            "args": op.job_args(ready), "env": [{"name": "MFDATAINDIA_DSN",
-                                "valueFrom": {"secretKeyRef": {"name": "tlws-mf-data-ingest-dsn-dev",
-                                                                "key": "1"}}}]}]}}}}}}
+    template = provider_template(ready, timeout)
     terminal = {"metadata": {"name": execution},
                 "status": {"conditions": [{"type": "Completed", "status": "True"}]}}
     monkeypatch.setattr(op, "image_bytes", lambda *_: None)
@@ -255,4 +272,92 @@ def test_one_use_success_requires_exact_template_and_postcommit(monkeypatch, cap
     assert observed["committed_rows"] == ready["expected_rows"]
     assert sum(c[:4] == ["gcloud", "run", "jobs", "create"] for c in calls) == 1
     assert sum(c[:4] == ["gcloud", "run", "jobs", "execute"] for c in calls) == 1
+    assert not any("tlws-mf-nav-gap-0517-dev" in value for c in calls for value in c)
     assert not any("deploy" in c for c in calls)
+
+
+def test_second_window_requires_first_receipt_then_uses_its_own_new_job(monkeypatch):
+    ready = checked(manifest("dec18"))
+    prior = ready["prior"]
+    current_execution = ready["job"] + "-synthetic"
+    calls = []
+    template = provider_template(ready)
+    def completed(name):
+        return {"metadata": {"name": name}, "status": {
+            "conditions": [{"type": "Completed", "status": "True"}]}}
+    monkeypatch.setattr(op, "image_bytes", lambda *_: None)
+
+    def receipt(job, execution, *_):
+        if (job, execution) == (prior["job"], prior["execution"]):
+            return {"postcommit": {"dataset_version": ready["expected_version"]}}, prior["receipt_sha256"]
+        assert (job, execution) == (ready["job"], current_execution)
+        return {"postcommit": {"dataset_version": ready["expected_version"] + 1,
+                               "committed_rows": ready["expected_rows"],
+                               "committed_key_value_sha256": "a" * 64}}, "b" * 64
+
+    def fake(args, **_):
+        calls.append(args)
+        if args[:3] == ["gcloud", "auth", "list"]:
+            return op.DEPLOY_SA
+        if args[:5] == ["gcloud", "run", "jobs", "executions", "describe"]:
+            name = args[5]
+            return json.dumps(completed(name))
+        if args[:4] == ["gcloud", "run", "jobs", "describe"]:
+            return json.dumps(template)
+        if args[:5] == ["gcloud", "run", "jobs", "executions", "list"]:
+            return "[]"
+        if args[:4] == ["gcloud", "run", "jobs", "execute"]:
+            return current_execution
+        return ""
+
+    monkeypatch.setattr(op, "read_receipt", receipt)
+    monkeypatch.setattr(op, "command", fake)
+    op.operate(ready)
+    assert sum(c[:4] == ["gcloud", "run", "jobs", "create"] for c in calls) == 1
+    assert sum(c[:4] == ["gcloud", "run", "jobs", "execute"] for c in calls) == 1
+    assert any(c[:5] == ["gcloud", "run", "jobs", "executions", "describe"]
+               and c[5] == prior["execution"] for c in calls)
+    assert not any("tlws-mf-nav-gap-0517-dev" in value for c in calls for value in c)
+
+
+@pytest.mark.parametrize("drift", [
+    "wrong_timeout", "wrong_annotation", "extra_env", "missing_secret",
+    "not_ready", "changed_generation", "empty_uid",
+])
+def test_provider_shape_drift_stops_before_runjob(monkeypatch, drift):
+    ready = checked(manifest())
+    observed = copy.deepcopy(provider_template(ready))
+    template = observed["spec"]["template"]
+    task = template["spec"]["template"]["spec"]
+    if drift == "wrong_timeout":
+        task["timeoutSeconds"] = "1439"
+    elif drift == "wrong_annotation":
+        template["metadata"]["annotations"]["run.googleapis.com/secrets"] = "wrong:projects/0/secrets/wrong"
+    elif drift == "extra_env":
+        task["containers"][0]["env"].append({"name": "OTHER", "value": "unexpected"})
+    elif drift == "missing_secret":
+        task["containers"][0]["env"] = []
+    elif drift == "not_ready":
+        observed["status"]["conditions"][0]["status"] = "False"
+    elif drift == "changed_generation":
+        observed["metadata"]["generation"] = 2
+    elif drift == "empty_uid":
+        observed["metadata"]["uid"] = ""
+    calls = []
+    monkeypatch.setattr(op, "image_bytes", lambda *_: None)
+
+    def fake(args, **_):
+        calls.append(args)
+        if args[:3] == ["gcloud", "auth", "list"]:
+            return op.DEPLOY_SA
+        if args[:4] == ["gcloud", "run", "jobs", "describe"]:
+            return json.dumps(observed)
+        if args[:4] == ["gcloud", "run", "jobs", "execute"]:
+            pytest.fail("RunJob must remain blocked")
+        return ""
+
+    monkeypatch.setattr(op, "command", fake)
+    with pytest.raises(RuntimeError, match="template differs"):
+        op.operate(ready)
+    assert sum(c[:4] == ["gcloud", "run", "jobs", "create"] for c in calls) == 1
+    assert not any(c[:4] == ["gcloud", "run", "jobs", "execute"] for c in calls)
