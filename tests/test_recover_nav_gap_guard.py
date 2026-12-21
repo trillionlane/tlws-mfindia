@@ -222,6 +222,15 @@ def test_apply_requires_exact_reviewed_held_manifest_before_insert(
     monkeypatch.setattr(recovery, "reviewed_missing", lambda *_args, **_kwargs: (
         [(1001, DAY, Decimal("10.0000"), "AMFI_HISTORY", False)],
         "b" * 64, {"CURRENT_IDENTITY_OR_LIFECYCLE": 1}, "c" * 64, {}))
+    class ReadbackConn:
+        read_only = False
+        isolation_level = None
+
+    monkeypatch.setattr(recovery.psycopg, "connect", lambda *_args, **_kwargs: nullcontext(ReadbackConn()))
+    monkeypatch.setattr(recovery, "postcommit_readback", lambda *_args, **_kwargs: {
+        "dataset_version": 147, "committed_rows": 1, "committed_key_value_sha256": "d" * 64,
+        "source_fetch_ids": [1, 2, 3],
+    })
     args = ["--from-date", str(DAY), "--to-date", str(DAY), "--apply",
             "--expected-version", "146", "--expected-rows", "1",
             "--source-sha256", HASH, HASH, HASH,

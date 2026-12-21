@@ -127,6 +127,53 @@ def reviewed_missing(conn, batches, *, start, end):
     return selected, digest, holds, hold_digest, skipped
 
 
+def postcommit_readback(conn, rows, fetch_ids, source_hashes, *, start, end, prior_version):
+    """Verify exact committed keys and the three source records after commit.
+
+    A failure is an uncertain committed outcome: the operator must inspect it,
+    never replay the window automatically.
+    """
+    expected = {(int(code), day): (Decimal(nav).quantize(Decimal("0.0001")), source)
+                for code, day, nav, source, _ in rows}
+    if len(expected) != len(rows) or len(fetch_ids) != 3 or len(set(fetch_ids)) != 3:
+        raise RuntimeError("postcommit readback input differs from reviewed write")
+    committed = conn.execute("""
+        SELECT amfi_scheme_code, nav_date, nav, source
+        FROM mf.nav_history
+        WHERE amfi_scheme_code = ANY(%s) AND nav_date BETWEEN %s AND %s
+    """, (sorted({code for code, _ in expected}), start, end)).fetchall()
+    found = {(r["amfi_scheme_code"], r["nav_date"]): r for r in committed
+             if (r["amfi_scheme_code"], r["nav_date"]) in expected}
+    if len(found) != len(expected):
+        raise RuntimeError("postcommit NAV keys incomplete or duplicated")
+    for key, (nav, source) in expected.items():
+        got = found[key]
+        if Decimal(got["nav"]).quantize(Decimal("0.0001")) != nav or got["source"] != source:
+            raise RuntimeError("postcommit NAV value or provenance differs")
+    metadata = conn.execute("""
+        SELECT fetch_id, source, entity_kind, entity_key, content_hash
+        FROM mf.source_metadata WHERE fetch_id = ANY(%s)
+    """, (fetch_ids,)).fetchall()
+    by_id = {r["fetch_id"]: r for r in metadata}
+    if len(by_id) != 3:
+        raise RuntimeError("postcommit source records incomplete or duplicated")
+    for tp, fetch_id, source_hash in zip(SCHEME_TYPES, fetch_ids, source_hashes, strict=True):
+        got = by_id[fetch_id]
+        if (got["source"] != "AMFI_HISTORY" or got["entity_kind"] != "NAV_HISTORY"
+                or got["entity_key"] != f"gap:tp{tp}:{start}:{end}"
+                or got["content_hash"] != source_hash):
+            raise RuntimeError("postcommit source record differs")
+    summary = conn.execute("SELECT dataset_version FROM mf.dataset_summary WHERE singleton").fetchone()
+    if not summary or summary["dataset_version"] <= prior_version:
+        raise RuntimeError("postcommit dataset version did not advance")
+    digest_rows = [[code, day.isoformat(), str(nav), source]
+                   for (code, day), (nav, source) in sorted(expected.items())]
+    digest = hashlib.sha256(json.dumps(digest_rows, separators=(",", ":")).encode()).hexdigest()
+    return {"dataset_version": summary["dataset_version"],
+            "committed_rows": len(expected), "committed_key_value_sha256": digest,
+            "source_fetch_ids": fetch_ids}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--from-date", type=date.fromisoformat, required=True)
@@ -181,15 +228,22 @@ def main(argv=None):
             result = store.upsert_nav(iter(rows), ensure_partitions=False)
             if result.updated or result.inserted != len(rows) or result.quarantined:
                 raise RuntimeError("NAV recovery did not insert exactly the reviewed missing keys")
+            fetch_ids = []
             for tp, fetch, _, source_rows in batches:
-                store.record_fetch(fetch.as_source_metadata(
+                fetch_ids.append(store.record_fetch(fetch.as_source_metadata(
                     "AMFI_HISTORY", "NAV_HISTORY", f"gap:tp{tp}:{start}:{end}"
-                ) | {"records_in": len(source_rows)})
+                ) | {"records_in": len(source_rows)}))
             published = store.refresh_dataset_summary("amfi_nav_gap_recovery")
             if published["nav_last"] < max(row[1] for row in rows):
                 raise RuntimeError("published summary did not reflect the recovered NAVs")
+        with psycopg.connect(dsn, row_factory=dict_row) as conn:
+            conn.read_only = True
+            conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+            verified = postcommit_readback(conn, rows, fetch_ids, hashes,
+                                           start=start, end=end, prior_version=args.expected_version)
         print(json.dumps({"state": "INSERTED_MISSING_NAV", "rows": len(rows),
-                          "by_date": dict(sorted(Counter(str(r[1]) for r in rows).items()))}))
+                          "by_date": dict(sorted(Counter(str(r[1]) for r in rows).items())),
+                          "postcommit": verified}))
     else:
         with psycopg.connect(dsn, row_factory=dict_row) as conn:
             conn.read_only = True

@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from test_nav_gap_one_use_parent_preservation import restore as one_use_restore
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,9 +39,10 @@ def restore(name, data):
     path = ROOT / name
     assert not path.is_symlink() and stat.S_ISREG(path.lstat().st_mode)
     assert bool(path.stat().st_mode & 0o111) == (row["mode"] == "100755")
-    assert sha(path.read_bytes()) == row["new_sha256"]
+    assert sha(one_use_restore(name, path.read_bytes())) == row["new_sha256"]
     if sha(data) == row["old_sha256"]:
         return data
+    data = one_use_restore(name, data)
     assert len(data) == row["new_bytes"] and sha(data) == row["new_sha256"]
     old = gzip.decompress(base64.b64decode(row["old_gzip_base64"]))
     assert len(old) == row["old_bytes"] and sha(old) == row["old_sha256"]
