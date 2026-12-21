@@ -28,6 +28,7 @@ def empty():
         "results": [],
         "broad_family_counts": {**{k: 0 for k in m["labels"]}, "unmapped": 0},
         "broad_family_labels": m["labels"],
+        "category_facets": f._category_counts(m, [])[1],
         "mapping_version": m["mapping_version"],
         "mapping_sha256": f.MAPPING_SHA256,
         "catalogue_revision": "a" * 64,
@@ -41,6 +42,20 @@ def test_supplemental_contract_export_is_pinned():
         [sys.executable, "scripts/export_family_discovery_openapi.py", "--check"],
         cwd=ROOT,
         check=True,
+    )
+    response = f.FamilyDiscoveryPage.model_json_schema()
+    assert "category_facets" in response["required"]
+    facets = response["$defs"]["FamilyDiscoveryCategoryFacets"]
+    assert set(facets["required"]) == set(facets["properties"]) == {"groups", "pairs"}
+    assert "before both broad_family and category" in response["properties"][
+        "broad_family_counts"
+    ]["description"]
+    group = response["$defs"]["FamilyDiscoveryCategoryGroup"]["properties"]
+    assert any(value.get("const") == "unmapped" for value in group["broad_family"]["anyOf"])
+    pair = response["$defs"]["FamilyDiscoveryCategoryPair"]
+    assert pair["properties"]["origin"]["enum"] == ["pinned", "observed_unmapped"]
+    assert {"scheme_type", "scheme_category", "source_scheme_type", "family_count"} <= set(
+        pair["required"]
     )
 
 
@@ -130,7 +145,8 @@ def test_query_failure_is_closed_without_guessing_a_family(bad):
         def execute(self, sql, parameters):
             assert "mf_identity.variant_families" in sql
             assert "f.plan_type = 'REGULAR'" in sql and "f.in_scope" in sql
-            assert "GROUP BY broad_family" in sql and "count(DISTINCT tlws_mf_id)" in sql
+            assert "GROUP BY scheme_type,scheme_category" in sql
+            assert "count(DISTINCT tlws_mf_id)" in sql
             result = {
                 "base_count": 1,
                 "missing_links": int(bad == "identity"),
