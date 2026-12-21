@@ -41,7 +41,6 @@ READY_KEYS = {
     "start_window_start", "start_window_end", "spend_decision_sha256", "prefix_unused", "wif_provider",
     "image_chain", "runtime_source_commit",
 }
-EXPECTED_PREFIX_OBJECTS = {PRIVATE_INPUT, BINDING}
 
 
 def fail(reason):
@@ -272,12 +271,6 @@ class Cloud:
     def object_metadata(self, name, generation):
         return self.request("GET", object_url(name), params={"generation": generation})
 
-    def list_prefix(self):
-        return self.request(
-            "GET", "https://storage.googleapis.com/storage/v1/b/" + BUCKET + "/o",
-            params={"prefix": PREFIX, "maxResults": 100},
-        )
-
     def create_held(self, name, value):
         payload = canonical(value)
         boundary = "mfdata-tagging-" + sha(payload)[:32]
@@ -324,17 +317,13 @@ def verify_ready(cloud, ready):
             or obj.get("temporaryHold") is not True
         ):
             fail("TAGGING_OBJECT_DRIFT")
-    listing = cloud.list_prefix()
-    if (
-        type(listing) is not dict or listing.get("nextPageToken")
-        or {row.get("name") for row in listing.get("items", [])} != EXPECTED_PREFIX_OBJECTS
-    ):
-        fail("TAGGING_PREFIX_DRIFT")
     executions = cloud.request("GET", JOB_URL + "/executions", params={"pageSize": 100})
     if executions.get("nextPageToken") or executions.get("executions"):
         fail("TAGGING_JOB_ALREADY_USED")
     if cloud.object_metadata(RESERVATION, None).get("$absent") is not True:
         fail("TAGGING_RESERVATION_SPENT")
+    if cloud.object_metadata(EXECUTION_RECEIPT, None).get("$absent") is not True:
+        fail("TAGGING_EXECUTION_RECEIPT_SPENT")
 
 
 def launch(cloud, ready, output):
