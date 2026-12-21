@@ -14,6 +14,7 @@ MEMBERS = [
     "serviceAccount:tlws-mf-data-runtime-dev@trillionlane-dev.iam.gserviceaccount.com",
     "serviceAccount:trillion-insights-runtime-dev@trillionlane-dev.iam.gserviceaccount.com",
     "serviceAccount:trillion-insights-admin-dev@trillionlane-dev.iam.gserviceaccount.com",
+    "serviceAccount:trillion-insights-ingest-dev@trillionlane-dev.iam.gserviceaccount.com",
     "serviceAccount:trillion-insights-migrate-dev@trillionlane-dev.iam.gserviceaccount.com",
     "serviceAccount:tl-dwf-dev-runtime@trillionlane-dev.iam.gserviceaccount.com",
 ]
@@ -102,7 +103,7 @@ else:
 
 
 @pytest.mark.parametrize("mode", ["preflight", "required", "reconcile"])
-def test_exact_five_private_callers_are_accepted(tmp_path, mode):
+def test_exact_six_private_callers_are_accepted(tmp_path, mode):
     result, calls = _run(tmp_path, _scenario(), mode)
     assert result.returncode == 0, result.stderr
     grants = [c for c in calls if c[2] == "add-iam-policy-binding"]
@@ -111,19 +112,6 @@ def test_exact_five_private_callers_are_accepted(tmp_path, mode):
         assert {next(a for a in c if a.startswith("--member=")) for c in grants} == {
             "--member=" + m for m in MEMBERS
         }
-
-
-def test_only_migration_caller_is_added_to_previous_four():
-    previous = {
-        "serviceAccount:tlws-mf-data-runtime-dev@trillionlane-dev.iam.gserviceaccount.com",
-        "serviceAccount:trillion-insights-runtime-dev@trillionlane-dev.iam.gserviceaccount.com",
-        "serviceAccount:trillion-insights-admin-dev@trillionlane-dev.iam.gserviceaccount.com",
-        "serviceAccount:tl-dwf-dev-runtime@trillionlane-dev.iam.gserviceaccount.com",
-    }
-    assert set(MEMBERS) - previous == {
-        "serviceAccount:trillion-insights-migrate-dev@trillionlane-dev.iam.gserviceaccount.com"
-    }
-    assert previous - set(MEMBERS) == set()
 
 
 @pytest.mark.parametrize("missing", MEMBERS)

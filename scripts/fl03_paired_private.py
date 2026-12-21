@@ -14,7 +14,7 @@ import fl03_wif_baseline as baseline
 import fl03_wif_reader as reader
 
 BUCKET = "tlws_mf_data_source"
-NAME = "mfdata-reader-diagnostics/e9-nav/paired-1e9b0389-c7b7b6b-v2.private.json"
+NAME = "mfdata-reader-diagnostics/e9-nav/paired-1e9b0389-c7b7b6b-v3.private.json"
 UPLOAD = "https://storage.googleapis.com/upload/storage/v1/b/" + BUCKET + "/o"
 PROVIDER = (
     "projects/135678656281/locations/global/workloadIdentityPools/github-pool/"

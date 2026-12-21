@@ -32,6 +32,51 @@ SUNDARAM_IDCW_SLOTS = {
     154125: ("REGULAR", "INF903JA1MD2", "INF903JA1ME0"),
 }
 
+# Exact additions seen in the 20 Dec 2026 AMFI feed. The payout ISIN was
+# already committed; issuer KIM/SID or AMFI SSD documents the reinvestment
+# ISIN for these plan/option pairs. The February 2026 issuer SSD ZIP supplies
+# the complete Overnight payout/reinvestment pairs.
+SUNDARAM_IDCW_ADDITIONS = {
+    144836: ("DIRECT", "INF903JA1FB0", "INF903JA1FC8", "SUNDARAM SERVICES FUND"),
+    144839: ("REGULAR", "INF903JA1EY5", "INF903JA1EZ2", "SUNDARAM SERVICES FUND"),
+    145044: ("REGULAR", "INF903JA1FK1", "INF903JA1FP0", "SUNDARAM MONEY MARKET FUND"),
+    145051: ("DIRECT", "INF903JA1FS4", "INF903JA1FX4", "SUNDARAM MONEY MARKET FUND"),
+    146960: ("REGULAR", "INF903JA1HA8", "INF903JA1HF7", "SUNDARAM OVERNIGHT FUND"),
+    146962: ("DIRECT", "INF903JA1HH3", "INF903JA1HM3", "SUNDARAM OVERNIGHT FUND"),
+    148505: ("REGULAR", "INF903JA1JA4", "INF903JA1JB2", "SUNDARAM LARGE CAP FUND FORMERLY KNOW AS SUNDARAM BLUE CHIP FUND"),
+    148508: ("DIRECT", "INF903JA1JD8", "INF903JA1JE6", "SUNDARAM LARGE CAP FUND FORMERLY KNOW AS SUNDARAM BLUE CHIP FUND"),
+    150569: ("REGULAR", "INF903JA1LC6", "INF903JA1LD4", "SUNDARAM FLEXICAP FUND"),
+    150573: ("DIRECT", "INF903JA1LF9", "INF903JA1LG7", "SUNDARAM FLEXICAP FUND"),
+    152315: ("REGULAR", "INF903JA1LI3", "INF903JA1LJ1", "SUNDARAM MULTI ASSET ALLOCATION FUND"),
+    152316: ("DIRECT", "INF903JA1LL7", "INF903JA1LM5", "SUNDARAM MULTI ASSET ALLOCATION FUND"),
+    152674: ("REGULAR", "INF903JA1LO1", "INF903JA1LP8", "SUNDARAM BUSINESS CYCLE FUND"),
+    152676: ("DIRECT", "INF903JA1LR4", "INF903JA1LS2", "SUNDARAM BUSINESS CYCLE FUND"),
+    153670: ("DIRECT", "INF903JA1LU8", "INF903JA1LT0", "SUNDARAM MULTI FACTOR FUND"),
+    153671: ("REGULAR", "INF903JA1LX2", "INF903JA1LW4", "SUNDARAM MULTI FACTOR FUND"),
+}
+
+# The committed pairs for these monthly IDCW variants differ from the current
+# October 2026 SSD and AMFI feed. The SSD identifies 134026 as Direct and
+# 136110 as Regular, with Direct HC5/HD3 and Regular HE1/HF8. Historical
+# listings conflict, so require exact committed and incoming tuples and an
+# independent source decision before treating this as a correction.
+UTI_MONTHLY_IDCW_CORRECTION = {
+    134026: ("DIRECT", ("INF789FC1HE1", "INF789FC1HF8"),
+             ("INF789FC1HC5", "INF789FC1HD3")),
+    136110: ("REGULAR", ("INF789FC1HC5", "INF789FC1HD3"),
+             ("INF789FC1HE1", "INF789FC1HF8")),
+}
+
+# Official UTI/NSE NFO and ongoing notices name these newly listed variants.
+UTI_NEW_ISINS = {
+    154855: ("DIRECT", "GROWTH", "INF789F1AI09", "UTI NIFTY INDIA NEW AGE CONSUMPTION INDEX FUND"),
+    154856: ("REGULAR", "GROWTH", "INF789F1AH91", "UTI NIFTY INDIA NEW AGE CONSUMPTION INDEX FUND"),
+    154866: ("DIRECT", "GROWTH", "INF789F1AI25", "UTI FINANCIAL SERVICES DEBT FUND"),
+    154867: ("REGULAR", "GROWTH", "INF789F1AI17", "UTI FINANCIAL SERVICES DEBT FUND"),
+    154868: ("DIRECT", "IDCW", "INF789F1AI41", "UTI FINANCIAL SERVICES DEBT FUND"),
+    154869: ("REGULAR", "IDCW", "INF789F1AI33", "UTI FINANCIAL SERVICES DEBT FUND"),
+}
+
 
 @dataclass(frozen=True)
 class Variant:
@@ -138,6 +183,8 @@ def read_source(schemes: list[AmfiScheme]) -> tuple[dict[int, Variant], set[int]
 
 
 def _identifiers_continue(old: Variant, new: Variant) -> bool:
+    if _documented_2026_transition(old, new):
+        return True
     if (old.code, old.issuer, old.plan, old.option) != (new.code, new.issuer, new.plan, new.option):
         return False
     if old.isins == new.isins:
@@ -149,6 +196,38 @@ def _identifiers_continue(old: Variant, new: Variant) -> bool:
     return (old.issuer == "Sundaram Mutual Fund" and old.plan == plan and old.option == "IDCW"
             and old.key == new.key == "SUNDARAM INCOME PLUS ARBITRAGE ACTIVE FOF"
             and old.isins == (payout, None) and new.isins == (payout, reinvestment))
+
+
+def _documented_2026_transition(old: Variant, new: Variant) -> bool:
+    if old.code != new.code or old.issuer != new.issuer or old.key != new.key:
+        return False
+    sundaram = SUNDARAM_IDCW_ADDITIONS.get(old.code)
+    if sundaram:
+        plan, payout, reinvestment, key = sundaram
+        return (old.issuer == "Sundaram Mutual Fund" and old.plan == new.plan == plan
+                and old.option == new.option == "IDCW" and old.key == key
+                and old.name == new.name
+                and old.isins == (payout, None) and new.isins == (payout, reinvestment))
+    monthly = UTI_MONTHLY_IDCW_CORRECTION.get(old.code)
+    if monthly:
+        plan, prior, incoming = monthly
+        return (old.issuer == "UTI Mutual Fund" and old.plan == new.plan == plan
+                and old.option == new.option == "IDCW"
+                and old.key == "UTI BANKING PSU DEBT FUND" and old.name == new.name
+                and old.isins == prior and new.isins == incoming)
+    uti = UTI_NEW_ISINS.get(old.code)
+    if uti:
+        plan, option, isin, key = uti
+        return (old.issuer == "UTI Mutual Fund" and old.plan == new.plan == plan
+                and old.option == new.option == option and old.key == key
+                and old.name == new.name
+                and old.isins == (None, None) and new.isins == (isin, None))
+    return (old.code == 151533 and old.issuer == "Aditya Birla Sun Life Mutual Fund"
+            and old.plan == new.plan == "UNLABELLED" and old.key == new.key == ""
+            and old.option == "UNKNOWN" and new.option == "IDCW"
+            and old.isins == new.isins == ("INF209KB18T9", None)
+            and old.name == "Aditya Birla Sun Life CRISIL Liquid Overnight ETF"
+            and new.name == "Aditya Birla Sun Life CRISIL Liquid Overnight ETF-IDCW")
 
 
 def matches(old: Variant, new: Variant) -> bool:

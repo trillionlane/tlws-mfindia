@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 
+from family_query_ratification_history import previous as ratification_previous
 from insights_admin_invoker_history import previous as insights_admin_previous
 
 from ci_standard_preservation import previous as standard_previous
@@ -48,6 +49,7 @@ def _old(name):
 
 
 def before_issuer_binding(name, data):
+    data = ratification_previous(ROOT / name, data)
     from dataset_source_history import source_native_previous
     data = source_native_previous(ROOT / name, data)
     if name == NAV_HEALTH_SCRIPT and hashlib.sha256(data).hexdigest() == NAV_HEALTH_SCRIPT_SHA256:
@@ -77,6 +79,7 @@ def previous(path, data):
         name = Path(path).resolve().relative_to(ROOT).as_posix()
     except ValueError:
         return data
+    data = ratification_previous(path, data)
     data = standard_previous(name, data)
     data = insights_admin_previous(name, data)
     row = manifest().get(name)
