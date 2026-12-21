@@ -83,11 +83,18 @@ def test_admin_e9_native_one_transaction_rollback_commit_and_reader(pg_dsn, monk
         pytest.skip("MF_TEST_DSN absent; native proof requires isolated PostgreSQL")
     batch, manifest, baseline, codes = _synthetic_inputs(monkeypatch)
     with psycopg.connect(pg_dsn, autocommit=True) as server:
-        server.execute("CREATE ROLE mfdata_admin LOGIN")
-        server.execute("CREATE ROLE mfdata_verified_reader LOGIN")
-        server.execute("CREATE ROLE mfdata_ingest LOGIN")
-        server.execute("CREATE DATABASE mfdataindia OWNER mfdata_admin")
+        roles = ("mfdata_admin", "mfdata_verified_reader", "mfdata_ingest")
+        if (server.execute("SELECT 1 FROM pg_roles WHERE rolname=ANY(%s)", (list(roles),)).fetchone() or
+                server.execute("SELECT 1 FROM pg_database WHERE datname='mfdataindia'").fetchone()):
+            pytest.fail("synthetic E9 DB/role names already present; no mutation attempted")
+        created_roles = []
+        created_db = False
         try:
+            for role in roles:
+                server.execute(f"CREATE ROLE {role} LOGIN")
+                created_roles.append(role)
+            server.execute("CREATE DATABASE mfdataindia OWNER mfdata_admin")
+            created_db = True
             dsn = make_conninfo(pg_dsn, dbname="mfdataindia")
             with psycopg.connect(dsn, autocommit=True, row_factory=dict_row) as db:
                 db.execute("CREATE SCHEMA mf")
@@ -130,5 +137,7 @@ def test_admin_e9_native_one_transaction_rollback_commit_and_reader(pg_dsn, monk
                 assert result["fields"] == 36 and result["unknown_dates"] == 23
                 assert db.execute("SELECT has_table_privilege('mf_e9.reviewed_factsheet_evidence','INSERT') AS allowed").fetchone()["allowed"] is False
         finally:
-            server.execute("DROP DATABASE IF EXISTS mfdataindia WITH (FORCE)")
-            server.execute("DROP ROLE IF EXISTS mfdata_verified_reader,mfdata_ingest,mfdata_admin")
+            if created_db:
+                server.execute("DROP DATABASE mfdataindia WITH (FORCE)")
+            for role in reversed(created_roles):
+                server.execute(f"DROP ROLE {role}")
