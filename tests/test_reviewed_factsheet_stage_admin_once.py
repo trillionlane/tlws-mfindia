@@ -144,6 +144,16 @@ def test_admin_stage_single_transaction_36_then_private_read(monkeypatch):
                 self.one = {"dataset_version": 152}
             elif "FROM mf.funds f" in sql:
                 self.all = current
+            elif "schema_nonowner_acl" in sql:
+                self.one = {"schema_owner": "mfdata_admin", "table_owner": "mfdata_admin",
+                            "reader_oid": "42", "schema_nonowner_acl": ["42:USAGE:false"],
+                            "table_nonowner_acl": ["42:SELECT:false"],
+                            "reader_usage": True, "reader_select": True,
+                            "reader_create": False, "reader_insert": False,
+                            "reader_update": False, "reader_delete": False,
+                            "reader_truncate": False, "reader_other_membership": False}
+                if getattr(self, "bad_acl", False):
+                    self.one["table_nonowner_acl"].append("99:SELECT:false")
             elif "INSERT INTO mf_e9.reviewed_factsheet_evidence" in sql:
                 key = (params["batch_sha256"], params["candidate_tlws_mf_id"], params["field"])
                 self.data[key] = params
@@ -174,3 +184,8 @@ def test_admin_stage_single_transaction_36_then_private_read(monkeypatch):
     )
     assert reader.transactions == 1
     assert verified["fields"] == 36 and verified["unknown_dates"] == 23
+    reader.bad_acl = True
+    with pytest.raises(ValueError, match="reader-only ACL"):
+        admin.verify_private_postcommit(
+            reader, b"batch", b"manifest", b"baseline", receipt
+        )

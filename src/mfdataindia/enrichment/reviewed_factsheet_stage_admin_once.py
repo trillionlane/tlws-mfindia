@@ -33,6 +33,32 @@ SELECT f.amfi_scheme_code, f.plan_type, f.plan_source, f.option_type,
  LIMIT 19
 """
 
+_ACL_SQL = """
+SELECT (SELECT nspowner::regrole::text FROM pg_namespace WHERE nspname='mf_e9') AS schema_owner,
+       (SELECT relowner::regrole::text FROM pg_class
+         WHERE oid='mf_e9.reviewed_factsheet_evidence'::regclass) AS table_owner,
+       (SELECT oid::text FROM pg_roles WHERE rolname='mfdata_verified_reader') AS reader_oid,
+       ARRAY(SELECT a.grantee::text || ':' || a.privilege_type || ':' || a.is_grantable::text
+               FROM pg_namespace n,
+                    LATERAL aclexplode(coalesce(n.nspacl, acldefault('n',n.nspowner))) a
+              WHERE n.nspname='mf_e9' AND a.grantee<>n.nspowner
+              ORDER BY 1) AS schema_nonowner_acl,
+       ARRAY(SELECT a.grantee::text || ':' || a.privilege_type || ':' || a.is_grantable::text
+               FROM pg_class c,
+                    LATERAL aclexplode(coalesce(c.relacl, acldefault('r',c.relowner))) a
+              WHERE c.oid='mf_e9.reviewed_factsheet_evidence'::regclass AND a.grantee<>c.relowner
+              ORDER BY 1) AS table_nonowner_acl,
+       has_schema_privilege('mfdata_verified_reader','mf_e9','USAGE') AS reader_usage,
+       has_schema_privilege('mfdata_verified_reader','mf_e9','CREATE') AS reader_create,
+       has_table_privilege('mfdata_verified_reader','mf_e9.reviewed_factsheet_evidence','SELECT') AS reader_select,
+       has_table_privilege('mfdata_verified_reader','mf_e9.reviewed_factsheet_evidence','INSERT') AS reader_insert,
+       has_table_privilege('mfdata_verified_reader','mf_e9.reviewed_factsheet_evidence','UPDATE') AS reader_update,
+       has_table_privilege('mfdata_verified_reader','mf_e9.reviewed_factsheet_evidence','DELETE') AS reader_delete,
+       has_table_privilege('mfdata_verified_reader','mf_e9.reviewed_factsheet_evidence','TRUNCATE') AS reader_truncate,
+       EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname <> 'mfdata_verified_reader'
+                 AND pg_has_role('mfdata_verified_reader',r.oid,'MEMBER')) AS reader_other_membership
+"""
+
 
 def _str(value: object) -> str | None:
     return None if value is None else str(value)
@@ -165,6 +191,17 @@ def verify_private_postcommit(conn, batch_raw: bytes, manifest_raw: bytes,
                 raise ValueError("E9 canonical version changed after commit")
             current = cur.execute(_CURRENT_SQL, (sorted(codes.values()),)).fetchall()
             _check_current(current, codes, expected)
+            acl = cur.execute(_ACL_SQL).fetchone()
+            reader_oid = acl.get("reader_oid") if acl else None
+            if (not reader_oid or acl["schema_owner"] != "mfdata_admin" or
+                    acl["table_owner"] != "mfdata_admin" or
+                    acl["schema_nonowner_acl"] != [reader_oid + ":USAGE:false"] or
+                    acl["table_nonowner_acl"] != [reader_oid + ":SELECT:false"] or
+                    acl["reader_usage"] is not True or acl["reader_select"] is not True or
+                    any(acl[k] is not False for k in (
+                        "reader_create", "reader_insert", "reader_update", "reader_delete",
+                        "reader_truncate", "reader_other_membership"))):
+                raise ValueError("E9 postcommit reader-only ACL differs")
             count = cur.execute(
                 "SELECT count(*) AS n FROM mf_e9.reviewed_factsheet_evidence"
             ).fetchone()
