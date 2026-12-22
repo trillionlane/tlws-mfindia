@@ -458,7 +458,7 @@ jobs:
             --concurrency=40 \
             --min=0 \
             --max=3 \
-            --timeout=60 \
+            --timeout=600 \
             --labels=product=mfdataindia,environment=dev,managed-by=github-actions \
             --quiet
           # A prior named rollout can pin default traffic to an older revision.
