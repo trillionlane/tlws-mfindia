@@ -29,7 +29,7 @@ IDENTITY = "dev-core-aclmeta-261022a"
 WORKER = "scripts/collect_core_access_metadata_dev.py"
 WORKER_SHA = "8e3d00a212b251487ec0f5d4061fbe1a74f27e59e4fae647026be64afae949ef"
 # RO-01 current source-attribution version; historical receipts remain consumed.
-SPEC_SHA = 'd8e22be40c9665f267a9ceb214313e1bab67d55069479c9c230df1183bfac63d'
+SPEC_SHA = 'b971b1bdb0d6b2487741805c719e52f8c765f2a15ad2b536dd2b3ee6e40182ac'
 INVENTORY_SHA = "abbdfa18ed7923669447dd077e30b91c89ab8da542a0cfe64582b8948c059eb1"
 STAGE = "core-access-metadata-not-acceptance"
 ARTIFACTS = Path("/Users/deviojha/projects/codex/artifacts")
