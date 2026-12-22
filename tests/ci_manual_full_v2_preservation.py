@@ -24,7 +24,8 @@ MODIFIED = frozenset({
 
 
 def previous(name, data):
-    data = ratification_previous(ROOT / name, data)
+    if name is not None:
+        data = ratification_previous(ROOT / name, data)
     data = header_previous(name, data)
     # Restore the exact five-caller successor before historical inverses.
     if name in {"scripts/private_read_invokers_dev.sh", "tests/test_private_read_invokers.py"}:
