@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from nav_history_header_preservation import MODIFIED, PLAN_PATH, PLAN_SHA, previous
+from family_query_ratification_history import previous as ratification_previous
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,7 +25,7 @@ def test_three_changed_files_restore_exact_parent_bytes():
     plan = json.loads(raw)
     assert set(plan["files"]) == MODIFIED
     for name, row in plan["files"].items():
-        current = (ROOT / name).read_bytes()
+        current = ratification_previous(ROOT / name, (ROOT / name).read_bytes())
         old = subprocess.check_output(["git", "show", BASE + ":" + name], cwd=ROOT)
         assert sha(current) == row["new_sha256"] and sha(old) == row["old_sha256"]
         assert previous(name, current) == old

@@ -25,6 +25,11 @@ def test_dev_deployment_promotes_latest_revision_without_dropping_named_tags() -
     assert 'gcloud run services update-traffic "$SERVICE_NAME"' in read_service_block
     assert "--to-latest" in read_service_block
     assert "--clear-tags" not in read_service_block
+    assert "--timeout=600" in read_service_block
+    assert "--timeout=60 \\" not in read_service_block
+
+    writer_block = workflow.split("      - name: Deploy private association writer disabled", 1)[1]
+    assert "--timeout=60" in writer_block
 
     reconcile_block = workflow.split(
         "      - name: Reconcile private service and immutable revision", 1

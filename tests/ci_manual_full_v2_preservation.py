@@ -6,6 +6,7 @@ import hashlib
 import json
 import stat
 from pathlib import Path
+from family_query_ratification_history import previous as ratification_previous
 from nav_history_header_preservation import previous as header_previous
 
 
@@ -23,6 +24,8 @@ MODIFIED = frozenset({
 
 
 def previous(name, data):
+    if name is not None:
+        data = ratification_previous(ROOT / name, data)
     data = header_previous(name, data)
     # Restore the exact five-caller successor before historical inverses.
     if name in {"scripts/private_read_invokers_dev.sh", "tests/test_private_read_invokers.py"}:
@@ -38,8 +41,9 @@ def previous(name, data):
         path = ROOT / name
         assert not path.is_symlink() and stat.S_ISREG(path.lstat().st_mode)
         assert bool(path.stat().st_mode & 0o111) == (row["mode"] == "100755")
-        assert len(path.read_bytes()) == row["new_bytes"]
-        assert hashlib.sha256(path.read_bytes()).hexdigest() == row["new_sha256"]
+        current = ratification_previous(path, path.read_bytes())
+        assert len(current) == row["new_bytes"]
+        assert hashlib.sha256(current).hexdigest() == row["new_sha256"]
         actual = hashlib.sha256(data).hexdigest()
         if actual == row["new_sha256"]:
             assert len(data) == row["new_bytes"]

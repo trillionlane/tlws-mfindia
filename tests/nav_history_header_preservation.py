@@ -6,6 +6,7 @@ import hashlib
 import json
 import stat
 from pathlib import Path
+from family_query_ratification_history import previous as ratification_previous
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,7 +32,7 @@ def previous(name, data):
     path = ROOT / name
     assert not path.is_symlink() and stat.S_ISREG(path.lstat().st_mode)
     assert bool(path.stat().st_mode & 0o111) == (row["mode"] == "100755")
-    assert hashlib.sha256(path.read_bytes()).hexdigest() == row["new_sha256"]
+    assert hashlib.sha256(ratification_previous(path, path.read_bytes())).hexdigest() == row["new_sha256"]
     if hashlib.sha256(data).hexdigest() == row["old_sha256"]:
         return data
     assert len(data) == row["new_bytes"]

@@ -4,6 +4,7 @@ import hashlib
 import json
 import subprocess
 from pathlib import Path
+from family_query_ratification_history import previous as ratification_previous
 
 import pytest
 
@@ -29,7 +30,7 @@ def test_five_invoker_successor_restores_only_exact_main_parent_bytes():
         "scripts/private_read_invokers_dev.sh", "tests/test_private_read_invokers.py"
     }
     for name in plan["files"]:
-        current = (ROOT / name).read_bytes()
+        current = ratification_previous(ROOT / name, (ROOT / name).read_bytes())
         old = subprocess.check_output(["git", "show", plan["base"] + ":" + name], cwd=ROOT)
         assert sha(current) == plan["files"][name]["new_sha256"]
         assert sha(old) == plan["files"][name]["old_sha256"]

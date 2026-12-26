@@ -340,6 +340,7 @@ def test_preflight_has_no_collection_or_image_calls():
 def test_sql_inventory_and_legacy_workflows_preserved():
     # Hashes are pinned from the approved base; no database/content read required.
     import hashlib
+    from family_query_ratification_history import FILES as RATIFIED_FILES
 
     repo = Path(__file__).resolve().parents[1]
     expected = {
@@ -348,7 +349,13 @@ def test_sql_inventory_and_legacy_workflows_preserved():
         ".github/workflows/rollout-verified-review-dev.yml": "8a383e4239a9b9dfd99d5b0836d7accc4594d229e90aa70cff6ba0ebf572624d",
     }
     for file, wanted in expected.items():
-        assert hashlib.sha256((repo / file).read_bytes()).hexdigest() == wanted
+        path = repo / file
+        actual = hashlib.sha256(path.read_bytes()).hexdigest()
+        if file in RATIFIED_FILES:
+            successor, parent = RATIFIED_FILES[file]
+            assert actual == successor and wanted == parent
+        else:
+            assert actual == wanted
     workflow = (
         repo / ".github/workflows/capture-fl03-baseline-wif-dev.yml"
     ).read_text()
