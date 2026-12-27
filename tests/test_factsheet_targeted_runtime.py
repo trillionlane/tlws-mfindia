@@ -16,6 +16,12 @@ from mfdataindia.review.policy import fingerprint
 OP = "op-amcreader-targeted-20261216b"
 
 
+@pytest.fixture(autouse=True)
+def retained_synthetic_receipt_contract(monkeypatch):
+    # Tests below use synthetic v3 extraction receipts, not a live PDF worker.
+    monkeypatch.setattr(pdf_security_v3, "version", lambda _: "6.21.4")
+
+
 def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 

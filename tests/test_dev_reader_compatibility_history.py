@@ -6,6 +6,7 @@ import subprocess
 import pytest
 import yaml
 
+from pypdf72_source_history import previous as _pypdf72_previous
 from dev_reader_compatibility_history import manifest, previous
 from dataset_source_history import previous as dataset_previous
 from tag_deploy_traffic_history import previous as traffic_previous
@@ -27,7 +28,7 @@ def test_only_explicit_current_sources_restore_whole_base_bytes():
     for name, recipe in doc['modified'].items():
         raw = dataset_previous(
             ROOT / name,
-            traffic_previous(ROOT / name, (ROOT / name).read_bytes()),
+            traffic_previous(ROOT / name, _pypdf72_previous(ROOT / name, (ROOT / name).read_bytes())),
         )
         old = subprocess.check_output(['git', 'show', BASE + ':' + name], cwd=ROOT)
         assert previous(ROOT / name, raw) == old
@@ -41,7 +42,7 @@ def test_only_explicit_current_sources_restore_whole_base_bytes():
 def test_actual_workflow_adds_only_two_smokes_to_existing_step_without_gate_changes():
     relative = '.github/workflows/verify.yml'
     before = yaml.load(subprocess.check_output(['git', 'show', BASE + ':' + relative], cwd=ROOT), Loader=yaml.BaseLoader)
-    after = yaml.load(dataset_previous(ROOT / relative, (ROOT / relative).read_bytes()), Loader=yaml.BaseLoader)
+    after = yaml.load(dataset_previous(ROOT / relative, _pypdf72_previous(ROOT / relative, (ROOT / relative).read_bytes())), Loader=yaml.BaseLoader)
     steps = after['jobs']['verify']['steps']
     step = next(s for s in steps if s.get('id') == 'original_34')
     old = next(s for s in before['jobs']['verify']['steps'] if s.get('id') == 'original_34')

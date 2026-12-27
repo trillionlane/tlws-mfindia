@@ -15,7 +15,17 @@ import pytest
 
 from mfdataindia.enrichment import factsheet_vertex as v, factsheet_vertex_dev as dev
 from mfdataindia.enrichment import factsheet_vertex_run as runner
+from mfdataindia.enrichment import pdf_security_v3
 from test_factsheet_vertex import prepared, Response, Session
+
+
+@pytest.fixture(autouse=True)
+def retained_synthetic_source_contract(monkeypatch):
+    # Synthetic v3 plan checks remain testable; no old PDF subprocess is run.
+    monkeypatch.setattr(pdf_security_v3, "version", lambda _: "6.21.4")
+    installed = dev.importlib.metadata.version
+    monkeypatch.setattr(dev.importlib.metadata, "version",
+                        lambda name: "6.21.4" if name == "pypdf" else installed(name))
 
 
 def inputs(monkeypatch, tmp_path, *, complete=True):

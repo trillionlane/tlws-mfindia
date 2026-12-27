@@ -7,6 +7,7 @@ import pytest
 
 from family_query_ratification_history import FILES, ROOT, previous
 from pypdf_patch_preservation import restore_pypdf_parent
+from pypdf72_source_history import previous as pypdf72_previous
 
 
 def test_exact_successor_bytes_restore_to_admitted_parent():
@@ -33,7 +34,7 @@ def test_exact_successor_bytes_restore_to_admitted_parent():
         "tests/test_private_read_invokers.py",
     }
     for name, (successor_sha, parent_sha) in FILES.items():
-        raw = (ROOT / name).read_bytes()
+        raw = pypdf72_previous(ROOT / name, (ROOT / name).read_bytes())
         assert hashlib.sha256(raw).hexdigest() == successor_sha
         assert hashlib.sha256(previous(ROOT / name, raw)).hexdigest() == parent_sha
 

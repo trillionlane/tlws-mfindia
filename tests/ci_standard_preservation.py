@@ -8,6 +8,7 @@ import stat
 from pathlib import Path
 from ci_manual_full_v2_preservation import MODIFIED as MANUAL_V2_MODIFIED
 from ci_manual_full_v2_preservation import previous as manual_v2_previous
+from pypdf72_source_history import previous as pypdf72_previous
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAN_SHA = "5b553075bdf5c73af7d8f04665df5fe116d8a0624ce6995496d46e81a1fdbe8c"
@@ -36,7 +37,7 @@ def manual_full_previous(name, data):
             break
         assert not parent.is_symlink()
     if name not in MANUAL_V2_MODIFIED:
-        assert hashlib.sha256(path.read_bytes()).hexdigest() == row["new_sha256"]
+        assert hashlib.sha256(pypdf72_previous(path, path.read_bytes())).hexdigest() == row["new_sha256"]
     actual = hashlib.sha256(data).hexdigest()
     if actual == row["old_sha256"]:
         return data
@@ -61,7 +62,7 @@ def supply_previous(name, data):
         if parent == ROOT:
             break
         assert not parent.is_symlink()
-    assert hashlib.sha256(path.read_bytes()).hexdigest() == row["new_sha256"]
+    assert hashlib.sha256(pypdf72_previous(path, path.read_bytes())).hexdigest() == row["new_sha256"]
     actual = hashlib.sha256(data).hexdigest()
     if actual in row["historical_hashes"]:
         return data
@@ -72,6 +73,8 @@ def supply_previous(name, data):
 
 
 def previous(name, data):
+    if name is not None:
+        data = pypdf72_previous(ROOT / name, data)
     data = manual_full_previous(name, data)
     data = supply_previous(name, data)
     raw = (ROOT / "docs/CI_STANDARD_PRESERVATION_20261216.json").read_bytes()

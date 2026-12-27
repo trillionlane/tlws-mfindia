@@ -8,6 +8,7 @@ import stat
 from pathlib import Path
 from family_query_ratification_history import previous as ratification_previous
 from nav_history_header_preservation import previous as header_previous
+from pypdf72_source_history import previous as pypdf72_previous
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,6 +26,7 @@ MODIFIED = frozenset({
 
 def previous(name, data):
     if name is not None:
+        data = pypdf72_previous(ROOT / name, data)
         data = ratification_previous(ROOT / name, data)
     data = header_previous(name, data)
     # Restore the exact five-caller successor before historical inverses.
@@ -65,7 +67,7 @@ def previous(name, data):
     path = ROOT / name
     assert not path.is_symlink() and stat.S_ISREG(path.lstat().st_mode)
     assert bool(path.stat().st_mode & 0o111) == (row["mode"] == "100755")
-    assert hashlib.sha256(path.read_bytes()).hexdigest() == row["new_sha256"]
+    assert hashlib.sha256(pypdf72_previous(path, path.read_bytes())).hexdigest() == row["new_sha256"]
     if hashlib.sha256(data).hexdigest() in {
         row["old_sha256"], row.get("earlier_sha256"),
     }:

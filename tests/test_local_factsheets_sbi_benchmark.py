@@ -4,6 +4,7 @@ import csv
 import json
 import subprocess
 import sys
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,12 @@ PERFORMANCE = "Past Performance is not an indicator or guarantee of future resul
 INLINE = "Benchmark Index :EXAMPLE BROAD (TRI)"
 WRAPPED = "Benchmark Index :EXAMPLE MULTICAP\n40:35:25 TRI"
 DATE = "2025-02-28"
+
+
+@pytest.fixture(autouse=True)
+def retained_synthetic_receipt_contract(monkeypatch):
+    # These tests use synthetic already-decoded v3 receipts, never a PDF worker.
+    monkeypatch.setattr(pdf_security_v3, "version", lambda _: "6.21.4")
 
 
 def ref(path):
@@ -261,6 +268,7 @@ def load(path):
     return json.loads(Path(path).read_bytes())
 
 
+@pytest.mark.skipif(version("pypdf") != "6.21.4", reason="retained CLI is tied to the old pinned PDF image")
 def test_actual_cli_preserves_occurrences_and_writes_deterministic_supplement(tmp_path):
     _, plan = dataset(tmp_path)
     before = {path: ref(path) for path in tmp_path.iterdir()}

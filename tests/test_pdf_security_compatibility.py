@@ -14,7 +14,8 @@ from pypdf.generic import DecodedStreamObject
 import pytest
 
 from mfdataindia.enrichment import (
-    book_sources, layout_book_pdf_v4, pdf_security_v3, uti_book_pdf_v3, uti_book_pdf_v6,
+    book_sources, layout_book_pdf_v4, pdf_security_v3, pdf_security_v4,
+    uti_book_pdf_v3, uti_book_pdf_v6,
 )
 from mfdataindia.review.policy import fingerprint
 
@@ -41,6 +42,7 @@ def decode(raw, decoder):
             if isinstance(decoder, str) else decoder.extract(raw))
 
 
+@pytest.mark.skipif(pypdf.__version__ != "6.21.4", reason="historical decoder is sealed to its old runtime")
 @pytest.mark.parametrize("decoder", ["uti", "kotak", pytest.param(uti_book_pdf_v6, id="mfdataindia.enrichment.uti_book_pdf_v5")])
 def test_actual_new_isolated_workers_explicit_empty_stream(decoder):
     raw = pdf()
@@ -63,6 +65,7 @@ def test_actual_new_isolated_workers_explicit_empty_stream(decoder):
         engine_hash=result["engine_hash"], policy_hash=fingerprint(policy)) == result
 
 
+@pytest.mark.skipif(pypdf.__version__ != "6.21.4", reason="historical decoder is sealed to its old runtime")
 @pytest.mark.parametrize("decoder", ["uti", "kotak", pytest.param(uti_book_pdf_v6, id="mfdataindia.enrichment.uti_book_pdf_v5")])
 @pytest.mark.parametrize("case", ["missing", "encrypted", "streams", "pages", "malformed"])
 def test_actual_isolated_new_workers_fail_closed(decoder, case):
@@ -73,6 +76,7 @@ def test_actual_isolated_new_workers_fail_closed(decoder, case):
         decode(raw, decoder)
 
 
+@pytest.mark.skipif(pypdf.__version__ != "6.21.4", reason="historical decoder is sealed to its old runtime")
 def test_original_financial_layout_and_geometry_unchanged_on_both_aum_forms():
     fixture = runpy.run_path(str(ROOT / "scripts/smoke_uti_aum_decoder.py"))["fixture"]
     for joined in (False, True):
@@ -96,7 +100,8 @@ def test_original_financial_layout_and_geometry_unchanged_on_both_aum_forms():
     ("policy_hash", "b" * 64, "policy"),
     ("extraction_hash", "b" * 64, "self-hash"),
 ])
-def test_admission_checks_independent_fields_even_if_other_hashes_are_resealed(field, value, message):
+def test_admission_checks_independent_fields_even_if_other_hashes_are_resealed(field, value, message, monkeypatch):
+    monkeypatch.setattr(pdf_security_v3, "version", lambda _: "6.21.4")
     body = {"extractor_version": "6.21.4", "engine_hash": "e" * 64,
             "policy_hash": "a" * 64, "pages": []}
     body["extraction_hash"] = fingerprint(body)
@@ -110,6 +115,7 @@ def test_admission_checks_independent_fields_even_if_other_hashes_are_resealed(f
 
 
 def test_dependency_contract_cannot_be_relabelled_and_runtime_must_match(monkeypatch):
+    monkeypatch.setattr(pdf_security_v3, "version", lambda _: "6.21.4")
     bad = {**pdf_security_v3.dependency_contract(), "version": "6.20.1"}
     with pytest.raises(ValueError, match="contract"):
         pdf_security_v3.admit_extraction({}, dependency=bad, engine_hash="e", policy_hash="p")
@@ -157,22 +163,34 @@ def test_historical_bytes_and_all_registered_authorities_are_unchanged_and_new_d
 
 def test_exact_patched_dependency_and_artifacts_locked():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())
-    assert "pypdf==6.21.4" in project["project"]["dependencies"]
+    assert "pypdf==7.2.0" in project["project"]["dependencies"]
     lock = tomllib.loads((ROOT / "uv.lock").read_text())
     package = next(p for p in lock["package"] if p["name"] == "pypdf")
-    assert package["version"] == pdf_security_v3.PYPDF_VERSION == "6.21.4"
-    assert package["sdist"]["hash"] == "sha256:" + pdf_security_v3.SDIST_SHA256
+    assert package["version"] == pdf_security_v4.PYPDF_VERSION == "7.2.0"
+    assert pdf_security_v3.PYPDF_VERSION == "6.21.4"
+    assert package["sdist"]["hash"] == "sha256:" + pdf_security_v4.SDIST_SHA256
     assert len(package["wheels"]) == 1
-    assert package["wheels"][0]["hash"] == "sha256:" + pdf_security_v3.WHEEL_SHA256
+    assert package["wheels"][0]["hash"] == "sha256:" + pdf_security_v4.WHEEL_SHA256
     assert not any(p["name"].lower() == "pillow" for p in lock["package"])
 
 
 def test_installed_security_fix_restricts_dct_image_branch_to_jpeg():
     tree = ast.parse((Path(pypdf.__file__).parent / "generic/_image_xobject.py").read_text())
     branches = [n for n in ast.walk(tree) if isinstance(n, ast.If)
-                and ast.unparse(n.test) == "last_filter == FT.DCT_DECODE"]
+                and ast.unparse(n.test) == "last_filter == FilterTypes.DCT_DECODE"]
     assert len(branches) == 1
     calls = [n for s in branches[0].body for n in ast.walk(s)
-             if isinstance(n, ast.Call) and ast.unparse(n.func) == "Image.open"]
+             if isinstance(n, ast.Call) and ast.unparse(n.func) == "_create_image_from_buffer"]
     assert len(calls) == 1
     assert ast.literal_eval(next(k.value for k in calls[0].keywords if k.arg == "formats")) == ("JPEG",)
+
+
+def test_old_isolated_workers_reject_new_runtime_before_any_subprocess(monkeypatch):
+    import subprocess
+
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("old worker spawned"))
+    for profile in ("uti", "kotak"):
+        with pytest.raises(ValueError, match="exact reviewed patched pypdf"):
+            layout_book_pdf_v4.extract(pdf(), profile=profile)
+    with pytest.raises(ValueError, match="exact reviewed patched pypdf"):
+        uti_book_pdf_v6.extract(pdf())

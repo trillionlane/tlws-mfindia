@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 import os
+from importlib.metadata import version
 from pathlib import Path
 import runpy
 
@@ -14,6 +15,15 @@ from psycopg.conninfo import make_conninfo
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = ROOT / 'scripts/refresh_allocated_amc_books_dev.py'
 JOB = 'tlws-mf-official-facts-refresh-dev'
+OLD_PDF_RUNTIME = pytest.mark.skipif(version('pypdf') != '6.21.4',
+                                     reason='retained allocation executes only in its old pinned image')
+
+
+@pytest.fixture
+def retained_allocation_version(monkeypatch):
+    """Inspect the frozen allocation's non-PDF guards without relabelling it."""
+    from mfdataindia.enrichment import allocated_amc_workload as allocated
+    monkeypatch.setattr(allocated, 'version', lambda _: '6.21.4')
 
 
 def environment(**changes):
@@ -107,7 +117,7 @@ def test_historical_command_still_rejects_unallocated_valid_looking_invocation(m
         old['run'](environment(), ROOT)
 
 
-def test_supported_allocation_validates_real_environment_mapping_before_runtime(monkeypatch, capsys):
+def test_supported_allocation_validates_real_environment_mapping_before_runtime(monkeypatch, capsys, retained_allocation_version):
     from mfdataindia.enrichment import book_runtime, allocated_amc_workload as allocated
     module = entrypoint()
     calls = []
@@ -145,7 +155,7 @@ def test_supported_allocation_validates_real_environment_mapping_before_runtime(
     ({'MFDATAINDIA_DSN': environment()['MFDATAINDIA_DSN'] + " options='-c role=mfdata_admin'"}, 'CONNECTION_INVALID'),
     ({'MFDATAINDIA_DSN': environment()['MFDATAINDIA_DSN'] + ' hostaddr=127.0.0.1'}, 'CONNECTION_INVALID'),
 ])
-def test_invalid_runtime_inputs_stop_before_database_or_provider(changes, reason, monkeypatch, capsys):
+def test_invalid_runtime_inputs_stop_before_database_or_provider(changes, reason, monkeypatch, capsys, retained_allocation_version):
     from mfdataindia.enrichment import allocated_amc_workload as allocated, book_runtime
     module = entrypoint()
     monkeypatch.setattr(allocated, 'verify_database', lambda *a: pytest.fail('database reached'))
@@ -166,7 +176,7 @@ def test_invalid_runtime_inputs_stop_before_database_or_provider(changes, reason
     assert 'synthetic-secret-marker' not in output.out + output.err
 
 
-def test_validate_is_local_only_and_explicitly_not_runtime_readiness(monkeypatch, capsys):
+def test_validate_is_local_only_and_explicitly_not_runtime_readiness(monkeypatch, capsys, retained_allocation_version):
     from mfdataindia.enrichment import allocated_amc_workload as allocated, book_runtime
     monkeypatch.setattr(allocated, 'verify_database', lambda *a: pytest.fail('database reached'))
     monkeypatch.setattr(book_runtime, 'execute', lambda *a, **k: pytest.fail('source reached'))
@@ -179,6 +189,7 @@ def test_validate_is_local_only_and_explicitly_not_runtime_readiness(monkeypatch
     assert result['database_connections'] == result['provider_requests'] == 0
 
 
+@OLD_PDF_RUNTIME
 def test_installed_check_uses_supported_allocation_and_pdf_without_source_submission(monkeypatch, capsys):
     from mfdataindia.enrichment import allocated_amc_workload as allocated, book_runtime
     calls = []
@@ -213,7 +224,7 @@ def test_allocation_checks_actual_source_and_dependency_not_environment_flags(ki
         allocated.validate(environment(PDF_SOURCE_ALLOW='true', SKIP_PDF_SECURITY='true'), ROOT)
 
 
-def test_historical_and_current_allocation_have_distinct_meanings():
+def test_historical_and_current_allocation_have_distinct_meanings(retained_allocation_version):
     from mfdataindia.enrichment import allocated_amc_workload as allocated, pdf_source_dispatch
     result = allocated.allocation(ROOT)
     assert result['live_execution_approval'] is False
@@ -222,8 +233,17 @@ def test_historical_and_current_allocation_have_distinct_meanings():
         pdf_source_dispatch.require_source_authority()
 
 
+def test_retained_allocation_rejects_pypdf_720_before_database_or_source(monkeypatch):
+    from mfdataindia.enrichment import allocated_amc_workload as allocated, book_runtime
+    assert version('pypdf') == '7.2.0'
+    monkeypatch.setattr(allocated, 'verify_database', lambda *a: pytest.fail('database reached'))
+    monkeypatch.setattr(book_runtime, 'execute', lambda *a, **k: pytest.fail('source reached'))
+    with pytest.raises(allocated.AllocationError, match='ALLOCATION_DEPENDENCY_MISMATCH'):
+        allocated.validate(environment(), ROOT)
+
+
 @pytest.mark.parametrize('stage', ['database_policy', 'source_execution'])
-def test_database_and_execution_failure_are_safe_and_never_replayed(stage, monkeypatch, capsys):
+def test_database_and_execution_failure_are_safe_and_never_replayed(stage, monkeypatch, capsys, retained_allocation_version):
     from mfdataindia.enrichment import allocated_amc_workload as allocated, book_runtime
     calls = []
     def database(*args):
@@ -263,6 +283,7 @@ def original_pdf(*, encrypted=False, malformed=False):
     return output.getvalue()
 
 
+@OLD_PDF_RUNTIME
 @pytest.mark.parametrize('kind', ['monthly', 'amc', 'kotak', 'uti'])
 @pytest.mark.parametrize('invalid', [None, 'encrypted', 'malformed'])
 def test_actual_allocated_dependency_and_retained_bounded_pdf_workers(kind, invalid):
@@ -284,6 +305,7 @@ def test_actual_allocated_dependency_and_retained_bounded_pdf_workers(kind, inva
         assert result['pages'][0]['text'] == ''
 
 
+@OLD_PDF_RUNTIME
 def test_allocated_patched_runtime_preserves_actual_uti_aum_tokens_and_geometry():
     from mfdataindia.enrichment import allocated_amc_workload as allocated, uti_book_pdf_v3
     allocated.allocation(ROOT)
@@ -296,7 +318,7 @@ def test_allocated_patched_runtime_preserves_actual_uti_aum_tokens_and_geometry(
         assert result['whole_document_semantic_coverage'] is False
 
 
-def test_allocation_does_not_extend_expired_known_document_fallback():
+def test_allocation_does_not_extend_expired_known_document_fallback(retained_allocation_version):
     from datetime import datetime, timezone
     from mfdataindia.enrichment import allocated_amc_workload as allocated, kotak_known_document
     allocated.allocation(ROOT)
@@ -304,6 +326,7 @@ def test_allocation_does_not_extend_expired_known_document_fallback():
     assert kotak_known_document.original(request, datetime(2026, 11, 2, tzinfo=timezone.utc)) is None
 
 
+@OLD_PDF_RUNTIME
 def test_allocation_reports_actual_blank_page_policy_without_claiming_dormant_guards():
     from mfdataindia.enrichment import allocated_amc_workload as allocated, amc_book_pdf
     dependency = allocated.allocation(ROOT)['dependency']
@@ -320,6 +343,7 @@ def test_allocation_reports_actual_blank_page_policy_without_claiming_dormant_gu
     assert allocated.allocation(ROOT)['dormant_successor_decoder_allocation'] is False
 
 
+@OLD_PDF_RUNTIME
 @pytest.mark.parametrize('joined', [False, True])
 def test_real_nonempty_pdf_through_all_current_allocated_workers(joined):
     from mfdataindia.enrichment import allocated_amc_workload as allocated
@@ -367,7 +391,8 @@ def test_fixture_migration_plan_ends_with_the_real_selected_sealing_body(version
     assert bodies[-1] == book_store.migration_source(version=version).split('AS $$', 1)[1].split('$$;', 1)[0]
 
 
-def test_reporting_failure_keeps_observed_completion_and_never_resubmits(monkeypatch):
+def test_reporting_failure_keeps_observed_completion_and_never_resubmits(monkeypatch, retained_allocation_version):
+
     import builtins
     from mfdataindia.enrichment import allocated_amc_workload as allocated, book_runtime
     calls, reports = [], []

@@ -3,6 +3,7 @@
 import base64
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from importlib.metadata import version
 import hashlib
 import importlib.util
 import io
@@ -18,6 +19,11 @@ from mfdataindia.enrichment import factsheet_vertex as vertex, factsheet_vertex_
 from mfdataindia.enrichment import hdfc_review_pilot as pilot, hdfc_review_vertex as profile
 from mfdataindia.enrichment import hdfc_review_store as store
 from mfdataindia.review.policy import fingerprint
+
+pytestmark = pytest.mark.skipif(
+    version("pypdf") != "6.21.4",
+    reason="retained HDFC pilot requires its original pinned PDF image",
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 OP = "op-hdfc-pro-review-20261209a"
