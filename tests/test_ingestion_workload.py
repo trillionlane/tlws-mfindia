@@ -6,11 +6,18 @@ from pathlib import Path
 import pytest
 
 from mfdataindia.enrichment import ingestion_workload as workload, book_sources, book_store
+from mfdataindia.enrichment import allocated_amc_workload as retained_allocation
 from mfdataindia.enrichment import sbi_book_sources_v2 as sbi_sources
 from mfdataindia.enrichment import sbi_book_store_v2 as sbi_store
 from test_allocated_amc_workload import environment
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def retained_allocation_for_pure_contract_tests(monkeypatch):
+    """Exercise frozen v6 mechanics without admitting them on the new image."""
+    monkeypatch.setattr(retained_allocation, 'version', lambda _: '6.21.4')
 
 
 def entrypoint():

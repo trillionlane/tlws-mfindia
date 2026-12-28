@@ -1,6 +1,7 @@
 """Physical column identity/grouping without network or filesystem writes."""
 
 from types import SimpleNamespace
+from importlib.metadata import version
 import hashlib
 import io
 
@@ -93,5 +94,9 @@ def test_versioned_security_decoder_rejects_missing_content_stream():
     writer.add_blank_page(width=200, height=200)
     output = io.BytesIO()
     writer.write(output)
-    with pytest.raises(ValueError, match="layout book decoder failed"):
+    reason = (
+        "layout book decoder failed" if version("pypdf") == "6.21.4"
+        else "exact reviewed patched pypdf runtime required"
+    )
+    with pytest.raises(ValueError, match=reason):
         uti_book_pdf_v6.extract(output.getvalue())

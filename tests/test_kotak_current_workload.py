@@ -10,6 +10,12 @@ from test_allocated_amc_workload import environment
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.fixture(autouse=True)
+def retained_allocation_for_pure_contract_tests(monkeypatch):
+    """Exercise frozen Kotak mechanics without admitting them on the new image."""
+    monkeypatch.setattr(prior, 'version', lambda _: '6.21.4')
+
+
 def entrypoint():
     spec = importlib.util.spec_from_file_location('kotak_current_entry', ROOT/'scripts/refresh_kotak_current_dev.py')
     module = importlib.util.module_from_spec(spec)

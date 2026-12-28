@@ -5,6 +5,7 @@ import io
 import json
 import subprocess
 import sys
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -144,6 +145,7 @@ def decoded(output, name):
     return json.loads((output / name).read_bytes())
 
 
+@pytest.mark.skipif(version("pypdf") != "6.21.4", reason="retained Kotak v4 decoder requires old pinned PDF image")
 def test_actual_cli_decoder_selection_output_and_frozen_v1_bytes(tmp_path):
     raw = pdf(
         [DATE],
@@ -279,8 +281,10 @@ def test_wrong_overlays_never_dispatch_kotak_decoder(tmp_path, monkeypatch, chan
         ("wrong issuer claim", "KOTAK_REPORT_ISSUER_MISSING_OR_AMBIGUOUS"),
         ("too many pages", "KOTAK_V4_BOUNDED_DECODER_FAILURE"),
         ("runtime", "KOTAK_V4_BOUNDED_DECODER_FAILURE"),
-        ("ambiguous date", "KOTAK_FIRST_PAGE_REPORTING_DATE_UNAVAILABLE"),
-        ("only non-detail", "KOTAK_NO_SUPPORTED_DETAIL"),
+        pytest.param("ambiguous date", "KOTAK_FIRST_PAGE_REPORTING_DATE_UNAVAILABLE",
+                     marks=pytest.mark.skipif(version("pypdf") != "6.21.4", reason="retained Kotak v4 decoder unavailable")),
+        pytest.param("only non-detail", "KOTAK_NO_SUPPORTED_DETAIL",
+                     marks=pytest.mark.skipif(version("pypdf") != "6.21.4", reason="retained Kotak v4 decoder unavailable")),
     ],
 )
 def test_fail_closed_book_dispositions(tmp_path, monkeypatch, fault, state):
@@ -336,6 +340,10 @@ def test_bad_text_hash_and_failed_receipt_link(tmp_path, monkeypatch):
 @pytest.mark.skipif(
     sys.platform != "linux", reason="RLIMIT_AS is enforced only on Linux"
 )
+@pytest.mark.skipif(
+    version("pypdf") != pdf_security_v3.PYPDF_VERSION,
+    reason="retained Kotak RLIMIT proof requires its exact reviewed runtime",
+)
 def test_actual_kotak_worker_sets_native_linux_address_space_limit():
     program = """
 import resource, sys
@@ -360,3 +368,31 @@ assert seen == [(1024**3, 1024**3)]
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["document_pages"] == 1
+
+
+@pytest.mark.skipif(
+    version("pypdf") == pdf_security_v3.PYPDF_VERSION,
+    reason="different-runtime rejection applies only outside retained runtime",
+)
+def test_actual_kotak_worker_rejects_unallocated_runtime_before_limits():
+    program = """
+import resource, sys
+from mfdataindia.enrichment._layout_book_pdf_worker_v4 import main
+seen = []
+resource.setrlimit = lambda *args: seen.append(args)
+sys.argv = ['', 'kotak']
+try:
+    main()
+except ValueError as error:
+    assert str(error) == 'exact reviewed patched pypdf runtime required'
+    assert seen == []
+    print('RETAINED_RUNTIME_REJECTED_BEFORE_LIMITS')
+else:
+    raise AssertionError('unallocated runtime accepted')
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", program],
+        input=pdf([DATE]), capture_output=True, timeout=10, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == b"RETAINED_RUNTIME_REJECTED_BEFORE_LIMITS"

@@ -3,6 +3,7 @@
 from copy import deepcopy
 import hashlib
 import json
+from importlib.metadata import version
 
 import pytest
 from pydantic import ValidationError
@@ -201,6 +202,7 @@ def test_diagnostic_field_allowlist_is_exact_deduplicated_and_copied():
 
 
 @pytest.mark.parametrize("fail_stop_write", [False, True])
+@pytest.mark.skipif(version("pypdf") != "6.21.4", reason="retained PDF pilot requires old pinned image")
 def test_actual_main_and_durable_receipt_keep_400_and_ambiguity_without_replay(
     monkeypatch, tmp_path, capsys, fail_stop_write
 ):

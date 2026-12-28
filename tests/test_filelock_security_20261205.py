@@ -9,6 +9,7 @@ import sys
 import tomllib
 
 from filelock import FileLock
+from pypdf72_source_history import previous as before_pypdf72
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "dd6e71c606089b94a4d0ebb95464c760bbf8cc98"
@@ -16,7 +17,7 @@ BASE = "dd6e71c606089b94a4d0ebb95464c760bbf8cc98"
 
 def test_only_filelock_distribution_changes_and_all_other_pins_are_preserved():
     old = tomllib.loads(subprocess.check_output(["git", "show", BASE + ":uv.lock"], cwd=ROOT).decode())
-    new = tomllib.loads((ROOT / "uv.lock").read_text())
+    new = tomllib.loads(before_pypdf72(ROOT / "uv.lock", (ROOT / "uv.lock").read_bytes()).decode())
     old_packages = {p["name"]: p for p in old.pop("package")}
     new_packages = {p["name"]: p for p in new.pop("package")}
     before, after = old_packages.pop("filelock"), new_packages.pop("filelock")
@@ -27,7 +28,7 @@ def test_only_filelock_distribution_changes_and_all_other_pins_are_preserved():
     assert "dependencies" not in before and "dependencies" not in after
     assert after["sdist"]["hash"] == "sha256:91d2427a74e2a5e78a1c94fc348dc8803b5f3f64dc5d6e6bab10bad29278650f"
     assert [p["hash"] for p in after["wheels"]] == ["sha256:a03c1dac54ffe24bd0e8478b37aa19d8f89186a9ccc90e2acac88ad809deb3b3"]
-    assert (ROOT / "pyproject.toml").read_bytes() == subprocess.check_output(
+    assert before_pypdf72(ROOT / "pyproject.toml", (ROOT / "pyproject.toml").read_bytes()) == subprocess.check_output(
         ["git", "show", BASE + ":pyproject.toml"], cwd=ROOT
     )
 
@@ -52,7 +53,7 @@ def test_dependency_history_is_exact_finite_and_never_accepts_tampered_bytes(tmp
     assert FILELOCK_BASE == BASE
     assert set(FILELOCK_FILES) == {"uv.lock", "tests/test_dependency_security_20261024.py"}
     for name, (current_hash, old_hash) in FILELOCK_FILES.items():
-        current = (ROOT / name).read_bytes()
+        current = before_pypdf72(ROOT / name, (ROOT / name).read_bytes())
         old = subprocess.check_output(["git", "show", BASE + ":" + name], cwd=ROOT)
         assert hashlib.sha256(current).hexdigest() == current_hash
         assert hashlib.sha256(old).hexdigest() == old_hash
@@ -102,7 +103,7 @@ def test_dependency_history_survives_squash_without_pr_objects(tmp_path):
     spec.loader.exec_module(history)
     history.ROOT = repo
     for name, (current_hash, old_hash) in history.FILELOCK_FILES.items():
-        current = (ROOT / name).read_bytes()
+        current = before_pypdf72(ROOT / name, (ROOT / name).read_bytes())
         assert hashlib.sha256(current).hexdigest() == current_hash
         restored = history.previous(name, current)
         assert hashlib.sha256(restored).hexdigest() == old_hash

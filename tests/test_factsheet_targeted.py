@@ -15,6 +15,13 @@ HEADING = "Synthetic Flexi Fund"
 AUM = "AUM as on 30th Nov. 2098: " + chr(96) + " 568.35 crore"
 
 
+@pytest.fixture(autouse=True)
+def retained_pdf_contract(monkeypatch):
+    # These tests pass synthetic v3 receipts through the old candidate schema.
+    # They do not execute a 6.21.4 worker or admit it on the installed runtime.
+    monkeypatch.setattr(pdf_security_v3, "version", lambda _: "6.21.4")
+
+
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 

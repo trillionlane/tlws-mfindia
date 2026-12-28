@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from family_query_ratification_history import previous as ratification_previous
+from pypdf72_source_history import previous as pypdf72_previous
 from ro01_historical_source import historical_parent
 from tag_deploy_traffic_history import previous as traffic_previous
 
@@ -21,6 +22,7 @@ assert not PATCH_MODIFIED & PATCH_ADDED
 
 def restore_pypdf_parent(path, data):
     assert type(data) is bytes
+    data = pypdf72_previous(path, data)
     try:
         name = Path(path).resolve().relative_to(ROOT).as_posix()
     except ValueError:

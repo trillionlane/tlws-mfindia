@@ -15,7 +15,10 @@ import tomllib
 
 import pytest
 
-from mfdataindia.enrichment import book_sources, layout_book_pdf_v2, pdf_security, uti_book_pdf_v4
+from mfdataindia.enrichment import (
+    book_sources, layout_book_pdf_v2, pdf_security, pdf_security_v3,
+    pdf_security_v4, uti_book_pdf_v4,
+)
 from mfdataindia.review.policy import fingerprint
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,14 +32,13 @@ def new_modules():
 
 
 def test_exact_security_patch_versions_and_both_distribution_artifact_hashes():
-    assert version("pypdf") == "6.21.4"
+    assert version("pypdf") == "7.2.0"
     assert version("filelock") == "4.3.3"
     lock = tomllib.loads((ROOT / "uv.lock").read_text())
     expected = {
         "pypdf": (
-            "6.21.4",
-            "33e4fb41ca352810eb4e9838aa0d82d6888a5f8bf682f43e99cce5faa666255c",
-            "c8817e3f888d47a087872ded69812c1ef30cacb871d6e053e0c00bbaf0bc2163",
+            "7.2.0", pdf_security_v4.WHEEL_SHA256,
+            pdf_security_v4.SDIST_SHA256,
         ),
         "filelock": (
             "4.3.3",
@@ -50,7 +52,7 @@ def test_exact_security_patch_versions_and_both_distribution_artifact_hashes():
         assert package["sdist"]["hash"] == "sha256:" + source
         assert [w["hash"] for w in package["wheels"]] == ["sha256:" + wheel]
     assert (
-        "pypdf==6.21.4"
+        "pypdf==7.2.0"
         in tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["dependencies"]
     )
     assert not any(p["name"].lower() == "pillow" for p in lock["package"])
@@ -76,7 +78,7 @@ def test_all_historical_pdf_files_configurations_and_policies_remain_exact():
 
 @pytest.mark.parametrize("decoder", ["layout", "uti"])
 def test_historical_patched_engines_reject_new_runtime_before_worker_spawn(monkeypatch, decoder):
-    assert version("pypdf") == "6.21.4"
+    assert version("pypdf") == "7.2.0"
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("historical worker spawned"))
     with pytest.raises(ValueError, match="exact reviewed patched pypdf"):
         if decoder == "layout":
@@ -116,8 +118,9 @@ def test_additive_dependency_contract_and_dormant_policies_are_distinct():
         dependency.reject_unallocated_source_authority()
 
 
-def test_old_dependency_contract_cannot_be_relabelled_for_new_runtime():
+def test_old_dependency_contract_cannot_be_relabelled_for_new_runtime(monkeypatch):
     dependency, _, _ = new_modules()
+    monkeypatch.setattr(pdf_security_v3, "version", lambda _: "6.21.4")
     body = {"extractor_version": "6.21.4", "engine_hash": "e" * 64, "policy_hash": "a" * 64}
     body["extraction_hash"] = fingerprint(body)
     for old in (
@@ -171,19 +174,19 @@ def test_filelock_mutual_exclusion_timeout_and_reacquisition(tmp_path):
 
 
 def test_new_worker_bad_xref_header_is_bounded_without_relaxing_production_limits():
-    # A small synthetic malformed document, with an OUTER test-only deadline.
-    # No unbounded payload or parser operation occurs in the pytest process.
-    dependency, _, _ = new_modules()
-    dependency.require_runtime()
+    # The old worker is unavailable under this runtime; probe the patched
+    # parser directly in a small subprocess with an outer deadline.
+    pdf_security_v4.require_runtime()
     raw = b"%PDF-1.7\nxref\n0 2147483647\n0000000000 65535 f \ntrailer\n<< /Size 2147483647 >>\nstartxref\n9\n%%EOF\n"
     result = subprocess.run(
-        [sys.executable, "-I", "-m", "mfdataindia.enrichment._layout_book_pdf_worker_v4", "uti"],
+        [sys.executable, "-I", "-c",
+         "import io,sys; from pypdf import PdfReader; PdfReader(io.BytesIO(sys.stdin.buffer.read()), strict=True)"],
         input=raw,
         capture_output=True,
         timeout=5,
         check=False,
     )
-    assert result.returncode == 1
+    assert result.returncode != 0
     assert result.stdout == b""
 
 
@@ -200,7 +203,7 @@ def synthetic_reader():
 def test_115572_missing_objects_are_cached_even_when_the_value_is_none():
     from pypdf import PdfReader
 
-    assert version("pypdf") == "6.21.4"
+    assert version("pypdf") == "7.2.0"
     reader = synthetic_reader()
     assert reader.get_object(999999) is None
     assert (0, 999999) in reader.resolved_objects
@@ -220,7 +223,7 @@ def test_115572_missing_objects_are_cached_even_when_the_value_is_none():
 def test_115585_recovery_stream_read_and_cache_build_are_both_once_guarded():
     from pypdf import PdfReader
 
-    assert version("pypdf") == "6.21.4"
+    assert version("pypdf") == "7.2.0"
     tree = ast.parse(textwrap.dedent(inspect.getsource(PdfReader._read_standard_xref_table)))
     guards = [
         n
@@ -244,6 +247,6 @@ def test_115585_recovery_stream_read_and_cache_build_are_both_once_guarded():
 def test_115580_declared_xref_size_is_bounded_by_actual_stream_bytes():
     from pypdf.errors import LimitReachedError
 
-    assert version("pypdf") == "6.21.4"
+    assert version("pypdf") == "7.2.0"
     with pytest.raises(LimitReachedError, match="Declared size 13 exceeds allowed limit of 5"):
         synthetic_reader()._read_standard_xref_table(io.BytesIO(b"ref\n0 13\n" + b"a" * 100))

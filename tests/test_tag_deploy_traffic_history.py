@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from tag_deploy_traffic_history import BASE, NAV_CONTINUITY, ROOT, before_issuer_binding, manifest, previous
+from pypdf72_source_history import previous as before_pypdf72
 
 PG_TEST = "tests/test_nav_family_continuity_postgres.py"
 PG_PARENT = "2d747b021e434c00ea6f2f7cbc3b70612bdebac3"
@@ -63,7 +64,7 @@ def test_exact_modified_files_restore_to_tag04_main() -> None:
     }
     for name, row in rows.items():
         current = (ROOT / name).read_bytes()
-        parent = restore_pr247_pg_test(name, current)
+        parent = restore_pr247_pg_test(name, before_pypdf72(ROOT / name, current))
         assert hashlib.sha256(before_issuer_binding(name, parent)).hexdigest() == row["current_sha256"]
         restored = previous(name, parent)
         assert hashlib.sha256(restored).hexdigest() == row["previous_sha256"]

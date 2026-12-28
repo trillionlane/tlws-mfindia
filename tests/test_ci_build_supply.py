@@ -279,12 +279,14 @@ def test_main_unknown_exception_redacted(monkeypatch, capsys):
 
 
 def test_exact_workflow_step_and_every_other_step_unchanged():
+    from pypdf72_source_history import previous as pypdf72_previous
     old = supply.subprocess.check_output(
         ["git", "show", "aca9b8420b83c8b64722edfcd85120150a8245ca:.github/workflows/verify.yml"],
         cwd=ROOT,
     )
     before = yaml.safe_load(old)
-    after = yaml.safe_load((ROOT / ".github/workflows/verify.yml").read_bytes())
+    path = ROOT / ".github/workflows/verify.yml"
+    after = yaml.safe_load(pypdf72_previous(path, path.read_bytes()))
     bsteps = before["jobs"]["verify"]["steps"]
     asteps = after["jobs"]["verify"]["steps"]
     assert len(bsteps) == len(asteps)
@@ -322,6 +324,7 @@ def test_strict_wholehash_inverse_preserves_historical_authority(
     tmp_path, monkeypatch, name, fault
 ):
     import ci_standard_preservation as preservation
+    from pypdf72_source_history import previous as pypdf72_previous
 
     root = tmp_path / "copy"
     (root / "docs").mkdir(parents=True)
@@ -330,7 +333,7 @@ def test_strict_wholehash_inverse_preserves_historical_authority(
     )
     path = root / name
     path.parent.mkdir(parents=True, exist_ok=True)
-    data = (ROOT / name).read_bytes()
+    data = pypdf72_previous(ROOT / name, (ROOT / name).read_bytes())
     path.write_bytes(data)
     monkeypatch.setattr(preservation, "ROOT", root)
     if fault == "mode":

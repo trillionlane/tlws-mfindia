@@ -42,12 +42,13 @@ def test_five_invoker_successor_restores_only_exact_main_parent_bytes():
 
 
 def test_all_four_changed_files_restore_exact_parent_bytes():
+    from pypdf72_source_history import previous as pypdf72_previous
     raw = PLAN_PATH.read_bytes()
     assert sha(raw) == PLAN_SHA
     plan = json.loads(raw)
     assert set(plan["files"]) == MODIFIED
     for name, row in plan["files"].items():
-        current = (ROOT / name).read_bytes()
+        current = pypdf72_previous(ROOT / name, (ROOT / name).read_bytes())
         old = subprocess.check_output(["git", "show", BASE + ":" + name], cwd=ROOT)
         assert sha(current) == row["new_sha256"] and sha(old) == row["old_sha256"]
         assert previous(name, current) == old

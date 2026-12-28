@@ -15,7 +15,6 @@ import pytest
 
 from pypdf_patch_preservation import PLAN, ROOT
 from ro01_historical_source import historical_parent
-from tag_deploy_traffic_history import previous as traffic_previous
 
 BASE = "03f3932eb22218478f82e7985e1d0ba527f22cde"
 
@@ -85,7 +84,7 @@ def test_119207_dictionary_exception_output_bounded_and_memory_failure_not_recov
 
 def test_119203_trailer_eof_loop_requires_forward_progress():
     body = source(pypdf.PdfReader._read_standard_xref_table)
-    assert "previous_position: Optional[int] = None" in body
+    assert "previous_position: int | None = None" in body
     assert "rewound_position == previous_position" in body
     assert "Xref parsing stuck at position" in body
     nodes = [n for n in ast.walk(tree(pypdf.PdfReader._read_standard_xref_table))
@@ -97,7 +96,8 @@ def test_119205_dictionary_clone_tracks_source_reference_not_new_destination():
     from pypdf.generic import DictionaryObject
 
     body = source(DictionaryObject._clone)
-    for literal in ("source_reference = cur_obj.indirect_reference",
+    for literal in ('source_reference = getattr(cur_obj, "indirect_reference", None)',
+                    "if source_reference is not None:",
                     "source_idnum = source_reference.idnum",
                     "source_generation = source_reference.generation",
                     "(source_idnum, source_generation) in visited",
@@ -120,23 +120,27 @@ def test_119204_flattened_attribute_budget_charged_before_page_allocation():
 
 
 def test_only_pypdf_lock_and_its_exact_project_requirement_changed():
-    old = tomllib.loads(subprocess.check_output(["git", "show", BASE + ":uv.lock"], cwd=ROOT).decode())
-    new = tomllib.loads(traffic_previous(ROOT / "uv.lock", (ROOT / "uv.lock").read_bytes()).decode())
+    # Compare this successor to the exact admitted I2 main parent, then retain
+    # the older historical inverse in its own frozen source graph.
+    old = tomllib.loads(subprocess.check_output([
+        "git", "show", "9b45d83bcb6249654b7dd9d0557db717f80daf52:uv.lock"
+    ], cwd=ROOT).decode())
+    new = tomllib.loads((ROOT / "uv.lock").read_text())
     assert old.keys() == new.keys()
     old_packages = {p["name"]: p for p in old.pop("package")}
     new_packages = {p["name"]: p for p in new.pop("package")}
     assert old == new and old_packages.keys() == new_packages.keys()
-    assert old_packages.pop("pypdf")["version"] == "6.21.2"
+    assert old_packages.pop("pypdf")["version"] == "6.21.4"
     patched = new_packages.pop("pypdf")
-    assert patched["version"] == pypdf.__version__ == "6.21.4"
-    assert patched["wheels"][0]["hash"] == "sha256:33e4fb41ca352810eb4e9838aa0d82d6888a5f8bf682f43e99cce5faa666255c"
-    assert patched["sdist"]["hash"] == "sha256:c8817e3f888d47a087872ded69812c1ef30cacb871d6e053e0c00bbaf0bc2163"
+    assert patched["version"] == pypdf.__version__ == "7.2.0"
+    assert patched["wheels"][0]["hash"] == "sha256:5edb9b033dd55cecead9303370e6854c1a3b979669bde1c46024cde0228405b1"
+    assert patched["sdist"]["hash"] == "sha256:b2c637b6f0be3def1f762fd8be20118736bafdffc75badab80db003d7a9ed110"
     for packages in (old_packages, new_packages):
         project = packages["mfdataindia"]
         requirement = next(x for x in project["metadata"]["requires-dist"] if x["name"] == "pypdf")
-        assert requirement.pop("specifier") in ("==6.21.2", "==6.21.4")
+        assert requirement.pop("specifier") == ("==6.21.4" if packages is old_packages else "==7.2.0")
     assert old_packages == new_packages
-    assert new_packages["filelock"]["version"] == "4.2.1" and "pillow" not in new_packages
+    assert new_packages["filelock"]["version"] == "4.3.3" and "pillow" not in new_packages
 
 
 def test_all_historical_pdf_source_and_smoke_bytes_modes_remain_exact():
@@ -162,7 +166,7 @@ def test_all_historical_pdf_source_and_smoke_bytes_modes_remain_exact():
 def test_previous_runtime_contracts_reject_before_any_spawn(monkeypatch, target):
     from mfdataindia.enrichment import layout_book_pdf_v3, pdf_security_v2, uti_book_pdf_v5
 
-    assert pypdf.__version__ == "6.21.4"
+    assert pypdf.__version__ == "7.2.0"
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("old worker or command spawned"))
     with pytest.raises(ValueError, match="exact reviewed patched pypdf"):
         if target == "contract":
