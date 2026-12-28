@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 import pytest
-import ci_standard_policy as policy
+import ci_current_standard_admission as policy
 
 NEW = "Verify pypdf 7.2.0 security and frozen PDF allocation in both images"
 OLD = "Verify patched PDF workers and dormant source guards in both images"
@@ -30,3 +30,38 @@ def test_new_smoke_required_success(change):
         step["conclusion"] = change
     with pytest.raises(ValueError):
         policy.require_standard_jobs(data)
+
+
+def test_current_adapter_does_not_mutate_metadata():
+    import copy
+    data = jobs()
+    before = copy.deepcopy(data)
+    policy.require_standard_jobs(data)
+    assert data == before
+
+
+@pytest.mark.parametrize("change", ["both", "duplicate", "wrong_job"])
+def test_ambiguous_or_misplaced_current_smoke(change):
+    import copy
+    data = jobs()
+    job = next(j for j in data if any(s["name"] == NEW for s in j["steps"]))
+    step = next(s for s in job["steps"] if s["name"] == NEW)
+    if change == "wrong_job":
+        job["steps"].remove(step)
+        next(j for j in data if j is not job)["steps"].append(step)
+    else:
+        extra = copy.deepcopy(step)
+        if change == "both":
+            extra["name"] = OLD
+        job["steps"].append(extra)
+    with pytest.raises(ValueError):
+        policy.require_standard_jobs(data)
+
+
+def test_prepush_exact_inverse_and_tamper():
+    from ci_standard_preservation import previous
+    root = Path(__file__).parents[1]
+    raw = (root / 'scripts/prepush_fs13.py').read_bytes()
+    assert previous('scripts/prepush_fs13.py', raw) != raw
+    with pytest.raises(AssertionError):
+        previous('scripts/prepush_fs13.py', raw + b'\n#tamper')

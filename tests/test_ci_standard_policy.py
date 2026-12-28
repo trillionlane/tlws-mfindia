@@ -30,10 +30,6 @@ def standard_jobs():
                 s["name"]
                 .replace("CI plan: full", "CI plan: standard")
                 .replace("CI policy admitted: full", "CI policy admitted: standard")
-                .replace(
-                    "Verify patched PDF workers and dormant source guards in both images",
-                    "Verify pypdf 7.2.0 security and frozen PDF allocation in both images",
-                )
             )
             s["conclusion"] = (
                 "skipped"
@@ -63,6 +59,10 @@ def test_standard_main_is_truthful_operational_candidate():
 def test_standard_consumer_actual_attempt_steps_and_packet():
     api = FakeAPI(packet=packet())
     api.jobs = standard_jobs() + [api.jobs[-1]]
+    for job in api.jobs:
+        for step in job.get("steps", []):
+            if step.get("name") == "Verify patched PDF workers and dormant source guards in both images":
+                step["name"] = "Verify pypdf 7.2.0 security and frozen PDF allocation in both images"
     assert (
         admission.consume(
             api, repository=admission.REPOSITORY, run_id=123, run_attempt=2, candidate_sha=SHA

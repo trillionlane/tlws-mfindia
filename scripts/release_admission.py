@@ -883,7 +883,7 @@ def consume(api, *, repository, run_id, run_attempt, candidate_sha):
             raise AdmissionError(f"required job {job.get('name')} is stale, partial or unsuccessful")
     core = [job for job in jobs if job.get("name") in set(current_jobs.values())]
     if standard_jobs:
-        _standard_policy().require_standard_jobs(core)
+        __import__("ci_current_standard_admission").require_standard_jobs(core)
     else:
         _policy().require_full_policy_jobs(core)
 

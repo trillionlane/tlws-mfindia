@@ -48,6 +48,11 @@ def previous(path, data):
         name = Path(path).resolve().relative_to(ROOT).as_posix()
     except ValueError:
         return data
+    if name == "scripts/prepush_fs13.py" and hashlib.sha256(data).hexdigest() == "5320928b9104ba9d087501c635146a82fcd8a0f82c45de9c6d013cb8a7650772":
+        old = subprocess.check_output(["git", "show", "c11f78347d10f1d85e0ba9cca84668b612c2750a:scripts/prepush_fs13.py"], cwd=ROOT)
+        if hashlib.sha256(old).hexdigest() != "5aeca64ff433d7d8f50de5dd0e4cfc9783084a7e599803fcfa5bfbd0da637266":
+            raise AssertionError("current admission predecessor differs")
+        return old
     row = FILES.get(name)
     if row is None or hashlib.sha256(data).hexdigest() != row[0]:
         return data
