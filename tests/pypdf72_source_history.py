@@ -29,7 +29,7 @@ FILES = {
     'tests/test_ingestion_workload.py': ('ab87651d7a115f0c5f6cf767a4504f6bff7fd80ca6398f5dd4df2800af5873d4', '09f36e1e5f8932be3202da0bd97c61b575e15464ff6b80ca91e86f1867059ff8'),
     'tests/test_kotak_current_workload.py': ('593bea1466c3ad422f6ac61a0e2631c86c4e04b3f4ca73e2487deaa361a05d10', 'd1a3905b6399b700d4be826af25fe3e17b3f342c820f6bf328ac26fb622d56eb'),
     'tests/test_local_factsheets.py': ('4745bc772ff598ba395790f4f099bd31a774ba5f57d1c43e543af81b1820b91e', '35241bdbc140b4ad8739bf3a176fd1512bde00f20bbfee4e5bad6e5204d0000f'),
-    'tests/test_local_factsheets_kotak.py': ('f09eef41b1c744512a4576dba45305d1c3c461c18fef8932118c2e77493eeb96', '55ab8b726e355d1c9f5a8aff8e0805f06fca1beab5b3d9422362627d1a3d26fc'),
+    'tests/test_local_factsheets_kotak.py': ('f8a379ae15b3c2f13fdf801bfda0cd86feb1217888099aa2778694170e95a902', '55ab8b726e355d1c9f5a8aff8e0805f06fca1beab5b3d9422362627d1a3d26fc'),
     'tests/test_local_factsheets_sbi_benchmark.py': ('60e8eb47b8d0c776168516095ad8b6b5a0577324c8a6ee6f004957b07da48d8f', 'da6c249de565370bafb07eac3e2ba5eebdce3cec0d179e7b0349616f042b81c2'),
     'tests/test_manual_full_v2_preservation.py': ('65014f74a8a535d960d3854176455c060f0a0eadc9ccaeb8b3827444ca99f6b9', '63e4dc4618a3475c8b9c1e5c61055aec82a8a9ca1954da837799b3d57aa9db03'),
     'tests/test_nav_history_header_preservation.py': ('33eb5c3b8f8e2e8cdfdea62c0c5e1819ded3d016d4f704f3a128db7d485cc5a4', 'a812c7292a489ae7f6298ef5faefd8c82bd6deedff3a43b0a1c6477f72756ded'),
