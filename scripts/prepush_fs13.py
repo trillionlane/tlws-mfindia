@@ -69,7 +69,8 @@ def require_whole_verify(document, *, run_id, head_sha):
     policy = module_from_spec(spec)
     spec.loader.exec_module(policy)
     jobs = document.get("jobs")
-    from ci_standard_policy import CORE_JOBS as STANDARD_JOBS, require_standard_jobs
+    from ci_standard_policy import CORE_JOBS as STANDARD_JOBS
+    from ci_current_standard_admission import require_standard_jobs
     standard = isinstance(jobs,list) and any(j.get("name") == STANDARD_JOBS["tests"] for j in jobs)
     names = (set(STANDARD_JOBS.values()) | {AGGREGATE_JOB}) if standard else {"Plan CI coverage", *JOBS, AGGREGATE_JOB}
     if (not isinstance(jobs, list) or len(jobs) != 4
