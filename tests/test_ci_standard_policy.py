@@ -30,6 +30,10 @@ def standard_jobs():
                 s["name"]
                 .replace("CI plan: full", "CI plan: standard")
                 .replace("CI policy admitted: full", "CI policy admitted: standard")
+                .replace(
+                    "Verify patched PDF workers and dormant source guards in both images",
+                    "Verify pypdf 7.2.0 security and frozen PDF allocation in both images",
+                )
             )
             s["conclusion"] = (
                 "skipped"
@@ -227,10 +231,18 @@ def execute_bootstrap(root, event, head, tmp_path, *, code=None):
     event_path.write_text(json.dumps(event))
     output = tmp_path / "bootstrap-output"
     result = subprocess.run(
-        [sys.executable, "-I", "-c", code or bootstrap_code()], cwd=root,
-        env=dict(os.environ, GITHUB_EVENT_NAME="pull_request",
-                 GITHUB_EVENT_PATH=str(event_path), GITHUB_SHA=head, GITHUB_OUTPUT=str(output)),
-        capture_output=True, text=True, timeout=30,
+        [sys.executable, "-I", "-c", code or bootstrap_code()],
+        cwd=root,
+        env=dict(
+            os.environ,
+            GITHUB_EVENT_NAME="pull_request",
+            GITHUB_EVENT_PATH=str(event_path),
+            GITHUB_SHA=head,
+            GITHUB_OUTPUT=str(output),
+        ),
+        capture_output=True,
+        text=True,
+        timeout=30,
     )
     return result, output
 
@@ -244,9 +256,13 @@ def test_future_v2_base_ignores_forged_candidate_and_stdlib(tmp_path, forged):
     git_at(root, "init", "-b", "main")
     git_at(root, "config", "user.name", "Policy fixture")
     git_at(root, "config", "user.email", "fixture@example.invalid")
-    names = ["scripts/ci_standard_policy.py", "scripts/ci_risk_policy.py",
-             "scripts/ci_routine_policy.py", "scripts/ci_routine_profiles.json",
-             "docs/CI_RISK_POLICY_PARENT_AUTHORITY_20261026.json"]
+    names = [
+        "scripts/ci_standard_policy.py",
+        "scripts/ci_risk_policy.py",
+        "scripts/ci_routine_policy.py",
+        "scripts/ci_routine_profiles.json",
+        "docs/CI_RISK_POLICY_PARENT_AUTHORITY_20261026.json",
+    ]
     for name in names:
         target = root / name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -305,7 +321,9 @@ def transition_clone(tmp_path):
 def test_legacy_same_base_forged_all_modules_and_stdlib_stops(tmp_path):
     root = transition_clone(tmp_path)
     for name in ("ci_standard_policy", "ci_risk_policy", "ci_routine_policy"):
-        (root / "scripts" / (name + ".py")).write_text("raise SystemExit('FORGED_POLICY_EXECUTED')\n")
+        (root / "scripts" / (name + ".py")).write_text(
+            "raise SystemExit('FORGED_POLICY_EXECUTED')\n"
+        )
     (root / "json.py").write_text("raise SystemExit('FORGED_STDLIB_EXECUTED')\n")
     git_at(root, "add", ".")
     git_at(root, "commit", "-m", "forged same-base head")
@@ -353,7 +371,7 @@ def test_legacy_pinned_object_failure_has_no_fallback(tmp_path, fault):
     head = git_at(ROOT, "rev-parse", "HEAD")
     code = bootstrap_code()
     # Provider-free fault seam: only exact pinned-authority Git-show is disturbed.
-    insertion = '''
+    insertion = """
 original_check_output = subprocess.check_output
 
 def fault_output(args, *a, **kw):
@@ -362,8 +380,12 @@ def fault_output(args, *a, **kw):
     return original_check_output(args, *a, **kw)
 
 subprocess.check_output = fault_output
-'''.replace("FAULT", "raise subprocess.CalledProcessError(128, args)" if fault == "missing"
-            else "return b'raise SystemExit(\\\"FORGED_OBJECT_EXECUTED\\\")'")
+""".replace(
+        "FAULT",
+        "raise subprocess.CalledProcessError(128, args)"
+        if fault == "missing"
+        else "return b'raise SystemExit(\\\"FORGED_OBJECT_EXECUTED\\\")'",
+    )
     code = code.replace("root = Path.cwd()", insertion + "\nroot = Path.cwd()", 1)
     result, output = execute_bootstrap(ROOT, transition_event(head), head, tmp_path, code=code)
     assert result.returncode != 0 and not output.exists() and result.stdout == ""

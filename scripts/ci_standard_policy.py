@@ -93,7 +93,17 @@ def require_standard_jobs(jobs):
         labels = (
             {"CI plan: standard", "Classify exact change"}
             if key == "plan"
-            else {r["label"] for r in inventory[key]}
+            else {
+                (
+                    "Verify pypdf 7.2.0 security and frozen PDF allocation in both images"
+                    if key == "verify"
+                    and r["id"] == "original_34"
+                    and r["label"]
+                    == "Verify patched PDF workers and dormant source guards in both images"
+                    else r["label"]
+                )
+                for r in inventory[key]
+            }
             | {"Validate CI plan", "Run reduced PR checks", "CI policy admitted: standard"}
         )
         if not labels <= set(by):

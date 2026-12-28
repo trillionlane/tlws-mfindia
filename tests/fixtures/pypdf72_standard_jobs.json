@@ -1,0 +1,398 @@
+[
+  {
+    "name": "Plan CI coverage",
+    "status": "completed",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@v4",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-python@v5",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Classify exact change",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "CI plan: standard",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-python@v5",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@v4",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "status": "completed",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "Tests, contracts, and audit",
+    "status": "completed",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@v4",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-python@v5",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate CI plan",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Install locked dependencies",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Lint",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify versioned OpenAPI contracts",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify UTI method-upgrade PostgreSQL boundaries first",
+        "status": "completed",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Complete full test collection against PostgreSQL 18",
+        "status": "completed",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "Verify read-only facts process tools",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Audit Python dependencies",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Scan tracked files for credential material",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run reduced PR checks",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Retain CI coverage evidence",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "CI policy admitted: standard",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-python@v5",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@v4",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "status": "completed",
+        "conclusion": "success"
+      }
+    ]
+  },
+  {
+    "name": "Test, audit, and build",
+    "status": "completed",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/checkout@v4",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run actions/setup-python@v5",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Validate CI plan",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Install locked dependencies",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Build production image",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify production image contents and user",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify dormant preservation-first rollout tools in the image",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify dormant DATA-02 operator tools in the image",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify dormant complete portfolio profile and workers",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify dormant weighted overlap profile and workers",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify private read access guard in the image",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify offline IDCW discovery tools, not a publication profile",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify internal IDCW research engine, not publication",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify dormant private reported-observation profile",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify dormant multi-fund IDCW catalog profile",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify current official facts profile and workers",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify bounded monthly facts profile and workers",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify bounded official monthly refresh profile and workers",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify private official-facts history and human-verification backend",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify dormant all-AMC coverage profile and source register",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify dormant registered multi-AMC profile",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Build and verify PostgreSQL 18 restore image",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify dormant DATA-03/04 operator tools in the image",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify dormant verified-review feature in the image",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify dormant additive research-publication profile",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify dormant additive calendar-analytics profile",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify dormant additive rolling-analytics profile",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify dormant additive forward-calculator profile",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify dormant additive historical-calculator profile",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify dormant official-enrichment evidence profile",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify dormant official-fund-facts profile",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Build and verify dormant PostgreSQL 18 review-backup tools",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify dormant complete-AMC book profile and bounded decoder",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify isolated English UTI physical-column decoder",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify bounded certification input native exec in both images",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify pypdf 7.2.0 security and frozen PDF allocation in both images",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify packaged read-only core plan worker binding",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify packaged catalogue-permission worker and specification in both images",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify packaged two-root metadata collector and specification in both images",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify packaged fixed successor metadata collector in both images",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify packaged fixed owner grant transport in both images",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify packaged read-only owner permission capture in both images",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify packaged broad-reader capture and owner transport in both images",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Run reduced PR checks",
+        "status": "completed",
+        "conclusion": "skipped"
+      },
+      {
+        "name": "CI policy admitted: standard",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/setup-python@v5",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@v4",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "status": "completed",
+        "conclusion": "success"
+      }
+    ]
+  }
+]
