@@ -244,14 +244,27 @@ def permission_preflight(root, cloud):
         validated = cloud.request("POST", VALIDATE_URL, create_body())
     except Stop as exc:
         stop(str(exc), "EXACT_CREATE_VALIDATE_ONLY")
+    metadata = validated.get("metadata") if type(validated) is dict else None
     if not (
         type(validated) is dict
-        and validated.get("done") is True
-        and "error" not in validated
-        and type(validated.get("response")) is dict
-        and validated["response"].get("name") == tagging.JOB
+        and set(validated) == {"name", "metadata"}
+        and type(validated.get("name")) is str
+        and OPERATION.fullmatch(validated["name"])
+        and type(metadata) is dict
+        and metadata.get("@type") == "type.googleapis.com/google.cloud.run.v2.Job"
+        and metadata.get("name") == tagging.JOB
+        and metadata.get("template") == tagging.observed_template(IMAGE, RUNTIME_SOURCE)
     ):
         stop("VALIDATION_INCONCLUSIVE", "EXACT_CREATE_VALIDATE_ONLY")
+    try:
+        operation = cloud.request("GET", "https://run.googleapis.com/v2/" + validated["name"])
+    except Stop as exc:
+        stop(str(exc), "POST_VALIDATE_OPERATION_GET")
+    store(root, "VALIDATE_ONLY_OPERATION_OBSERVATION.json", {
+        "state": "VALIDATE_ONLY_OPERATION_ABSENT" if operation == {"$absent": True} else "OPERATION_PRESENT_INSPECT_ONLY"
+    })
+    if operation != {"$absent": True}:
+        stop("VALIDATION_OPERATION_PERSISTENCE_UNKNOWN", "POST_VALIDATE_OPERATION_GET")
     results["exact_create_validate_only"] = True
     try:
         after = cloud.request("GET", tagging.JOB_URL)
