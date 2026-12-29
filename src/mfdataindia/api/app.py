@@ -257,8 +257,13 @@ def create_app(dsn: Optional[str] = None) -> FastAPI:
         plan: str = Query(queries.DEFAULT_PLAN_SCOPE, max_length=16),
     ) -> dict[str, Any]:
         scope = _plan_scope_or_422(plan)
-        return run_db(
-            lambda conn: queries.list_fund_families(
+        def family_page(conn: Connection) -> dict[str, Any]:
+            # Only name pages use the exact view-definition guard. Render its
+            # qualified baseline view inside this read-only transaction;
+            # other sorts and endpoints retain the pool search path.
+            if sort not in ("nav", "aum", "expense", "return_5y"):
+                conn.execute("SET LOCAL search_path TO pg_catalog, public")
+            return queries.list_fund_families(
                 conn,
                 q=q,
                 amc=amc,
@@ -270,7 +275,8 @@ def create_app(dsn: Optional[str] = None) -> FastAPI:
                 sort=sort,
                 plan=scope,
             )
-        )
+
+        return run_db(family_page)
 
     # NOTE: registered BEFORE /api/funds/{code} — "batch" is not an int, so the
     # {code} route would 422 this path first otherwise.
