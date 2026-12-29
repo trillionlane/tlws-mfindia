@@ -59,7 +59,7 @@ def sha(raw):
 
 
 def create_body():
-    return tagging.canonical(tagging.request_template(IMAGE, RUNTIME_SOURCE))
+    return tagging.canonical({"template": tagging.request_template(IMAGE, RUNTIME_SOURCE)})
 
 
 def store(root, name, value):

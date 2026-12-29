@@ -59,6 +59,9 @@ class Cloud:
             return {} if setup.ACT_AS_PERMISSION in self.denied else {"permissions": [setup.ACT_AS_PERMISSION]}
         if method == "POST" and url == setup.VALIDATE_URL:
             assert body == setup.create_body()
+            assert json.loads(body) == {
+                "template": setup.tagging.request_template(setup.IMAGE, setup.RUNTIME_SOURCE)
+            }
             self.probes.append("exact_create_validate_only")
             if self.persisted_on_validate:
                 self.present = True
@@ -79,9 +82,9 @@ def test_fixed_help_only_create_and_exact_gen2_readback(tmp_path):
     assert len(cloud.posts) == 1
     assert cloud.probes == ["iam.serviceAccounts.actAs", "exact_create_validate_only"]
     body = json.loads(cloud.posts[0][1])
-    assert body == setup.tagging.request_template(setup.IMAGE, setup.RUNTIME_SOURCE)
-    assert body["template"]["containers"][0]["args"] == ["--help"]
-    assert body["template"]["maxRetries"] == 0
+    assert body == {"template": setup.tagging.request_template(setup.IMAGE, setup.RUNTIME_SOURCE)}
+    assert body["template"]["template"]["containers"][0]["args"] == ["--help"]
+    assert body["template"]["template"]["maxRetries"] == 0
     assert (tmp_path / "SUBMISSION_STARTED.json").exists()
     assert result["template_sha256"] == setup.sha(
         setup.tagging.canonical(setup.tagging.observed_template(setup.IMAGE, setup.RUNTIME_SOURCE))
