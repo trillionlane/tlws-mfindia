@@ -435,3 +435,27 @@ def test_compact_capture_semantic_match_and_duplicate_dimension(monkeypatch):
     monkeypatch.setattr(reuse, "CURRENT_TAG_CAPTURE_SHA256", batch.digest(bad))
     with pytest.raises(ValueError, match="TAG_CAPTURE_DIMENSIONS_DIFFERS"):
         reuse.compact_reuse_index(bad)
+
+
+def test_union_fund_column_and_unknown_table_date():
+    from mfdataindia.tagging.source_observations import union_pages
+
+    raw = (
+        "Union Active Momentum Fund\nNAV as on 30 November 2026\n"
+        "Market Cap Category  Union Active  Nifty 500\n"
+        "Large Cap 10.00% 90.00%\nMid Cap 20.00% 5.00%\nSmall Cap 60.00% 5.00%\n"
+        "Top 10 Holdings 25.00% 30.00%\nNo. of Stocks 40 500\f"
+        "Union Active Momentum Fund\nselected, weighted and rebalanced using synthetic rules.\f"
+    ).encode()
+    kw = dict(
+        expected_text_sha256=batch.digest(raw),
+        original_pdf_sha256="0904ffb21ebc305f29f1a34079df3201aa59b7c9951b037a9bbab9c4f7450d04",
+        publisher_edition="2026-11",
+    )
+    rows = union_pages(raw, **kw)
+    assert len(rows) == 6 and all(
+        r["reporting_date"] is None and r["status"] == "held-date" for r in rows
+    )
+    assert rows[0]["value"] == "10.00" and rows[0]["benchmark_value_not_fund"] == "90.00"
+    with pytest.raises(ValueError):
+        union_pages(raw + b"x", **kw)

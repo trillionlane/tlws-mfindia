@@ -164,3 +164,93 @@ def extract_registered_page(
     ):
         raise ValueError("EXTRACTION_READBACK_DIFFERS")
     return raw
+
+
+def union_pages(raw, *, expected_text_sha256, original_pdf_sha256, publisher_edition):
+    """Closed fund-vs-benchmark table; no NAV/AUM date inheritance."""
+    if (
+        type(raw) is not bytes
+        or len(raw) > 262144
+        or hashlib.sha256(raw).hexdigest() != expected_text_sha256
+        or original_pdf_sha256 != "0904ffb21ebc305f29f1a34079df3201aa59b7c9951b037a9bbab9c4f7450d04"
+        or publisher_edition != "2026-11"
+    ):
+        raise ValueError("UNION_SOURCE_BINDING_DIFFERS")
+    pages = raw.decode("utf-8", errors="strict").split("\f")
+    if pages and not pages[-1].strip():
+        pages.pop()
+    if len(pages) != 2 or any(
+        p.splitlines()[0].strip() != "Union Active Momentum Fund" for p in pages
+    ):
+        raise ValueError("UNION_PAGE_HEADING_DIFFERS")
+    if not re.search(r"Market Cap Category\s+Union Active\s+Nifty 500", pages[0]):
+        raise ValueError("UNION_COLUMN_ROLES_DIFFERS")
+    rows = []
+    for label, field in [
+        ("Large Cap", "market_cap_mix"),
+        ("Mid Cap", "market_cap_mix"),
+        ("Small Cap", "market_cap_mix"),
+        ("Top 10 Holdings", "portfolio_concentration"),
+    ]:
+        matches = list(
+            re.finditer(
+                r"^" + re.escape(label) + r"\s+([0-9]+\.[0-9]{2})%\s+([0-9]+\.[0-9]{2})%",
+                pages[0],
+                re.M,
+            )
+        )
+        if len(matches) == 1 and 0 <= Decimal(matches[0].group(1)) <= 100:
+            m = matches[0]
+            rows.append(
+                {
+                    "field": field,
+                    "dimension": label,
+                    "role": "fund",
+                    "value": m.group(1),
+                    "benchmark_value_not_fund": m.group(2),
+                    "unit": "PERCENT",
+                    "quote": m.group(0),
+                    "physical_page": 29,
+                }
+            )
+    counts = list(re.finditer(r"^No\. of Stocks\s+([0-9]+)\s+([0-9]+)", pages[0], re.M))
+    if len(counts) == 1:
+        m = counts[0]
+        rows.append(
+            {
+                "field": "portfolio_concentration",
+                "dimension": "stock_count",
+                "role": "fund",
+                "value": m.group(1),
+                "benchmark_value_not_fund": m.group(2),
+                "unit": "COUNT",
+                "quote": m.group(0),
+                "physical_page": 29,
+            }
+        )
+    method = re.search(r"selected, weighted and rebalanced using ([a-z ]+)\.", pages[1])
+    if method:
+        rows.append(
+            {
+                "field": "selection_method",
+                "dimension": "selection_weighting_rebalancing",
+                "role": "stated",
+                "value": method.group(0),
+                "unit": "LITERAL",
+                "quote": method.group(0),
+                "physical_page": 30,
+            }
+        )
+    for row in rows:
+        row.update(
+            original_pdf_sha256=original_pdf_sha256,
+            extraction_sha256=expected_text_sha256,
+            publisher_edition=publisher_edition,
+            reporting_date=None,
+            status="held-date",
+            source_chain_status="ORIGINAL_TO_TEXT_RECEIPT_REQUIRED",
+            publication_permitted=False,
+        )
+        if row["quote"] not in pages[row["physical_page"] - 29]:
+            raise ValueError("UNION_QUOTE_DIFFERS")
+    return rows
