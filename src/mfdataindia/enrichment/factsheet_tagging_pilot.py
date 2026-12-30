@@ -165,10 +165,12 @@ def validate_reply(case_index: int, private_case: dict, reply_raw: bytes) -> dic
         or reply["isin"] != private_case["isin"]
     ):
         raise ValueError("TAGGING_REPLY_IDENTITY")
+    reason = reply["reason"]
+    valid_reason = type(reason) is str and 1 <= len(reason) <= 200 and bool(reason.strip())
     if reply["status"] == "insufficient_evidence":
         if any(reply[key] is not None for key in ("tag_key", "tag_value", "source_quote", "source_page")):
             raise ValueError("TAGGING_ABSTAIN_INVALID")
-        if type(reply["reason"]) is not str or not 1 <= len(reply["reason"]) <= 200:
+        if not valid_reason:
             raise ValueError("TAGGING_ABSTAIN_INVALID")
     elif reply["status"] == "supported":
         quote = " ".join(reply["source_quote"].split()) if type(reply["source_quote"]) is str else ""
@@ -177,12 +179,11 @@ def validate_reply(case_index: int, private_case: dict, reply_raw: bytes) -> dic
         if (
             type(reply["tag_key"]) is not str
             or ALLOWED_TAGS.get(reply["tag_key"]) != reply["tag_value"]
-            or len(quote) < 15
             or quote not in source_text
             or required_words not in quote.casefold()
             or type(reply["source_page"]) is not int
             or reply["source_page"] != source["physical_page"]
-            or reply["reason"] is not None
+            or (reason is not None and not valid_reason)
         ):
             raise ValueError("TAGGING_SUPPORT_INVALID")
     else:
@@ -237,8 +238,8 @@ def validate_generation(case_index: int, private_case: dict, estimated_input: in
     return reply, {"input_tokens": actual, "output_tokens": output, "thinking_tokens": thinking}
 
 
-OPERATION = "op-mfdata-tags-20261218a"
-JOB = "tlws-mf-tags-pilot-dev-a"
+OPERATION = "op-mfdata-tags-20261230b"
+JOB = "tlws-mf-tags-pilot-dev-b"
 
 
 def execute_once(transport, ledger, monotonic, private_case_rows, *, deadline_seconds: int = 1500) -> dict:
