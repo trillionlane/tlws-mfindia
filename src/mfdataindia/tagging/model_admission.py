@@ -255,12 +255,30 @@ def assess_fields(page, reply):
     return result
 
 
-def prepare_enrolled_pages(roster_raw, index_raw, kotak_raw, union_raw, *, union_cover_raw=None):
+def prepare_enrolled_pages(
+    roster_raw, index_raw, kotak_raw, union_raw, *, union_cover_raw=None, source_register_raw=None
+):
     """Only public preparation route: consume independently enrolled source inputs."""
     from .combined_batch import prepare as combined
     from .combined_batch import KOTAK_PDF
     from . import policy
 
+    if (
+        type(source_register_raw) is not bytes
+        or sha(source_register_raw)
+        != "3ac73bb487226927872dd459e83e01760054637a24432b39803149ed692ea093"
+    ):
+        raise ValueError("MODEL_ISSUER_PROVENANCE_HOLD")
+    register = json.loads(source_register_raw)
+    enrolled = {e["original"]["sha256"]: e for e in register["entries"] if e.get("original")}
+    for pdf in (KOTAK_PDF, "0904ffb21ebc305f29f1a34079df3201aa59b7c9951b037a9bbab9c4f7450d04"):
+        entry = enrolled[pdf]
+        if (
+            entry["disposition"] != "RETAINED_ORIGINAL_VERIFIED_BYTES"
+            or entry["source_provenance_tier"] != "HISTORICAL_COLLECTOR_DIRECT_PDF_URL"
+            or not entry.get("collector_pdf_url")
+        ):
+            raise ValueError("MODEL_ISSUER_PROVENANCE_HOLD")
     result = combined(roster_raw, index_raw, kotak_raw, union_raw)
     roster = {r["code"]: r for r in result["rows"]}
     cover_verified = (
@@ -276,8 +294,6 @@ def prepare_enrolled_pages(roster_raw, index_raw, kotak_raw, union_raw, *, union
             text = kotak_raw.decode()
             fields = ["benchmark_tiers", "stated_investment_horizon"]
         else:
-            if not cover_verified:
-                continue  # Unknown publisher edition is held, never collector-month inferred.
             codes = [153109, 153110, 153111, 153112]
             text = union_raw.decode().split("\f")[item["page"] - 29]
             fields = (
@@ -297,7 +313,13 @@ def prepare_enrolled_pages(roster_raw, index_raw, kotak_raw, union_raw, *, union
             policy_version=policy.VERSION,
             taxonomy_version=policy.VERSION,
         )
+        if item["pdf_sha256"] != KOTAK_PDF and not cover_verified:
+            page["edition"] = None
         prepared = _prepare_page(page, trusted_page_sha256=sha(canonical(page)))
+        prepared["issuer_source_register_sha256"] = sha(source_register_raw)
+        prepared["issuer_provenance_basis"] = (
+            "ENROLLED_OFFICIAL_INTAKE_REGISTER_NOT_CURRENT_REFETCH"
+        )
         prepared["source_page"] = {k: v for k, v in page.items() if k != "text"}
         output.append(prepared)
     return output

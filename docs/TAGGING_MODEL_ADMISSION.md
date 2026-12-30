@@ -36,8 +36,11 @@ This source contract is not the finished T8 paid runner. Full request/response
 transport provenance, model-output source certification, publication receipt42501,
 runtime memory and independently reviewed spend gates remain open.
 
-Publisher edition is mandatory in this first profile. Union requests require the
-separately enrolled page1 bytes with the explicit November2026 cover witness;
-without that input its two pages remain edition-held. The register's collector
-month or unknown publisher edition is not promoted. The wider37 unknown-edition
-sources are not enrolled by this operation, including the one-family hint cohort.
+Publisher edition may be null under the conformed source policy. Exact enrolled
+issuer/source register provenance, original/page/text bytes and current family scope
+remain mandatory. A PDF digest alone is not issuer authority. The first two profiles
+use the enrolled official-intake register; no current URL re-fetch is claimed. Union
+edition is unknown without its separately pinned explicit cover witness. Collector,
+filename and landing months never fill edition; field dates remain independent and
+missing/conflicting dates remain held. Wider discovery cohorts are not enrolled by
+this change. Reuse keys remain source digest/page/field identities, not invented dates.
