@@ -195,7 +195,11 @@ def _independent_source_facts(page):
     """Only a closed, enrolled deterministic layout may certify model proposals."""
     from .combined_batch import KOTAK_PDF, KOTAK_TEXT_SHA
     from .source_observations import kotak_page
+    from .kotak_allocation import verify
 
+    extra = verify(page)
+    if extra:
+        return extra
     raw = page["text"].encode()
     if (
         page.get("pdf_sha256") != KOTAK_PDF

@@ -765,3 +765,108 @@ def test_model_unsupported_layout_never_certifies_role_or_date_words():
         },
     )
     assert result["market_cap_mix"]["status"] == "held"
+
+
+def _synthetic_kotak_allocation():
+    return (
+        "SYNTHETIC FUND\nMarket Capitalisation*\n"
+        "Large Cap 80.00%\nMid Cap 10.00%\nSmall Cap 5.00%\nDebt & Money Market 5.00%\n"
+        "*% of Net Asset\nData as on 30th September, 2026 unless\notherwise specified.\n"
+    )
+
+
+def test_two_kotak_layouts_bind_role_date_and_utf8_spans():
+    from mfdataindia.tagging.kotak_allocation import _layout
+
+    text = _synthetic_kotak_allocation()
+    rows = _layout(text, "SYNTHETIC FUND")
+    assert len(rows) == 4
+    for row in rows:
+        assert row["role"] == "fund" and row["reporting_date"] == "2026-09-30"
+        start, end = row["witness"]["value_row"]
+        assert text.encode()[start:end].decode() == row["quote"]
+        assert row["witness"]["column_range"] == [0, 68]
+        assert not row["publication_permitted"]
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("SYNTHETIC FUND\n", "SYNTHETIC FUND\nSYNTHETIC FUND\n"),
+        ("Market Capitalisation*", "Benchmark Market Capitalisation*"),
+        ("Large Cap 80.00%", " " * 70 + "Large Cap 80.00%"),
+        ("Large Cap 80.00%", "Large Cap 80.000%"),
+        ("Large Cap 80.00%", "Large Cap 180.00%"),
+        ("Large Cap 80.00%", "Large Cap 79.00%"),
+        ("Mid Cap 10.00%", "Large Cap 10.00%"),
+        ("*% of Net Asset", "*% of Benchmark"),
+        ("30th September, 2026", "31st August, 2026"),
+        ("otherwise specified.", "NAV date only."),
+        ("Mid Cap 10.00%\n", ""),
+        ("Market Capitalisation*\n", "Market Capitalisation*\nOther table\n"),
+    ],
+)
+def test_two_kotak_layouts_reject_column_role_date_value_drift(old, new):
+    from mfdataindia.tagging.kotak_allocation import _layout
+
+    assert not _layout(_synthetic_kotak_allocation().replace(old, new), "SYNTHETIC FUND")
+
+
+def test_two_kotak_enrollment_and_field_isolation(monkeypatch):
+    from mfdataindia.tagging import kotak_allocation as allocation
+    from mfdataindia.tagging import model_admission as model
+
+    text = _synthetic_kotak_allocation()
+    identity = {
+        "codes": [101, 102],
+        "family_id": "synthetic",
+        "mapping_state": "FAMILY_VERIFIED",
+        "scheme_label": "SYNTHETIC FUND",
+    }
+    page = dict(
+        identity,
+        pdf_sha256=allocation.PDF_SHA,
+        page=9,
+        edition="2026-10",
+        text=text,
+        text_sha256=batch.digest(text.encode()),
+        unresolved_fields=["market_cap_mix", "benchmark_tiers"],
+    )
+    # Synthetic enrollment exists only in this provider-free test process.
+    monkeypatch.setattr(
+        allocation,
+        "PROFILES",
+        {
+            9: (
+                batch.digest(text.encode()),
+                batch.digest(b"SYNTHETIC FUND"),
+                model.sha(model.canonical(identity)),
+            )
+        },
+    )
+    rows = allocation.verify(page)
+    assert len(rows) == 4
+    keys = ("dimension", "role", "value", "unit", "reporting_date", "quote")
+    reply = {
+        "market_cap_mix": {"status": "supported", "facts": [{k: r[k] for k in keys} for r in rows]},
+        "benchmark_tiers": {"status": "held", "facts": []},
+    }
+    result = model.assess_fields(page, reply)
+    assert result["market_cap_mix"]["status"] == "candidate"
+    assert result["benchmark_tiers"]["status"] == "held"
+    for key, value in [
+        ("pdf_sha256", "b" * 64),
+        ("page", True),
+        ("page", 10),
+        ("edition", None),
+        ("text", text + "x"),
+        ("text_sha256", "b" * 64),
+        ("family_id", "other"),
+        ("codes", [101]),
+        ("scheme_label", "OTHER FUND"),
+        ("mapping_state", "AMBIGUOUS"),
+    ]:
+        changed = dict(page, **{key: value})
+        assert not allocation.verify(changed)
+        result = model.assess_fields(changed, reply)
+        assert result["market_cap_mix"]["status"] == "held"

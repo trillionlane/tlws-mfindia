@@ -68,3 +68,14 @@ other layouts and missing dates stay field-local held/review-only. NAV date word
 and model-proposed fund/benchmark labels never certify a field. Dataset174 remains
 frozen offline qualification, not current-at-launch authority; fresh protected
 census/family/published-tag pins and READY reconciliation are runtime prerequisites.
+
+A second closed verifier enrolls only Kotak original f61dfb6e… physical pages9/10.
+Each exact text, heading and full current-family/code binding has a reviewed digest;
+private rows are not embedded. Fund allocation rows are confined to the left68
+columns between the unique Market Capitalisation* and net-asset basis markers.
+All four two-decimal cells must sum10000 hundredths; the exact page-default date
+witness and continuation must follow. UTF-8 spans bind heading/table/basis/date/row.
+Only those two allocation fields can become independently certified proposals;
+other401-page layouts/fields and498 prior holds do not acquire authority. These
+pins are frozen DEV174 qualification, not current-at-launch enrollment. No live
+admissions, paid calls, generic parser or publication permission follows.
