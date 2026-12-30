@@ -87,7 +87,7 @@ def test_equivalent_evidence_key_does_not_overwrite():
     first = batch.prepare([101], [raw], claims)
     keys = [r["evidence_key"] for r in first["rows"]]
     replay = batch.prepare([101], [raw], claims, existing=keys)
-    assert all(r["existing_equivalent"] for r in replay["rows"])
+    assert not any(r["existing_equivalent"] for r in replay["rows"])
     assert replay["accepted_tags_unchanged"] and replay["tags_published"] == 0
 
 
@@ -144,3 +144,74 @@ def test_signed_tokens_and_exact_decimal_conflicts(bad):
     rows = {r["field"]: r for r in result["rows"]}
     assert rows["stated_horizon"]["status"] == "held"
     assert rows["selection_method"]["status"] == "candidate"
+
+
+def test_semantic_reuse_preserves_bytes_and_holds_difference():
+    from mfdataindia.tagging import policy, semantic_reuse
+
+    value = "REGULAR"
+    record = {
+        "snapshot_id": "a" * 64,
+        "code": 101,
+        "dimension": "plan",
+        "state": "supported",
+        "reason": "SUPPORTED_IDENTITY_OBSERVATION",
+        "tag_id": policy.digest({"version": policy.VERSION, "dimension": "plan", "value": value}),
+        "value": value,
+        "family_id": None,
+        "mapping_state": "FAMILY_MISSING",
+        "currency": "not_certified",
+        "basis": "observed_database_identity",
+        "in_scope": True,
+        "as_of": "2026-11-30",
+        "evidence_hash": "b" * 64,
+        "policy_version": policy.VERSION,
+    }
+    raw = json.dumps(record, indent=2).encode()
+    kw = dict(
+        captured_sha256=batch.digest(raw),
+        snapshot_id="a" * 64,
+        code=101,
+        dimension="plan",
+        value=value,
+        source_date="2026-11-30",
+        policy_version=policy.VERSION,
+    )
+    reused = semantic_reuse.compare_record(raw, **kw)
+    assert reused["status"] == "reused" and reused["accepted_raw"] is raw
+    for key, other in [
+        ("snapshot_id", "c" * 64),
+        ("code", 102),
+        ("dimension", "option"),
+        ("value", "DIRECT"),
+        ("source_date", "2026-10-31"),
+        ("policy_version", "wrong"),
+    ]:
+        changed = dict(kw, **{key: other})
+        result = semantic_reuse.compare_record(raw, **changed)
+        assert result["status"] == "held-difference" and result["accepted_raw"] == raw
+    with pytest.raises(ValueError):
+        semantic_reuse.compare_record(raw + b" ", **kw)
+
+
+def test_full_census_subset_direct_only_and_ambiguity():
+    from test_fund_tagging import row
+    from mfdataindia.tagging import policy
+
+    census = [
+        row(code=101, plan_type="DIRECT"),
+        row(code=102, group_key=None, family_id=None, durable_family_id=None),
+    ]
+    prepared = policy.prepare(census)
+    receipt = {k: prepared[k] for k in ("catalogue_census_hash", "family_projection_hash")}
+    result = batch.prepare([101], [], [], census=census, census_receipt=receipt)
+    assert result["excluded_census_codes"] == [102] and result["slots"] == 5
+    assert all(r["family_id"] == census[0]["family_id"] for r in result["rows"])
+    assert not result["publication_receipt_verified"]
+    with pytest.raises(ValueError):
+        batch.prepare([101], [], [], census=census)
+    ambiguous = [row(code=101), row(code=102, amc_id=2, plan_type="DIRECT")]
+    prepared = policy.prepare(ambiguous)
+    receipt = {k: prepared[k] for k in ("catalogue_census_hash", "family_projection_hash")}
+    result = batch.prepare([101, 102], [], [], census=ambiguous, census_receipt=receipt)
+    assert all(r["family_id"] is None for r in result["rows"])

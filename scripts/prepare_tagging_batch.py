@@ -17,6 +17,7 @@ def main():
         [Path(n).read_bytes() for n in data["documents"]],
         data["assessments"],
         census=data.get("census"),
+        census_receipt=data.get("census_receipt"),
     )
     with a.output.open("x") as f:
         json.dump(result, f, sort_keys=True, separators=(",", ":"))
