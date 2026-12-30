@@ -49,6 +49,7 @@ jobs:
           [[ "$APPROVED_TAGGING_READY_SHA256" =~ ^[0-9a-f]{64}$ ]]
           TAGGING_CURRENT_MAIN="$(gh api repos/trillionlane/tlws-mfindia/branches/main --jq .commit.sha)"
           test "$TAGGING_CURRENT_MAIN" = "$GITHUB_SHA"
+          export TAGGING_CURRENT_MAIN
           printf 'TAGGING_CURRENT_MAIN=%s\n' "$TAGGING_CURRENT_MAIN" >> "$GITHUB_ENV"
           python -m pip install --disable-pip-version-check uv==0.11.3
           uv sync --frozen --all-extras

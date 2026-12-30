@@ -3,7 +3,10 @@
 import base64
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
+import shlex
+import subprocess
 import sys
 
 import pytest
@@ -31,6 +34,28 @@ CHAIN = {k: base64.b64encode(v).decode() for k, v in
          (("index", INDEX), ("platform", PLATFORM), ("config", CONFIG))}
 IMAGE = "asia-south1-docker.pkg.dev/trillionlane-dev/tlws-mf-data-dev/mfdataindia@sha256:" + op.sha(INDEX)
 PROVIDER = op.PROVIDER
+
+
+def test_workflow_exports_current_main_to_same_step_validator(tmp_path):
+    workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/operate-vertex-tagging-dev.yml")
+    lines = workflow.read_text().splitlines()
+    start = next(i for i, line in enumerate(lines) if 'TAGGING_CURRENT_MAIN="$(gh api ' in line)
+    shell = "\n".join(line.strip() for line in lines[start:start + 4])
+    shell = shell.replace(
+        "gh api repos/trillionlane/tlws-mfindia/branches/main --jq .commit.sha",
+        f"printf %s {SOURCE}",
+    )
+    shell += "\n" + shlex.quote(sys.executable) + (
+        " -c 'import os; assert os.environ[\"TAGGING_CURRENT_MAIN\"] == "
+        "os.environ[\"GITHUB_SHA\"]'"
+    )
+    github_env = tmp_path / "github-env"
+    subprocess.run(
+        ["bash", "-c", "set -euo pipefail\n" + shell],
+        check=True,
+        env={**os.environ, "GITHUB_SHA": SOURCE, "GITHUB_ENV": str(github_env)},
+    )
+    assert github_env.read_text() == f"TAGGING_CURRENT_MAIN={SOURCE}\n"
 
 
 def template(source):
