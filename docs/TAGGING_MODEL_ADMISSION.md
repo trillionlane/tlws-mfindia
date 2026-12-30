@@ -13,7 +13,7 @@ Distinct method bodies/hashes bind identical source content and response schema.
 Provider schema/model compatibility still needs independent review before use.
 
 One CountTokens and at most one generation per page; input CountTokens must be an
-integer in1..8000. Generation output cap512 with thinking budget0 is a proposed
+integer in1..8000. Generation output cap512 with thinkingLevel MINIMAL is a proposed
 provider configuration; actual usage must also remain<=512. Field validation is
 independent, source quote/date required, conflicting dimensions held, no missing
 field borrowed from other fields. Unsupported date evidence remains held.
@@ -49,3 +49,8 @@ The enrolled register entry must also have collector_validation exactly valid,
 retained-original disposition and the historical direct issuer-PDF source witness.
 None/not_factsheet dispositions and missing issuer URL witnesses remain held even
 when original bytes hash exactly. This does not certify a current URL observation.
+
+The official Gemini 3.5 Flash-Lite guide specifies uppercase MINIMAL for
+GenerateContent and says temperature is ignored. The body omits temperature and
+deprecated thinkingBudget; this is not a deterministic generation guarantee.
+Reference: https://docs.cloud.google.com/gemini/platform/models/guides/gemini-3-5-flash-lite

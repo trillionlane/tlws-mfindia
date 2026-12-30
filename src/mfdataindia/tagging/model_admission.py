@@ -119,11 +119,10 @@ def _prepare_page(page, *, trusted_page_sha256):
         dict(
             common,
             generationConfig={
-                "temperature": 0,
                 "maxOutputTokens": 512,
                 "responseMimeType": "application/json",
                 "responseSchema": response_schema,
-                "thinkingConfig": {"thinkingBudget": 0},
+                "thinkingConfig": {"thinkingLevel": "MINIMAL"},
             },
         )
     )

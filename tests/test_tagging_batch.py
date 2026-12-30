@@ -524,6 +524,11 @@ def test_model_page_contract_tokens_spent_and_field_isolation(monkeypatch):
         "taxonomy_version": "synthetic",
     }
     prepared = model._prepare_page(page, trusted_page_sha256=model.sha(model.canonical(page)))
+    config = json.loads(prepared["generation_raw"])["generationConfig"]
+    assert config["thinkingConfig"] == {"thinkingLevel": "MINIMAL"}
+    assert "temperature" not in config
+    assert "thinkingBudget" not in config["thinkingConfig"]
+    assert config["maxOutputTokens"] == 512
     assert (
         prepared["count_raw"] != prepared["generation_raw"]
         and not prepared["live_execution_authorized"]
