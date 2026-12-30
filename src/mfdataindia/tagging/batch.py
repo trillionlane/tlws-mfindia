@@ -48,7 +48,7 @@ def _numeric_witness(quote, value, unit_pattern):
     return False
 
 
-def prepare(codes, documents, assessments, *, census=None, existing=()):
+def prepare(codes, documents, assessments, *, census=None, census_receipt=None, existing=()):
     """Reconcile every code/field; supported means candidate, never accepted tag."""
     if (
         type(codes) is not list
@@ -61,8 +61,12 @@ def prepare(codes, documents, assessments, *, census=None, existing=()):
     mappings = {}
     if census is not None:
         prepared = policy.prepare(census)
-        if {r["code"] for r in census} != set(codes):
+        if not set(codes) <= {r["code"] for r in census}:
             raise ValueError("BATCH_CENSUS_DIFFERS")
+        if (type(census_receipt) is not dict
+                or census_receipt.get("catalogue_census_hash") != prepared["catalogue_census_hash"]
+                or census_receipt.get("family_projection_hash") != prepared["family_projection_hash"]):
+            raise ValueError("CURRENT_FAMILY_CAPTURE_DIFFERS")
         mappings = {a["code"]: a["family_id"] for a in prepared["assessments"]}
     source = {}
     for raw in documents:
@@ -200,7 +204,7 @@ def prepare(codes, documents, assessments, *, census=None, existing=()):
                 "facts": row["facts"],
             }
         )
-        row["existing_equivalent"] = row["evidence_key"] in existing
+        row["existing_equivalent"] = False
         output.append(row)
     return {
         "format": VERSION,
@@ -211,4 +215,6 @@ def prepare(codes, documents, assessments, *, census=None, existing=()):
         "tags_published": 0,
         "publication_permitted": False,
         "accepted_tags_unchanged": True,
+        "excluded_census_codes": sorted({r["code"] for r in census} - set(codes)) if census else [],
+        "publication_receipt_verified": False,
     }
