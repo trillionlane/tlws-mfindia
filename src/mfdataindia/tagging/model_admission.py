@@ -191,10 +191,40 @@ class AdmissionLedger:
             raise ValueError("MODEL_USAGE_HOLD")
 
 
+def _independent_source_facts(page):
+    """Only a closed, enrolled deterministic layout may certify model proposals."""
+    from .combined_batch import KOTAK_PDF, KOTAK_TEXT_SHA
+    from .source_observations import kotak_page
+
+    raw = page["text"].encode()
+    if (
+        page.get("pdf_sha256") != KOTAK_PDF
+        or type(page.get("page")) is not int
+        or page["page"] != 8
+        or sha(raw) != KOTAK_TEXT_SHA
+        or page.get("text_sha256") != KOTAK_TEXT_SHA
+        or page.get("edition") != "2026-10"
+    ):
+        return []
+    return [
+        r
+        for r in kotak_page(
+            raw,
+            expected_text_sha256=KOTAK_TEXT_SHA,
+            original_pdf_sha256=KOTAK_PDF,
+            physical_page=8,
+            publisher_edition="2026-10",
+            exact_heading="KOTAK LARGE CAP FUND",
+        )
+        if r["status"] == "candidate"
+    ]
+
+
 def assess_fields(page, reply):
     """Field-local failures never discard independent validated fields."""
     if type(reply) is not dict or set(reply) != set(page["unresolved_fields"]):
         raise ValueError("MODEL_REPLY_COVERAGE")
+    witnesses = _independent_source_facts(page)
     result = {}
     for field, value in reply.items():
         try:
@@ -213,7 +243,6 @@ def assess_fields(page, reply):
                     or type(fact["quote"]) is not str
                     or not fact["quote"]
                     or fact["quote"] not in page["text"]
-                    or fact["reporting_date"] not in fact["quote"]
                 ):
                     raise ValueError()
                 allowed = {
@@ -240,6 +269,13 @@ def assess_fields(page, reply):
                     ):
                         raise ValueError()
                 elif fact["value"] not in fact["quote"]:
+                    raise ValueError()
+                # Exact tuple/quote equality to a separately parsed source row and
+                # field-date context, not model-supplied role/date vocabulary.
+                if not any(
+                    w["field"] == field and all(w.get(k) == v for k, v in fact.items())
+                    for w in witnesses
+                ):
                     raise ValueError()
                 k = fact["dimension"], fact["role"], fact["reporting_date"]
                 if k in seen and seen[k] != fact["value"]:

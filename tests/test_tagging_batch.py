@@ -586,7 +586,7 @@ def test_model_page_contract_tokens_spent_and_field_isolation(monkeypatch):
     }
     output = model.assess_fields(page, reply)
     assert output["stated_investment_horizon"]["status"] == "held"
-    assert output["stated_portfolio_construction"]["status"] == "candidate"
+    assert output["stated_portfolio_construction"]["status"] == "held"
 
 
 def test_model_public_route_requires_enrolled_sources_and_exact_proposed_cost():
@@ -690,3 +690,78 @@ def test_model_register_disposition_cannot_be_replaced_by_digest(validation):
         model._require_issuer_entry(dict(entry, collector_validation=validation))
     with pytest.raises(ValueError, match="MODEL_ISSUER_PROVENANCE_HOLD"):
         model._require_issuer_entry(dict(entry, collector_pdf_url=None))
+
+
+def test_model_role_and_field_date_require_independent_source_row(monkeypatch):
+    from mfdataindia.tagging import model_admission as model
+
+    bad_quote = "NAV as of 2026-09-30. Benchmark large cap: 80%"
+    good_quote = "Fund small cap: 20%"
+    page = {
+        "text": bad_quote + "\n" + good_quote,
+        "unresolved_fields": ["market_cap_mix", "portfolio_concentration"],
+    }
+    bad = dict(
+        dimension="large",
+        role="fund",
+        value="80",
+        unit="PERCENT",
+        reporting_date="2026-09-30",
+        quote=bad_quote,
+    )
+    good = dict(
+        dimension="top10",
+        role="fund",
+        value="20",
+        unit="PERCENT",
+        reporting_date="2026-09-30",
+        quote=good_quote,
+    )
+    # Test-only independent verifier fixture: no runtime caller witness interface.
+    monkeypatch.setattr(
+        model, "_independent_source_facts", lambda p: [dict(good, field="portfolio_concentration")]
+    )
+    result = model.assess_fields(
+        page,
+        {
+            "market_cap_mix": {"status": "supported", "facts": [bad]},
+            "portfolio_concentration": {"status": "supported", "facts": [good]},
+        },
+    )
+    assert result["market_cap_mix"]["status"] == "held"
+    assert result["portfolio_concentration"]["status"] == "candidate"
+    changed = dict(good, reporting_date="2026-08-31")
+    result = model.assess_fields(
+        page,
+        {
+            "market_cap_mix": {"status": "held", "facts": []},
+            "portfolio_concentration": {"status": "supported", "facts": [changed]},
+        },
+    )
+    assert result["portfolio_concentration"]["status"] == "held"
+
+
+def test_model_unsupported_layout_never_certifies_role_or_date_words():
+    from mfdataindia.tagging import model_admission as model
+
+    quote = "NAV as of 2026-09-30. Benchmark large cap: 80%"
+    page = {"text": quote, "unresolved_fields": ["market_cap_mix"]}
+    result = model.assess_fields(
+        page,
+        {
+            "market_cap_mix": {
+                "status": "supported",
+                "facts": [
+                    dict(
+                        dimension="large",
+                        role="fund",
+                        value="80",
+                        unit="PERCENT",
+                        reporting_date="2026-09-30",
+                        quote=quote,
+                    )
+                ],
+            }
+        },
+    )
+    assert result["market_cap_mix"]["status"] == "held"

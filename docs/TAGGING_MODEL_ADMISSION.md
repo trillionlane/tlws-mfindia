@@ -60,3 +60,11 @@ contract. Codes, durable family, operation and policy/taxonomy identifiers remai
 private binding metadata; their hash still binds the request key. The local intent
 journal is container-ephemeral and is NOT paid-call crash-safe deduplication. A
 separately reviewed GCS create-only/exact-generation ledger is a live prerequisite.
+
+Model output remains a private proposal. A candidate requires exact equality to a
+separately parsed deterministic source row/role/value/unit/field-date/quote witness.
+Currently only the enrolled Kotak page-8 dated allocation layout has that verifier;
+other layouts and missing dates stay field-local held/review-only. NAV date words
+and model-proposed fund/benchmark labels never certify a field. Dataset174 remains
+frozen offline qualification, not current-at-launch authority; fresh protected
+census/family/published-tag pins and READY reconciliation are runtime prerequisites.
