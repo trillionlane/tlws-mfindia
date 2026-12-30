@@ -955,7 +955,7 @@ def execute(
             merge_fields(disposition, page["page"], assessment, key, page["witness_receipt_sha256"])
             completed.append(key)
             terminal_outcomes[key] = "ASSESSED_WITH_KNOWN_USAGE"
-        require(set(completed) == set(keys), "ELIGIBLE_PAGE_MISSING")
+        require(completed == keys, "ELIGIBLE_PAGE_MISSING")
         require(
             len(disposition) == ready["capture"]["roster_codes"]
             and sum(len(r["fields"]) for r in disposition.values())
@@ -976,9 +976,11 @@ def execute(
                             s["status"] for r in disposition.values() for s in r["fields"].values()
                         )
                     ),
-                    "terminal_page_keys": completed,
-                    "page_terminal_outcomes": terminal_outcomes,
-                    "eligible_page_keys": keys,
+                    "terminal_pages": len(completed),
+                    "eligible_pages": len(keys),
+                    "eligible_manifest_sha256": ready["eligible_manifest_sha256"],
+                    "terminal_manifest_sha256": sha(canonical(completed)),
+                    "page_terminal_outcomes_sha256": sha(canonical(terminal_outcomes)),
                     "reserved_nano_usd": reserved,
                     "publication_permitted": False,
                 }
@@ -989,8 +991,10 @@ def execute(
             canonical(
                 {
                     "state": "COMPLETE_PRIVATE_DISPOSITIONS",
-                    "page_keys": completed,
-                    "page_terminal_outcomes": terminal_outcomes,
+                    "terminal_pages": len(completed),
+                    "terminal_manifest_sha256": sha(canonical(completed)),
+                    "page_terminal_outcomes_sha256": sha(canonical(terminal_outcomes)),
+                    "pre_terminal_ack_manifest_sha256": sha(canonical(acknowledged)),
                     "publication_permitted": False,
                 }
             ),

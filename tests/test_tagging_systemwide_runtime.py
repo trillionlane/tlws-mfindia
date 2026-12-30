@@ -554,3 +554,16 @@ def test_known_input_token_hold_does_not_discard_independent_next_page():
         "COUNT_OVER_CAP"
         in final[0]["fields"]["stated_portfolio_construction"]["model_outcomes"].values()
     )
+
+
+def test_global_receipts_remain_bounded_for_complete_maximum_queue():
+    result, ledger, _ = run_case(401)
+    assert result["state"] == "COMPLETE_PRIVATE_DISPOSITIONS"
+    assert len(ledger.data["summary.private.json"]) <= 65536
+    assert len(ledger.data["terminal.json"]) <= 32768
+    summary = runtime.decode(ledger.data["summary.private.json"])
+    terminal = runtime.decode(ledger.data["terminal.json"])
+    assert (
+        summary["eligible_pages"] == summary["terminal_pages"] == terminal["terminal_pages"] == 401
+    )
+    assert summary["terminal_manifest_sha256"] == terminal["terminal_manifest_sha256"]

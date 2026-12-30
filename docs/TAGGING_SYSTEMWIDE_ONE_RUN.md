@@ -85,3 +85,7 @@ continue. Malformed count, missing usage/price, unknown outcome and aggregate/ti
 exhaustion stay operation-incomplete. The attempt ceiling remains5N+9 even when
 a legitimate count-only hold uses fewer records; completion checks its explicit
 method-decision roster and never invents generation/usage records. No truncation.
+
+Summary/terminal receipts pin complete ordered page/outcome/ack manifests by hash
+and count, rather than duplicating401 identifiers. Exact decisions stay in private
+per-page result records. The32KiB terminal/64KiB summary bounds are not enlarged.
