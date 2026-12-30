@@ -19,14 +19,22 @@ def kotak_page(
         type(raw) is not bytes
         or len(raw) > 131072
         or hashlib.sha256(raw).hexdigest() != expected_text_sha256
-        or not re.fullmatch("[0-9a-f]{64}", original_pdf_sha256)
+        or original_pdf_sha256 != "f61dfb6e4fa6b5f63c3785d18b44d7b7fc50630be6f96983dedc0f694d142462"
         or type(physical_page) is not int
-        or physical_page <= 0
-        or not re.fullmatch(r"[0-9]{4}-(?:0[1-9]|1[0-2])", publisher_edition)
+        or physical_page != 8
+        or publisher_edition != "2026-10"
+        or exact_heading != "KOTAK LARGE CAP FUND"
     ):
         raise ValueError("SOURCE_BINDING_DIFFERS")
     text = raw.decode("utf-8", errors="strict")
-    if sum(line.strip().startswith(exact_heading) for line in text.splitlines()) != 1:
+    if (
+        sum(
+            re.split(r"\s{2,}", line.strip())[0] == exact_heading
+            for line in text.splitlines()
+            if line.strip()
+        )
+        != 1
+    ):
         raise ValueError("SOURCE_HEADING_DIFFERS")
     rows = []
     labels = ("Large Cap", "Mid Cap", "Small Cap", "Debt & Money Market")
@@ -44,7 +52,11 @@ def kotak_page(
                     "quote": m.group(0).strip(),
                 }
             )
-    if len(rows) == 4 and sum(Decimal(r["value"]) for r in rows) != 100:
+    if (
+        len(rows) != 4
+        or any(not 0 <= Decimal(r["value"]) <= 100 for r in rows)
+        or sum(Decimal(r["value"]) for r in rows) != 100
+    ):
         rows = []
     for tier in (1, 2):
         hits = list(re.finditer(r"(Nifty [0-9]+ TRI) \(Tier " + str(tier) + r"\)", text))

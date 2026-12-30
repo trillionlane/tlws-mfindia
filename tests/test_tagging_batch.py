@@ -266,7 +266,7 @@ def test_full_census_subset_direct_only_and_ambiguity():
     receipt = {k: prepared[k] for k in ("catalogue_census_hash", "family_projection_hash")}
     result = batch.prepare([101], [], [], census=census, census_receipt=receipt)
     assert result["excluded_census_codes"] == [102] and result["slots"] == 5
-    assert all(r["family_id"] == census[0]["family_id"] for r in result["rows"])
+    assert all(r["family_id"] is None for r in result["rows"])
     assert not result["publication_receipt_verified"]
     with pytest.raises(ValueError):
         batch.prepare([101], [], [], census=census)
@@ -281,17 +281,17 @@ def test_retained_layout_components_edition_and_field_dates():
     from mfdataindia.tagging.source_observations import kotak_page
 
     text = (
-        "SYNTHETIC FUND\nLarge Cap 82.99%\nMid Cap 7.72%\nSmall Cap 4.93%\n"
-        "Debt & Money Market 4.36%\nNifty 100 TRI (Tier 1)\nNifty 50 TRI (Tier 2)\n"
+        "KOTAK LARGE CAP FUND\nLarge Cap 80.00%\nMid Cap 10.00%\nSmall Cap 5.00%\n"
+        "Debt & Money Market 5.00%\nNifty 100 TRI (Tier 1)\nNifty 50 TRI (Tier 2)\n"
         "Ideal Investments Horizon\n5 years & above\nData as on 30th September, 2026 unless otherwise stated"
     )
     raw = text.encode()
     kw = dict(
         expected_text_sha256=batch.digest(raw),
-        original_pdf_sha256="a" * 64,
+        original_pdf_sha256="f61dfb6e4fa6b5f63c3785d18b44d7b7fc50630be6f96983dedc0f694d142462",
         physical_page=8,
         publisher_edition="2026-10",
-        exact_heading="SYNTHETIC FUND",
+        exact_heading="KOTAK LARGE CAP FUND",
     )
     rows = kotak_page(raw, **kw)
     assert len(rows) == 7 and sum(r["status"] == "candidate" for r in rows) == 4
@@ -319,4 +319,58 @@ def test_source_extraction_bad_pins_stop_before_process(tmp_path, monkeypatch):
             tool=tool,
             expected_tool_sha256="b" * 64,
             expected_text_sha256="c" * 64,
+        )
+
+
+@pytest.mark.parametrize(
+    "bad", ["heading_suffix", "edition", "partial_cap", "oversize_cap", "duplicate_cap"]
+)
+def test_kotak_profile_reviewer_adversaries(bad):
+    from mfdataindia.tagging.source_observations import kotak_page
+
+    text = (
+        "KOTAK LARGE CAP FUND\nLarge Cap 80.00%\nMid Cap 10.00%\nSmall Cap 5.00%\n"
+        "Debt & Money Market 5.00%\nNifty 100 TRI (Tier 1)\nNifty 50 TRI (Tier 2)\n"
+        "Ideal Investments Horizon\n5 years & above\nData as on 30th September, 2026 unless otherwise stated"
+    )
+    edition = "2026-10"
+    if bad == "heading_suffix":
+        text = text.replace("KOTAK LARGE CAP FUND", "KOTAK LARGE CAP FUND WRONG")
+    if bad == "edition":
+        edition = "2027-01"
+    if bad == "partial_cap":
+        text = text.replace("Mid Cap 10.00%\n", "")
+    if bad == "oversize_cap":
+        text = text.replace("Large Cap 80.00%", "Large Cap 333.00%")
+    if bad == "duplicate_cap":
+        text += "\nLarge Cap 80.00%"
+    raw = text.encode()
+    kw = dict(
+        expected_text_sha256=batch.digest(raw),
+        original_pdf_sha256="f61dfb6e4fa6b5f63c3785d18b44d7b7fc50630be6f96983dedc0f694d142462",
+        physical_page=8,
+        publisher_edition=edition,
+        exact_heading="KOTAK LARGE CAP FUND",
+    )
+    if bad in ("heading_suffix", "edition"):
+        with pytest.raises(ValueError):
+            kotak_page(raw, **kw)
+    else:
+        rows = kotak_page(raw, **kw)
+        assert not any(r["field"] == "market_cap_mix" for r in rows)
+        assert any(r["field"] == "stated_horizon" and r["status"] == "held-date" for r in rows)
+
+
+def test_caller_self_hashed_subset_is_not_family_authority():
+    from test_fund_tagging import row
+    from mfdataindia.tagging import semantic_reuse, policy
+
+    census = [row(code=101)]
+    p = policy.prepare(census)
+    with pytest.raises(ValueError, match="FULL_CENSUS_AUTHORITY_UNAVAILABLE"):
+        semantic_reuse.bind_census(
+            census,
+            catalogue_census_hash=p["catalogue_census_hash"],
+            family_projection_hash=p["family_projection_hash"],
+            captured_raw=json.dumps({"dataset_version": 174, "rows": census}).encode(),
         )

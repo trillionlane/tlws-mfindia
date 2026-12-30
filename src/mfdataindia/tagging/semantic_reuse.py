@@ -46,8 +46,24 @@ def compare_record(
     }
 
 
-def bind_census(census, *, catalogue_census_hash, family_projection_hash):
+CURRENT_CENSUS_SHA256 = "6eeb5eb3119c7863f255fe6439c18f9fa1a595f52c3f9e215c97fa52c30fdff7"
+
+
+def bind_census(census, *, catalogue_census_hash, family_projection_hash, captured_raw=None):
     """Check exact projections against externally trusted current receipt hashes."""
+    if (
+        type(captured_raw) is not bytes
+        or hashlib.sha256(captured_raw).hexdigest() != CURRENT_CENSUS_SHA256
+    ):
+        raise ValueError("FULL_CENSUS_AUTHORITY_UNAVAILABLE")
+    captured = json.loads(captured_raw)
+    if (
+        captured.get("dataset_version") != 174
+        or captured.get("rows") != census
+        or len(census) != 14611
+        or len({r["code"] for r in census}) != 14611
+    ):
+        raise ValueError("FULL_CENSUS_DIFFERS")
     result = policy.prepare(census)
     if (
         result["catalogue_census_hash"] != catalogue_census_hash

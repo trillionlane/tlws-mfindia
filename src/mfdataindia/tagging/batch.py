@@ -48,7 +48,9 @@ def _numeric_witness(quote, value, unit_pattern):
     return False
 
 
-def prepare(codes, documents, assessments, *, census=None, census_receipt=None, existing=()):
+def prepare(
+    codes, documents, assessments, *, census=None, census_receipt=None, census_raw=None, existing=()
+):
     """Reconcile every code/field; supported means candidate, never accepted tag."""
     if (
         type(codes) is not list
@@ -63,11 +65,22 @@ def prepare(codes, documents, assessments, *, census=None, census_receipt=None, 
         prepared = policy.prepare(census)
         if not set(codes) <= {r["code"] for r in census}:
             raise ValueError("BATCH_CENSUS_DIFFERS")
-        if (type(census_receipt) is not dict
-                or census_receipt.get("catalogue_census_hash") != prepared["catalogue_census_hash"]
-                or census_receipt.get("family_projection_hash") != prepared["family_projection_hash"]):
+        if (
+            type(census_receipt) is not dict
+            or census_receipt.get("catalogue_census_hash") != prepared["catalogue_census_hash"]
+            or census_receipt.get("family_projection_hash") != prepared["family_projection_hash"]
+        ):
             raise ValueError("CURRENT_FAMILY_CAPTURE_DIFFERS")
-        mappings = {a["code"]: a["family_id"] for a in prepared["assessments"]}
+        if census_raw is not None:
+            from .semantic_reuse import bind_census
+
+            trusted = bind_census(
+                census,
+                captured_raw=census_raw,
+                catalogue_census_hash=prepared["catalogue_census_hash"],
+                family_projection_hash=prepared["family_projection_hash"],
+            )
+            mappings = {a["code"]: a["family_id"] for a in trusted["assessments"]}
     source = {}
     for raw in documents:
         if type(raw) is not bytes or len(raw) > 1048576:
