@@ -31,7 +31,7 @@ def _numeric_witness(quote, value, unit_pattern):
         start = end
         while start:
             c = quote[start - 1]
-            if c.isdecimal() or c.isspace() or c in signs + ".," or unicodedata.category(c) == "Pd":
+            if c.isdecimal() or c.isspace() or c in signs + ".,/" or unicodedata.category(c) == "Pd":
                 start -= 1
             else:
                 break
