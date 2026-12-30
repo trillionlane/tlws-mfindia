@@ -300,3 +300,23 @@ def test_retained_layout_components_edition_and_field_dates():
     assert all(r["publisher_edition"] == "2026-10" and not r["publication_permitted"] for r in rows)
     with pytest.raises(ValueError):
         kotak_page(raw + b"x", **kw)
+
+
+def test_source_extraction_bad_pins_stop_before_process(tmp_path, monkeypatch):
+    from mfdataindia.tagging.source_observations import extract_registered_page
+    import subprocess
+
+    original = tmp_path / "source.pdf"
+    original.write_bytes(b"synthetic-only")
+    tool = tmp_path / "tool"
+    tool.write_bytes(b"synthetic-tool")
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("must not start"))
+    with pytest.raises(ValueError):
+        extract_registered_page(
+            original,
+            expected_pdf_sha256="a" * 64,
+            page=8,
+            tool=tool,
+            expected_tool_sha256="b" * 64,
+            expected_text_sha256="c" * 64,
+        )

@@ -91,3 +91,64 @@ def kotak_page(
         if row["quote"] not in text:
             raise ValueError("SOURCE_QUOTE_DIFFERS")
     return rows
+
+
+def extract_registered_page(
+    original, *, expected_pdf_sha256, page, tool, expected_tool_sha256, expected_text_sha256
+):
+    """One bounded local extraction; all expected pins need trusted composition."""
+    from pathlib import Path
+    import subprocess
+    import tempfile
+    import time
+    import os
+
+    original, tool = Path(original), Path(tool)
+
+    def file_hash(path):
+        h = hashlib.sha256()
+        with path.open("rb") as stream:
+            for block in iter(lambda: stream.read(1048576), b""):
+                h.update(block)
+        return h.hexdigest()
+
+    if (
+        type(page) is not int
+        or not 1 <= page <= 500
+        or original.is_symlink()
+        or tool.is_symlink()
+        or not original.is_file()
+        or not tool.is_file()
+        or original.stat().st_size > 33554432
+        or file_hash(original) != expected_pdf_sha256
+        or file_hash(tool) != expected_tool_sha256
+    ):
+        raise ValueError("EXTRACTION_PIN_DIFFERS")
+    with tempfile.TemporaryFile() as output:
+        process = subprocess.Popen(
+            [str(tool), "-layout", "-f", str(page), "-l", str(page), str(original), "-"],
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.DEVNULL,
+        )
+        start = time.monotonic()
+        try:
+            while process.poll() is None:
+                if time.monotonic() - start > 30 or os.fstat(output.fileno()).st_size > 1048576:
+                    raise ValueError("EXTRACTION_BOUND")
+                time.sleep(0.01)
+            if process.returncode != 0 or os.fstat(output.fileno()).st_size > 1048576:
+                raise ValueError("EXTRACTION_STOP")
+            output.seek(0)
+            raw = output.read(1048577)
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+    if (
+        file_hash(original) != expected_pdf_sha256
+        or file_hash(tool) != expected_tool_sha256
+        or hashlib.sha256(raw).hexdigest() != expected_text_sha256
+    ):
+        raise ValueError("EXTRACTION_READBACK_DIFFERS")
+    return raw
