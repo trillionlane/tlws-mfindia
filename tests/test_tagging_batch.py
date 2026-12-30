@@ -275,3 +275,28 @@ def test_full_census_subset_direct_only_and_ambiguity():
     receipt = {k: prepared[k] for k in ("catalogue_census_hash", "family_projection_hash")}
     result = batch.prepare([101, 102], [], [], census=ambiguous, census_receipt=receipt)
     assert all(r["family_id"] is None for r in result["rows"])
+
+
+def test_retained_layout_components_edition_and_field_dates():
+    from mfdataindia.tagging.source_observations import kotak_page
+
+    text = (
+        "SYNTHETIC FUND\nLarge Cap 82.99%\nMid Cap 7.72%\nSmall Cap 4.93%\n"
+        "Debt & Money Market 4.36%\nNifty 100 TRI (Tier 1)\nNifty 50 TRI (Tier 2)\n"
+        "Ideal Investments Horizon\n5 years & above\nData as on 30th September, 2026 unless otherwise stated"
+    )
+    raw = text.encode()
+    kw = dict(
+        expected_text_sha256=batch.digest(raw),
+        original_pdf_sha256="a" * 64,
+        physical_page=8,
+        publisher_edition="2026-10",
+        exact_heading="SYNTHETIC FUND",
+    )
+    rows = kotak_page(raw, **kw)
+    assert len(rows) == 7 and sum(r["status"] == "candidate" for r in rows) == 4
+    assert len({r["dimension"] for r in rows if r["field"] == "market_cap_mix"}) == 4
+    assert all(r["reporting_date"] is None for r in rows if r["field"] != "market_cap_mix")
+    assert all(r["publisher_edition"] == "2026-10" and not r["publication_permitted"] for r in rows)
+    with pytest.raises(ValueError):
+        kotak_page(raw + b"x", **kw)
