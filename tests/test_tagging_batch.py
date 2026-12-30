@@ -374,3 +374,25 @@ def test_caller_self_hashed_subset_is_not_family_authority():
             family_projection_hash=p["family_projection_hash"],
             captured_raw=json.dumps({"dataset_version": 174, "rows": census}).encode(),
         )
+
+
+def test_kotak_extra_precision_cannot_round_to_total():
+    from mfdataindia.tagging.source_observations import kotak_page
+
+    raw = (
+        "KOTAK LARGE CAP FUND\nLarge Cap 80.00000000000000000000000000001%\n"
+        "Mid Cap 10.00%\nSmall Cap 5.00%\nDebt & Money Market 5.00%\n"
+        "Nifty 100 TRI (Tier 1)\nIdeal Investments Horizon\n5 years & above\n"
+        "Data as on 30th September, 2026 unless otherwise stated"
+    ).encode()
+    rows = kotak_page(
+        raw,
+        expected_text_sha256=batch.digest(raw),
+        original_pdf_sha256="f61dfb6e4fa6b5f63c3785d18b44d7b7fc50630be6f96983dedc0f694d142462",
+        physical_page=8,
+        publisher_edition="2026-10",
+        exact_heading="KOTAK LARGE CAP FUND",
+    )
+    assert not any(r["field"] == "market_cap_mix" for r in rows)
+    assert {r["field"] for r in rows} == {"benchmark_tiers", "stated_horizon"}
+    assert all(r["status"] == "held-date" for r in rows)

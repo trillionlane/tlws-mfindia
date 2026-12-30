@@ -39,7 +39,7 @@ def kotak_page(
     rows = []
     labels = ("Large Cap", "Mid Cap", "Small Cap", "Debt & Money Market")
     for label in labels:
-        hits = list(re.finditer(r"^\s*" + re.escape(label) + r"\s+([0-9]+\.[0-9]+)%", text, re.M))
+        hits = list(re.finditer(r"^\s*" + re.escape(label) + r"\s+([0-9]+\.[0-9]{2})%", text, re.M))
         if len(hits) == 1:
             m = hits[0]
             rows.append(
@@ -55,7 +55,7 @@ def kotak_page(
     if (
         len(rows) != 4
         or any(not 0 <= Decimal(r["value"]) <= 100 for r in rows)
-        or sum(Decimal(r["value"]) for r in rows) != 100
+        or sum(int(r["value"].replace(".", "")) for r in rows) != 10000
     ):
         rows = []
     for tier in (1, 2):
