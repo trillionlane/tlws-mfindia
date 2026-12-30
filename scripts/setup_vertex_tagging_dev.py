@@ -17,10 +17,10 @@ import requests
 
 from scripts import operate_vertex_tagging_dev as tagging
 
-RUNTIME_SOURCE = "42be8a0feb6390238e9e863eae031d682dcadc78"
+RUNTIME_SOURCE = "6233235c45ef1ffdbf10767317632a29ff6724b9"
 IMAGE = (
     "asia-south1-docker.pkg.dev/trillionlane-dev/tlws-mf-data-dev/"
-    "mfdataindia@sha256:8b147de1e499e13199576542d52e0ca3e7aa211f6824ae03728c16a58ba89d4e"
+    "mfdataindia@sha256:8397ed47fd4b5bca419ed107be329a4bb050d68134649d313c0b066125c5a4ff"
 )
 WORKER_SHA = "6887e764d85c17c05509fa3711ab3e386ef719874a396d4623158279e3a366f0"
 WORKER_BYTES = 13570
