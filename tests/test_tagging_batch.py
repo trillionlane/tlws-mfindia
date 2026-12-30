@@ -444,7 +444,7 @@ def test_union_fund_column_and_unknown_table_date():
         "Union Active Momentum Fund\nNAV as on 30 November 2026\n"
         "Market Cap Category  Union Active  Nifty 500\n"
         "Large Cap 10.00% 90.00%\nMid Cap 20.00% 5.00%\nSmall Cap 60.00% 5.00%\n"
-        "Top 10 Holdings 25.00% 30.00%\nNo. of Stocks 40 500\f"
+        "Top 10 Holdings 25.00% 30.00%\nNo. of Stocks 40 500\nWtd Avg Market Capitalisation 1 2\f"
         "Union Active Momentum Fund\nselected, weighted and rebalanced using synthetic rules.\f"
     ).encode()
     kw = dict(
@@ -459,3 +459,40 @@ def test_union_fund_column_and_unknown_table_date():
     assert rows[0]["value"] == "10.00" and rows[0]["benchmark_value_not_fund"] == "90.00"
     with pytest.raises(ValueError):
         union_pages(raw + b"x", **kw)
+
+
+@pytest.mark.parametrize("bad", ["outside_row", "bad_benchmark", "duplicate_header"])
+def test_union_table_boundary_and_benchmark_bounds(bad):
+    from mfdataindia.tagging.source_observations import union_pages
+
+    header = "Market Cap Category  Union Active  Nifty 500"
+    rows = "Large Cap 10.00% 90.00%\nMid Cap 20.00% 5.00%\nSmall Cap 60.00% 5.00%\n"
+    outside = ""
+    if bad == "outside_row":
+        rows = rows.replace("Large Cap 10.00% 90.00%\n", "")
+        outside = "Large Cap 10.00% 90.00%\n"
+    if bad == "bad_benchmark":
+        rows = rows.replace("90.00%", "999.00%")
+    if bad == "duplicate_header":
+        header += "\n" + header
+    raw = (
+        "Union Active Momentum Fund\n"
+        + outside
+        + header
+        + "\n"
+        + rows
+        + "Top 10 Holdings 25.00% 30.00%\nNo. of Stocks 40 500\nWtd Avg Market Capitalisation 1 2\f"
+        "Union Active Momentum Fund\nselected, weighted and rebalanced using synthetic rules.\f"
+    ).encode()
+    kw = dict(
+        expected_text_sha256=batch.digest(raw),
+        original_pdf_sha256="0904ffb21ebc305f29f1a34079df3201aa59b7c9951b037a9bbab9c4f7450d04",
+        publisher_edition="2026-11",
+    )
+    if bad == "duplicate_header":
+        with pytest.raises(ValueError):
+            union_pages(raw, **kw)
+    else:
+        output = union_pages(raw, **kw)
+        assert not any(r.get("dimension") == "Large Cap" for r in output)
+        assert any(r["field"] == "selection_method" and r["status"] == "held-date" for r in output)

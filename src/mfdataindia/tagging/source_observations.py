@@ -183,8 +183,13 @@ def union_pages(raw, *, expected_text_sha256, original_pdf_sha256, publisher_edi
         p.splitlines()[0].strip() != "Union Active Momentum Fund" for p in pages
     ):
         raise ValueError("UNION_PAGE_HEADING_DIFFERS")
-    if not re.search(r"Market Cap Category\s+Union Active\s+Nifty 500", pages[0]):
+    headers = list(
+        re.finditer(r"^Market Cap Category[ \t]+Union Active[ \t]+Nifty 500", pages[0], re.M)
+    )
+    ends = list(re.finditer(r"^Wtd Avg Market Capitalisation\b", pages[0], re.M))
+    if len(headers) != 1 or len(ends) != 1 or ends[0].start() <= headers[0].end():
         raise ValueError("UNION_COLUMN_ROLES_DIFFERS")
+    table = pages[0][headers[0].end() : ends[0].start()]
     rows = []
     for label, field in [
         ("Large Cap", "market_cap_mix"),
@@ -195,11 +200,15 @@ def union_pages(raw, *, expected_text_sha256, original_pdf_sha256, publisher_edi
         matches = list(
             re.finditer(
                 r"^" + re.escape(label) + r"\s+([0-9]+\.[0-9]{2})%\s+([0-9]+\.[0-9]{2})%",
-                pages[0],
+                table,
                 re.M,
             )
         )
-        if len(matches) == 1 and 0 <= Decimal(matches[0].group(1)) <= 100:
+        if (
+            len(matches) == 1
+            and 0 <= Decimal(matches[0].group(1)) <= 100
+            and 0 <= Decimal(matches[0].group(2)) <= 100
+        ):
             m = matches[0]
             rows.append(
                 {
@@ -213,7 +222,7 @@ def union_pages(raw, *, expected_text_sha256, original_pdf_sha256, publisher_edi
                     "physical_page": 29,
                 }
             )
-    counts = list(re.finditer(r"^No\. of Stocks\s+([0-9]+)\s+([0-9]+)", pages[0], re.M))
+    counts = list(re.finditer(r"^No\. of Stocks\s+([0-9]+)\s+([0-9]+)", table, re.M))
     if len(counts) == 1:
         m = counts[0]
         rows.append(
