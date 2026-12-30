@@ -144,3 +144,16 @@ def test_signed_tokens_and_exact_decimal_conflicts(bad):
     rows = {r["field"]: r for r in result["rows"]}
     assert rows["stated_horizon"]["status"] == "held"
     assert rows["selection_method"]["status"] == "candidate"
+
+
+@pytest.mark.parametrize("quote", ["−5 years", "1,005 years", "1,5 years", "－5 years", "–5 years"])
+def test_unsupported_numeric_prefix_does_not_become_positive_suffix(quote):
+    doc, _, claims = inputs()
+    doc["fields"]["stated_horizon"][0]["quote"] = quote
+    _, good, good_claims = inputs()
+    raw = json.dumps(doc).encode()
+    claims[0]["source_sha256"] = batch.digest(raw)
+    result = batch.prepare([101], [raw, good], [claims[0], good_claims[1]])
+    rows = {r["field"]: r for r in result["rows"]}
+    assert rows["stated_horizon"]["status"] == "held"
+    assert rows["selection_method"]["status"] == "candidate"

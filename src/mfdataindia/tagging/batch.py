@@ -132,7 +132,7 @@ def prepare(codes, documents, assessments, *, census=None, existing=()):
                     unit_pattern = {"YEARS": r"years?", "PERCENT": r"(?:%|percent)"}.get(v["unit"])
                     if unit_pattern:
                         pattern = (
-                            r"(?<![\w.+-])([+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))\s*"
+                            r"(?<![\w.,+\-\u2212\u2010-\u2015\uff0b\uff0d])([+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))\s*"
                             + unit_pattern
                             + r"(?!\w)"
                         )
