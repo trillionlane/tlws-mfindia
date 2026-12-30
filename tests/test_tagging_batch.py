@@ -870,3 +870,60 @@ def test_two_kotak_enrollment_and_field_isolation(monkeypatch):
         assert not allocation.verify(changed)
         result = model.assess_fields(changed, reply)
         assert result["market_cap_mix"]["status"] == "held"
+
+
+@pytest.mark.parametrize(
+    "shape", ["partial_one", "partial_three", "duplicate", "duplicate_plus_complete"]
+)
+def test_model_allocation_requires_complete_unique_witness_set(shape, monkeypatch):
+    from mfdataindia.tagging import model_admission as model
+
+    quotes = ["Large Cap 80.00%", "Mid Cap 10.00%", "Small Cap 5.00%", "Debt 5.00%"]
+    facts = [
+        dict(
+            dimension=label,
+            role="fund",
+            value=value,
+            unit="PERCENT",
+            reporting_date="2026-09-30",
+            quote=quote,
+        )
+        for label, value, quote in zip(
+            ["large", "mid", "small", "debt"], ["80.00", "10.00", "5.00", "5.00"], quotes
+        )
+    ]
+    benchmark = dict(
+        dimension="tier1",
+        role="benchmark",
+        value="Synthetic Index",
+        unit="LITERAL",
+        reporting_date="2026-09-30",
+        quote="Synthetic Index",
+    )
+    page = {
+        "text": "\n".join(quotes + [benchmark["quote"]]),
+        "unresolved_fields": ["market_cap_mix", "benchmark_tiers"],
+    }
+    monkeypatch.setattr(
+        model,
+        "_independent_source_facts",
+        lambda p: (
+            [dict(f, field="market_cap_mix") for f in facts]
+            + [dict(benchmark, field="benchmark_tiers")]
+        ),
+    )
+    selected = {
+        "partial_one": facts[:1],
+        "partial_three": facts[:3],
+        "duplicate": [facts[0]] * 4,
+        "duplicate_plus_complete": facts + [facts[0]],
+    }[shape]
+    reply = {
+        "market_cap_mix": {"status": "supported", "facts": selected},
+        "benchmark_tiers": {"status": "supported", "facts": [benchmark]},
+    }
+    result = model.assess_fields(page, reply)
+    assert result["market_cap_mix"]["status"] == "held"
+    assert result["benchmark_tiers"]["status"] == "candidate"
+    reply["market_cap_mix"]["facts"] = list(reversed(facts))
+    assert model.assess_fields(page, reply)["market_cap_mix"]["status"] == "candidate"

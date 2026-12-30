@@ -282,9 +282,15 @@ def assess_fields(page, reply):
                 ):
                     raise ValueError()
                 k = fact["dimension"], fact["role"], fact["reporting_date"]
-                if k in seen and seen[k] != fact["value"]:
+                if k in seen:
                     raise ValueError()
                 seen[k] = fact["value"]
+            if field == "market_cap_mix":
+                keys = ("dimension", "role", "value", "unit", "reporting_date", "quote")
+                complete = {tuple(w[k] for k in keys) for w in witnesses if w["field"] == field}
+                submitted = {tuple(f[k] for k in keys) for f in value["facts"]}
+                if not complete or submitted != complete or len(value["facts"]) != len(complete):
+                    raise ValueError()
             result[field] = {
                 "status": "candidate",
                 "facts": value["facts"],
