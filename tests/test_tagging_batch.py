@@ -396,3 +396,42 @@ def test_kotak_extra_precision_cannot_round_to_total():
     assert not any(r["field"] == "market_cap_mix" for r in rows)
     assert {r["field"] for r in rows} == {"benchmark_tiers", "stated_horizon"}
     assert all(r["status"] == "held-date" for r in rows)
+
+
+def test_unenrolled_full_capture_cannot_make_reuse_index():
+    from mfdataindia.tagging.semantic_reuse import compact_reuse_index
+
+    with pytest.raises(ValueError, match="TAG_CAPTURE_AUTHORITY_UNAVAILABLE"):
+        compact_reuse_index(b'{"funds":[]}')
+
+
+def test_compact_capture_semantic_match_and_duplicate_dimension(monkeypatch):
+    from test_fund_tagging import row
+    from mfdataindia.tagging import policy, semantic_reuse as reuse
+
+    prepared = policy.prepare([row(code=101)])
+    records = prepared["assessments"]
+    for record in records:
+        record["snapshot_id"] = reuse.CURRENT_TAG_SNAPSHOT
+    from collections import Counter
+
+    capture = {
+        "dataset_version": 174,
+        "policy_version": policy.VERSION,
+        "snapshot_id": reuse.CURRENT_TAG_SNAPSHOT,
+        "funds": [{"code": 101, "state": "found", "assessments": records}],
+        "assessment_counts": dict(Counter(r["state"] for r in records)),
+    }
+    raw = json.dumps(capture).encode()
+    monkeypatch.setattr(reuse, "CURRENT_TAG_CAPTURE_SHA256", batch.digest(raw))
+    monkeypatch.setattr(reuse, "CAPTURE_FUNDS", 1)
+    index = reuse.compact_reuse_index(raw)
+    assert len(index["funds"]) == 1 and not index["publication_permitted"]
+    proposal = {"code": 101, "dimension": "plan", "value": "REGULAR", "source_date": "2026-10-31"}
+    assert reuse.reuse_from_capture(raw, [proposal])[0]["status"] == "reused"
+    assert raw == json.dumps(capture).encode()
+    records[1] = dict(records[0])
+    bad = json.dumps(capture).encode()
+    monkeypatch.setattr(reuse, "CURRENT_TAG_CAPTURE_SHA256", batch.digest(bad))
+    with pytest.raises(ValueError, match="TAG_CAPTURE_DIMENSIONS_DIFFERS"):
+        reuse.compact_reuse_index(bad)
