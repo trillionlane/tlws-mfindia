@@ -130,12 +130,20 @@ def prepare(codes, documents, assessments, *, census=None, existing=()):
                             raise ValueError("NUMERIC_BOUND")
                         value = str(value)
                     unit_pattern = {"YEARS": r"years?", "PERCENT": r"(?:%|percent)"}.get(v["unit"])
-                    pattern = (
-                        r"(?<![\w.])" + re.escape(v["value"]) + r"\s*" + unit_pattern + r"(?!\w)"
-                        if unit_pattern
-                        else r"(?<!\w)" + re.escape(v["value"]) + r"(?!\w)"
-                    )
-                    if not re.search(pattern, v["quote"], re.IGNORECASE):
+                    if unit_pattern:
+                        pattern = (
+                            r"(?<![\w.+-])([+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))\s*"
+                            + unit_pattern
+                            + r"(?!\w)"
+                        )
+                        witnessed = any(
+                            Decimal(m.group(1)) == Decimal(v["value"])
+                            for m in re.finditer(pattern, v["quote"], re.IGNORECASE)
+                        )
+                    else:
+                        pattern = r"(?<!\w)" + re.escape(v["value"]) + r"(?!\w)"
+                        witnessed = bool(re.search(pattern, v["quote"], re.IGNORECASE))
+                    if not witnessed:
                         raise ValueError("VALUE_WITNESS")
                     facts.append(
                         dict(
@@ -155,9 +163,7 @@ def prepare(codes, documents, assessments, *, census=None, existing=()):
         # Independent dimensions retained; conflicting sources remain visible, never last-wins.
         by_date = {}
         for f in facts:
-            normalized = (
-                str(Decimal(f["value"]).normalize()) if f["unit"] != "LITERAL" else f["value"]
-            )
+            normalized = Decimal(f["value"]) if f["unit"] != "LITERAL" else f["value"]
             by_date.setdefault((f["unit"], f["reporting_date"]), set()).add(normalized)
         if any(len(values) > 1 for values in by_date.values()):
             reasons.append("SOURCE_CONFLICT")
