@@ -189,3 +189,18 @@ def test_unicode_punctuation_and_prose_numeric_boundary(quote, expected):
     }
     assert rows["stated_horizon"]["status"] == expected
     assert rows["selection_method"]["status"] == "candidate"
+
+
+@pytest.mark.parametrize("quote", ["⅕ years", "1٫5 years", "1٬005 years"])
+def test_non_ascii_numeric_witness_is_held(quote):
+    doc, _, claims = inputs()
+    doc["fields"]["stated_horizon"][0]["quote"] = quote
+    _, good, good_claims = inputs()
+    raw = json.dumps(doc).encode()
+    claims[0]["source_sha256"] = batch.digest(raw)
+    rows = {
+        r["field"]: r
+        for r in batch.prepare([101], [raw, good], [claims[0], good_claims[1]])["rows"]
+    }
+    assert rows["stated_horizon"]["status"] == "held"
+    assert rows["selection_method"]["status"] == "candidate"

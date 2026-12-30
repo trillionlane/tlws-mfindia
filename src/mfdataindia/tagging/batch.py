@@ -5,7 +5,6 @@ from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import re
-import unicodedata
 from . import policy
 
 VERSION = "mfdata-tag-batch-candidate-v1"
@@ -24,14 +23,15 @@ def digest(raw):
 
 def _numeric_witness(quote, value, unit_pattern):
     """Inspect the maximal number-like expression, never a numeric suffix."""
-    quote = unicodedata.normalize("NFKC", quote)
-    signs = "+-−＋－"
+    if not quote.isascii() or len(quote) > 256:
+        return False
+    signs = "+-"
     for unit in re.finditer(unit_pattern + r"(?!\w)", quote, re.IGNORECASE):
         end = unit.start()
         start = end
         while start:
             c = quote[start - 1]
-            if c.isdecimal() or c.isspace() or c in signs + ".,/" or unicodedata.category(c) == "Pd":
+            if c.isdecimal() or c.isspace() or c in signs + ".,/":
                 start -= 1
             else:
                 break
