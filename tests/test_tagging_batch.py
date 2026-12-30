@@ -89,3 +89,33 @@ def test_equivalent_evidence_key_does_not_overwrite():
     replay = batch.prepare([101], [raw], claims, existing=keys)
     assert all(r["existing_equivalent"] for r in replay["rows"])
     assert replay["accepted_tags_unchanged"] and replay["tags_published"] == 0
+
+
+@pytest.mark.parametrize(
+    "bad", ["bool_page", "bool_code", "wrong_unit", "substring", "same_doc_conflict"]
+)
+def test_reviewer_adverse_values_hold_only_one_field(bad):
+    doc, _, claims = inputs()
+    v = doc["fields"]["stated_horizon"][0]
+    if bad == "bool_page":
+        doc["page"] = True
+        claims[0]["page"] = 1
+        # The independent field uses a separate valid source below.
+    elif bad == "bool_code":
+        doc["exact_codes"] = [True, 101]
+    elif bad == "wrong_unit":
+        v["unit"] = "PERCENT"
+    elif bad == "substring":
+        v["quote"] = "50 years"
+    else:
+        v["quote"] = "5 years or 10 years"
+        doc["fields"]["stated_horizon"].append(dict(v, value="10"))
+    _, good, good_claims = inputs()
+    raw = json.dumps(doc).encode()
+    claims[0]["source_sha256"] = batch.digest(raw)
+    result = batch.prepare(
+        [101], [raw, good] if raw != good else [raw], [claims[0], good_claims[1]]
+    )
+    rows = {r["field"]: r for r in result["rows"]}
+    assert rows["stated_horizon"]["status"] == "held"
+    assert rows["selection_method"]["status"] == "candidate"

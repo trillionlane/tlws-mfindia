@@ -4,6 +4,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
+import re
 from . import policy
 
 VERSION = "mfdata-tag-batch-candidate-v1"
@@ -46,7 +47,12 @@ def prepare(codes, documents, assessments, *, census=None, existing=()):
         source[key] = json.loads(raw, parse_float=Decimal)
     slots = {(c, f): [] for c in codes for f in FIELDS}
     for a in assessments:
-        if type(a) is not dict or (a.get("code"), a.get("field")) not in slots:
+        if (
+            type(a) is not dict
+            or type(a.get("code")) is not int
+            or type(a.get("field")) is not str
+            or (a.get("code"), a.get("field")) not in slots
+        ):
             raise ValueError("BATCH_ASSESSMENT_TARGET")
         slots[a["code"], a["field"]].append(a)
     output = []
@@ -72,7 +78,12 @@ def prepare(codes, documents, assessments, *, census=None, existing=()):
                 if a["scope"] == "family" and not mappings.get(code):
                     raise ValueError("FAMILY_AMBIGUOUS")
                 if (
-                    doc["page"] != a["page"]
+                    type(doc["page"]) is not int
+                    or type(doc["exact_codes"]) is not list
+                    or any(type(c) is not int for c in doc["exact_codes"])
+                    or type(doc["edition"]) is not str
+                    or type(a["edition"]) is not str
+                    or doc["page"] != a["page"]
                     or type(a["page"]) is not int
                     or a["page"] <= 0
                     or doc["edition"] != a["edition"]
@@ -93,7 +104,20 @@ def prepare(codes, documents, assessments, *, census=None, existing=()):
                         else "stated"
                     ):
                         raise ValueError("HOLDINGS_NOT_MANDATE")
-                    if v["unit"] not in ("PERCENT", "YEARS", "LITERAL") or not v["quote"]:
+                    expected_unit = {
+                        "market_cap_mix": "PERCENT",
+                        "portfolio_concentration": "PERCENT",
+                        "stated_horizon": "YEARS",
+                        "benchmark_tiers": "LITERAL",
+                        "selection_method": "LITERAL",
+                    }[field]
+                    if (
+                        v["unit"] != expected_unit
+                        or type(v["quote"]) is not str
+                        or not v["quote"]
+                        or type(v["value"]) is not str
+                        or not v["value"]
+                    ):
                         raise ValueError("UNIT_OR_QUOTE")
                     value = v["value"]
                     if v["unit"] != "LITERAL":
@@ -105,7 +129,13 @@ def prepare(codes, documents, assessments, *, census=None, existing=()):
                         ):
                             raise ValueError("NUMERIC_BOUND")
                         value = str(value)
-                    if str(v["value"]) not in v["quote"]:
+                    unit_pattern = {"YEARS": r"years?", "PERCENT": r"(?:%|percent)"}.get(v["unit"])
+                    pattern = (
+                        r"(?<![\w.])" + re.escape(v["value"]) + r"\s*" + unit_pattern + r"(?!\w)"
+                        if unit_pattern
+                        else r"(?<!\w)" + re.escape(v["value"]) + r"(?!\w)"
+                    )
+                    if not re.search(pattern, v["quote"], re.IGNORECASE):
                         raise ValueError("VALUE_WITNESS")
                     facts.append(
                         dict(
@@ -123,8 +153,13 @@ def prepare(codes, documents, assessments, *, census=None, existing=()):
         if len(keys) != len(facts):
             reasons.append("DUPLICATE_EVIDENCE")
         # Independent dimensions retained; conflicting sources remain visible, never last-wins.
-        identities = {(f["unit"], f["reporting_date"], f["quote"]) for f in facts}
-        if len(identities) > 1 and len({f["source_sha256"] for f in facts}) > 1:
+        by_date = {}
+        for f in facts:
+            normalized = (
+                str(Decimal(f["value"]).normalize()) if f["unit"] != "LITERAL" else f["value"]
+            )
+            by_date.setdefault((f["unit"], f["reporting_date"]), set()).add(normalized)
+        if any(len(values) > 1 for values in by_date.values()):
             reasons.append("SOURCE_CONFLICT")
         row["facts"] = [keys[k] for k in sorted(keys)]
         if facts and not reasons:
