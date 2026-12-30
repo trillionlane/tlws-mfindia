@@ -184,12 +184,17 @@ def union_pages(raw, *, expected_text_sha256, original_pdf_sha256, publisher_edi
     ):
         raise ValueError("UNION_PAGE_HEADING_DIFFERS")
     headers = list(
-        re.finditer(r"^Market Cap Category[ \t]+Union Active[ \t]+Nifty 500", pages[0], re.M)
+        re.finditer(
+            r"^Market Cap Category[ \t]+Union Active[ \t]+Nifty 500[ \t]+Top 5 Overweight[ \t]+Top 5 Underweight[ \t]*$",
+            pages[0],
+            re.M,
+        )
     )
     ends = list(re.finditer(r"^Wtd Avg Market Capitalisation\b", pages[0], re.M))
     if len(headers) != 1 or len(ends) != 1 or ends[0].start() <= headers[0].end():
-        raise ValueError("UNION_COLUMN_ROLES_DIFFERS")
-    table = pages[0][headers[0].end() : ends[0].start()]
+        table = ""
+    else:
+        table = pages[0][headers[0].end() : ends[0].start()]
     rows = []
     for label, field in [
         ("Large Cap", "market_cap_mix"),

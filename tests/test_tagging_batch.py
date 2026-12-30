@@ -442,7 +442,7 @@ def test_union_fund_column_and_unknown_table_date():
 
     raw = (
         "Union Active Momentum Fund\nNAV as on 30 November 2026\n"
-        "Market Cap Category  Union Active  Nifty 500\n"
+        "Market Cap Category  Union Active  Nifty 500  Top 5 Overweight  Top 5 Underweight\n"
         "Large Cap 10.00% 90.00%\nMid Cap 20.00% 5.00%\nSmall Cap 60.00% 5.00%\n"
         "Top 10 Holdings 25.00% 30.00%\nNo. of Stocks 40 500\nWtd Avg Market Capitalisation 1 2\f"
         "Union Active Momentum Fund\nselected, weighted and rebalanced using synthetic rules.\f"
@@ -461,11 +461,11 @@ def test_union_fund_column_and_unknown_table_date():
         union_pages(raw + b"x", **kw)
 
 
-@pytest.mark.parametrize("bad", ["outside_row", "bad_benchmark", "duplicate_header"])
+@pytest.mark.parametrize("bad", ["outside_row", "bad_benchmark", "duplicate_header", "nifty5000"])
 def test_union_table_boundary_and_benchmark_bounds(bad):
     from mfdataindia.tagging.source_observations import union_pages
 
-    header = "Market Cap Category  Union Active  Nifty 500"
+    header = "Market Cap Category  Union Active  Nifty 500  Top 5 Overweight  Top 5 Underweight"
     rows = "Large Cap 10.00% 90.00%\nMid Cap 20.00% 5.00%\nSmall Cap 60.00% 5.00%\n"
     outside = ""
     if bad == "outside_row":
@@ -475,6 +475,8 @@ def test_union_table_boundary_and_benchmark_bounds(bad):
         rows = rows.replace("90.00%", "999.00%")
     if bad == "duplicate_header":
         header += "\n" + header
+    if bad == "nifty5000":
+        header = header.replace("Nifty 500", "Nifty 5000")
     raw = (
         "Union Active Momentum Fund\n"
         + outside
@@ -489,10 +491,6 @@ def test_union_table_boundary_and_benchmark_bounds(bad):
         original_pdf_sha256="0904ffb21ebc305f29f1a34079df3201aa59b7c9951b037a9bbab9c4f7450d04",
         publisher_edition="2026-11",
     )
-    if bad == "duplicate_header":
-        with pytest.raises(ValueError):
-            union_pages(raw, **kw)
-    else:
-        output = union_pages(raw, **kw)
-        assert not any(r.get("dimension") == "Large Cap" for r in output)
-        assert any(r["field"] == "selection_method" and r["status"] == "held-date" for r in output)
+    output = union_pages(raw, **kw)
+    assert not any(r.get("dimension") == "Large Cap" for r in output)
+    assert any(r["field"] == "selection_method" and r["status"] == "held-date" for r in output)
