@@ -54,3 +54,9 @@ The official Gemini 3.5 Flash-Lite guide specifies uppercase MINIMAL for
 GenerateContent and says temperature is ignored. The body omits temperature and
 deprecated thinkingBudget; this is not a deterministic generation guarantee.
 Reference: https://docs.cloud.google.com/gemini/platform/models/guides/gemini-3-5-flash-lite
+
+The prompt contains only issuer page text, scheme label and the requested field
+contract. Codes, durable family, operation and policy/taxonomy identifiers remain
+private binding metadata; their hash still binds the request key. The local intent
+journal is container-ephemeral and is NOT paid-call crash-safe deduplication. A
+separately reviewed GCS create-only/exact-generation ledger is a live prerequisite.

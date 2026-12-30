@@ -517,6 +517,7 @@ def test_model_page_contract_tokens_spent_and_field_isolation(monkeypatch):
         "text_sha256": batch.digest(b"5 years; quality selection 2026-11-30"),
         "codes": [101],
         "family_id": "synthetic",
+        "scheme_label": "Synthetic Fund",
         "mapping_state": "FAMILY_VERIFIED",
         "operation_id": "t8-new-source-only",
         "unresolved_fields": ["stated_investment_horizon", "stated_portfolio_construction"],
@@ -524,6 +525,16 @@ def test_model_page_contract_tokens_spent_and_field_isolation(monkeypatch):
         "taxonomy_version": "synthetic",
     }
     prepared = model._prepare_page(page, trusted_page_sha256=model.sha(model.canonical(page)))
+    body = json.loads(prepared["generation_raw"])
+    prompt = json.loads(body["contents"][0]["parts"][0]["text"])
+    assert prompt["source"] == {"scheme_label": "Synthetic Fund", "text": page["text"]}
+    assert set(prompt) == {"source", "response_contract"}
+    for key in ("family_id", "codes", "operation_id", "policy_version", "taxonomy_version"):
+        assert key not in body["contents"][0]["parts"][0]["text"]
+    changed = dict(page, operation_id="t8-other-private-binding")
+    other = model._prepare_page(changed, trusted_page_sha256=model.sha(model.canonical(changed)))
+    assert other["generation_raw"] == prepared["generation_raw"]
+    assert other["page_key"] != prepared["page_key"]
     config = json.loads(prepared["generation_raw"])["generationConfig"]
     assert config["thinkingConfig"] == {"thinkingLevel": "MINIMAL"}
     assert "temperature" not in config

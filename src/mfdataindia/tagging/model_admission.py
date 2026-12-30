@@ -43,6 +43,7 @@ def _prepare_page(page, *, trusted_page_sha256):
         "operation_id",
         "policy_version",
         "taxonomy_version",
+        "scheme_label",
     }:
         raise ValueError("MODEL_PAGE_SHAPE")
     if (
@@ -76,7 +77,7 @@ def _prepare_page(page, *, trusted_page_sha256):
     )
     prompt = canonical(
         {
-            "source": page,
+            "source": {"scheme_label": page["scheme_label"], "text": text},
             "response_contract": {
                 "fields": fields,
                 "status": ["supported", "held"],
@@ -318,6 +319,11 @@ def prepare_enrolled_pages(
             operation_id="t8-dataset174-first-run-proposal",
             policy_version=policy.VERSION,
             taxonomy_version=policy.VERSION,
+            scheme_label=(
+                "Kotak Large Cap Fund"
+                if item["pdf_sha256"] == KOTAK_PDF
+                else "Union Active Momentum Fund"
+            ),
         )
         if item["pdf_sha256"] != KOTAK_PDF and not cover_verified:
             page["edition"] = None
