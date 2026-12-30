@@ -24,6 +24,7 @@ def digest(raw):
 
 def _numeric_witness(quote, value, unit_pattern):
     """Inspect the maximal number-like expression, never a numeric suffix."""
+    quote = unicodedata.normalize("NFKC", quote)
     signs = "+-−＋－"
     for unit in re.finditer(unit_pattern + r"(?!\w)", quote, re.IGNORECASE):
         end = unit.start()
@@ -35,7 +36,11 @@ def _numeric_witness(quote, value, unit_pattern):
             else:
                 break
         expression = quote[start:end].strip()
-        if start and (quote[start - 1].isalnum() or quote[start - 1] == "_"):
+        if (
+            start
+            and (quote[start - 1].isalnum() or quote[start - 1] == "_")
+            and not quote[start:end][:1].isspace()
+        ):
             continue
         if re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)", expression):
             if Decimal(expression) == Decimal(value):
