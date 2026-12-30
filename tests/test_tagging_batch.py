@@ -494,3 +494,10 @@ def test_union_table_boundary_and_benchmark_bounds(bad):
     output = union_pages(raw, **kw)
     assert not any(r.get("dimension") == "Large Cap" for r in output)
     assert any(r["field"] == "selection_method" and r["status"] == "held-date" for r in output)
+
+
+def test_combined_requires_enrolled_private_inputs():
+    from mfdataindia.tagging.combined_batch import prepare
+
+    with pytest.raises(ValueError, match="COMBINED_ENROLLED_INPUT_DIFFERS"):
+        prepare(b'{"rows":[]}', b"{}", b"fake", b"fake")
