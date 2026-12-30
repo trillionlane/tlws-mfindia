@@ -24,7 +24,7 @@ def inputs():
                     "unit": "LITERAL",
                     "reporting_date": "2026-11-30",
                     "kind": "stated",
-                    "quote": "quality selection",
+                    "quote": "quality selection 2026-11-30",
                 }
             ],
         },
@@ -501,3 +501,159 @@ def test_combined_requires_enrolled_private_inputs():
 
     with pytest.raises(ValueError, match="COMBINED_ENROLLED_INPUT_DIFFERS"):
         prepare(b'{"rows":[]}', b"{}", b"fake", b"fake")
+
+
+def test_model_page_contract_tokens_spent_and_field_isolation(monkeypatch):
+    from decimal import Decimal
+    from mfdataindia.tagging import model_admission as model
+
+    monkeypatch.setattr(model, "ENROLLED_SPEND_DECISION_SHA256", "d" * 64)
+
+    page = {
+        "pdf_sha256": "a" * 64,
+        "page": 1,
+        "edition": "2026-11",
+        "text": "5 years; quality selection 2026-11-30",
+        "text_sha256": batch.digest(b"5 years; quality selection 2026-11-30"),
+        "codes": [101],
+        "family_id": "synthetic",
+        "mapping_state": "FAMILY_VERIFIED",
+        "operation_id": "t8-new-source-only",
+        "unresolved_fields": ["stated_investment_horizon", "stated_portfolio_construction"],
+        "policy_version": "synthetic",
+        "taxonomy_version": "synthetic",
+    }
+    prepared = model._prepare_page(page, trusted_page_sha256=model.sha(model.canonical(page)))
+    assert (
+        prepared["count_raw"] != prepared["generation_raw"]
+        and not prepared["live_execution_authorized"]
+    )
+    ledger = model.AdmissionLedger()
+    ledger.reserve_count(prepared)
+    with pytest.raises(ValueError):
+        ledger.reserve_count(prepared)
+    with pytest.raises(ValueError):
+        ledger.admit_generation(
+            prepared, counted_tokens=8001, max_cost=Decimal("1"), spend_decision_sha256="d" * 64
+        )
+    with pytest.raises(ValueError):
+        ledger.admit_generation(
+            prepared, counted_tokens=1, max_cost=Decimal("1"), spend_decision_sha256="d" * 64
+        )
+    reply = {
+        "stated_investment_horizon": {
+            "status": "supported",
+            "facts": [
+                {
+                    "dimension": "minimum",
+                    "role": "stated",
+                    "value": "5",
+                    "unit": "YEARS",
+                    "reporting_date": None,
+                    "quote": "5 years",
+                }
+            ],
+        },
+        "stated_portfolio_construction": {
+            "status": "supported",
+            "facts": [
+                {
+                    "dimension": "selection",
+                    "role": "stated",
+                    "value": "quality",
+                    "unit": "LITERAL",
+                    "reporting_date": "2026-11-30",
+                    "quote": "quality selection 2026-11-30",
+                }
+            ],
+        },
+    }
+    output = model.assess_fields(page, reply)
+    assert output["stated_investment_horizon"]["status"] == "held"
+    assert output["stated_portfolio_construction"]["status"] == "candidate"
+
+
+def test_model_public_route_requires_enrolled_sources_and_exact_proposed_cost():
+    from mfdataindia.tagging import model_admission as model
+    from decimal import Decimal
+
+    with pytest.raises(ValueError):
+        model.prepare_enrolled_pages(b"{}", b"{}", b"fake", b"fake")
+    assert model.proposed_token_cost(3) == Decimal("0.011040")
+    assert model.proposed_token_cost(0) == 0
+
+
+def test_model_private_intents_cannot_retry_or_resume(tmp_path, monkeypatch):
+    from decimal import Decimal
+    from mfdataindia.tagging import model_admission as model
+
+    monkeypatch.setattr(model, "ENROLLED_SPEND_DECISION_SHA256", "d" * 64)
+
+    prepared = {"page_key": "a" * 64, "count_sha256": "b" * 64, "generation_sha256": "c" * 64}
+    ledger = model.PrivateIntentLedger(tmp_path / "ledger")
+    ledger.reserve_count(prepared)
+    ledger.admit_generation(
+        prepared, counted_tokens=8000, max_cost=Decimal("0.01"), spend_decision_sha256="d" * 64
+    )
+    ledger.finish(prepared, usage_tokens=512)
+    assert len(list((tmp_path / "ledger").glob("*.json"))) == 5
+    with pytest.raises(FileExistsError):
+        model.PrivateIntentLedger(tmp_path / "ledger").reserve_count(prepared)
+    with pytest.raises(FileExistsError):
+        ledger.finish(prepared, usage_tokens=512)
+
+
+@pytest.mark.parametrize("tokens", [True, 8001, -1, 0])
+def test_model_token_invalid_is_spent_not_retryable(tokens, monkeypatch):
+    from decimal import Decimal
+    from mfdataindia.tagging import model_admission as model
+
+    monkeypatch.setattr(model, "ENROLLED_SPEND_DECISION_SHA256", "d" * 64)
+
+    p = {"page_key": "a" * 64}
+    ledger = model.AdmissionLedger()
+    ledger.reserve_count(p)
+    with pytest.raises(ValueError):
+        ledger.admit_generation(
+            p, counted_tokens=tokens, max_cost=Decimal("1"), spend_decision_sha256="d" * 64
+        )
+    with pytest.raises(ValueError):
+        ledger.reserve_count(p)
+
+
+def test_model_operating_stop_and_output_cap(monkeypatch):
+    from decimal import Decimal
+    from mfdataindia.tagging import model_admission as model
+
+    monkeypatch.setattr(model, "ENROLLED_SPEND_DECISION_SHA256", "d" * 64)
+
+    p = {"page_key": "a" * 64}
+    ledger = model.AdmissionLedger()
+    ledger.reserve_count(p)
+    with pytest.raises(ValueError):
+        ledger.admit_generation(
+            p, counted_tokens=1, max_cost=Decimal("10.01"), spend_decision_sha256="d" * 64
+        )
+    q = {"page_key": "b" * 64}
+    ledger.reserve_count(q)
+    ledger.admit_generation(
+        q, counted_tokens=8000, max_cost=Decimal("0.01"), spend_decision_sha256="d" * 64
+    )
+    with pytest.raises(ValueError):
+        ledger.finish(q, usage_tokens=513)
+    with pytest.raises(ValueError):
+        ledger.finish(q, usage_tokens=512)
+
+
+def test_caller_spend_hash_cannot_enroll_paid_decision():
+    from decimal import Decimal
+    from mfdataindia.tagging import model_admission as model
+
+    assert model.ENROLLED_SPEND_DECISION_SHA256 is None
+    p = {"page_key": "a" * 64}
+    ledger = model.AdmissionLedger()
+    ledger.reserve_count(p)
+    with pytest.raises(ValueError):
+        ledger.admit_generation(
+            p, counted_tokens=100, max_cost=Decimal("1"), spend_decision_sha256="d" * 64
+        )
