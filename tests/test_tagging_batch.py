@@ -157,3 +157,20 @@ def test_unsupported_numeric_prefix_does_not_become_positive_suffix(quote):
     rows = {r["field"]: r for r in result["rows"]}
     assert rows["stated_horizon"]["status"] == "held"
     assert rows["selection_method"]["status"] == "candidate"
+
+
+@pytest.mark.parametrize(
+    "quote", ["1\u202f005 years", "− 5 years", "1 005 years", "1\u00a0005 years"]
+)
+def test_maximal_numeric_expression_cannot_match_suffix(quote):
+    doc, _, claims = inputs()
+    doc["fields"]["stated_horizon"][0]["quote"] = quote
+    _, good, good_claims = inputs()
+    raw = json.dumps(doc).encode()
+    claims[0]["source_sha256"] = batch.digest(raw)
+    rows = {
+        r["field"]: r
+        for r in batch.prepare([101], [raw, good], [claims[0], good_claims[1]])["rows"]
+    }
+    assert rows["stated_horizon"]["status"] == "held"
+    assert rows["selection_method"]["status"] == "candidate"

@@ -5,6 +5,7 @@ from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import re
+import unicodedata
 from . import policy
 
 VERSION = "mfdata-tag-batch-candidate-v1"
@@ -19,6 +20,27 @@ FIELDS = (
 
 def digest(raw):
     return hashlib.sha256(raw).hexdigest()
+
+
+def _numeric_witness(quote, value, unit_pattern):
+    """Inspect the maximal number-like expression, never a numeric suffix."""
+    signs = "+-−＋－"
+    for unit in re.finditer(unit_pattern + r"(?!\w)", quote, re.IGNORECASE):
+        end = unit.start()
+        start = end
+        while start:
+            c = quote[start - 1]
+            if c.isdecimal() or c.isspace() or c in signs + ".," or unicodedata.category(c) == "Pd":
+                start -= 1
+            else:
+                break
+        expression = quote[start:end].strip()
+        if start and (quote[start - 1].isalnum() or quote[start - 1] == "_"):
+            continue
+        if re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)", expression):
+            if Decimal(expression) == Decimal(value):
+                return True
+    return False
 
 
 def prepare(codes, documents, assessments, *, census=None, existing=()):
@@ -131,15 +153,7 @@ def prepare(codes, documents, assessments, *, census=None, existing=()):
                         value = str(value)
                     unit_pattern = {"YEARS": r"years?", "PERCENT": r"(?:%|percent)"}.get(v["unit"])
                     if unit_pattern:
-                        pattern = (
-                            r"(?<![\w.,+\-\u2212\u2010-\u2015\uff0b\uff0d])([+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))\s*"
-                            + unit_pattern
-                            + r"(?!\w)"
-                        )
-                        witnessed = any(
-                            Decimal(m.group(1)) == Decimal(v["value"])
-                            for m in re.finditer(pattern, v["quote"], re.IGNORECASE)
-                        )
+                        witnessed = _numeric_witness(v["quote"], v["value"], unit_pattern)
                     else:
                         pattern = r"(?<!\w)" + re.escape(v["value"]) + r"(?!\w)"
                         witnessed = bool(re.search(pattern, v["quote"], re.IGNORECASE))
