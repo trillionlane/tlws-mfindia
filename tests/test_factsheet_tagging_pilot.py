@@ -131,9 +131,20 @@ def test_count_duplicate_member_stops():
 @pytest.mark.parametrize("index", [0, 1])
 def test_supported_and_abstained_candidate_shapes(cases, index):
     assert pilot.validate_reply(index, cases[index], reply(index, cases))["status"] == "supported"
+    reason = "The mandate expressly names the exposure."
+    supported = reply(index, cases, reason=reason)
+    assert pilot.validate_reply(index, cases[index], supported)["reason"] == reason
     abstain = reply(index, cases, status="insufficient_evidence", tag_key=None, tag_value=None,
                     source_quote=None, source_page=None, reason="Source does not establish a label.")
     assert pilot.validate_reply(index, cases[index], abstain)["status"] == "insufficient_evidence"
+
+
+@pytest.mark.parametrize("reason", [None, "", " \t", 1, "x" * 201])
+def test_abstention_requires_a_bounded_nonblank_reason(cases, reason):
+    abstain = reply(0, cases, status="insufficient_evidence", tag_key=None, tag_value=None,
+                    source_quote=None, source_page=None, reason=reason)
+    with pytest.raises(ValueError, match="TAGGING_ABSTAIN_INVALID"):
+        pilot.validate_reply(0, cases[0], abstain)
 
 
 def test_source_span_must_be_contiguous_and_label_defining(cases):
@@ -152,9 +163,20 @@ def test_source_span_must_be_contiguous_and_label_defining(cases):
                                  source_quote="Synthetic mandate with exposure statement"))
 
 
+def test_short_verbatim_mandate_quote_is_accepted(cases):
+    source = pilot.private_source(cases[0])
+    source["source_text"] = "Investment objective: at least 80% large cap equity."
+    cases[0]["generate_request"]["contents"][0]["parts"][0]["text"] = pilot.canonical(source).decode()
+
+    candidate = reply(0, cases, source_quote="80% large cap", reason="The objective gives an allocation floor.")
+    assert pilot.validate_reply(0, cases[0], candidate)["tag_value"] == "large_cap"
+
+
 @pytest.mark.parametrize("change", [
     {"scheme_code": 100002}, {"isin": "other"}, {"source_quote": "truncated"},
-    {"source_page": 99}, {"tag_value": "unknown"}, {"reason": "unsupported"},
+    {"source_page": 99}, {"tag_value": "unknown"}, {"reason": 1},
+    {"reason": " \t"}, {"reason": "x" * 201},
+    {"source_quote": "invented large cap quote", "reason": "Reason cannot replace source evidence."},
 ])
 def test_candidate_drift_stops(cases, change):
     with pytest.raises(ValueError):
