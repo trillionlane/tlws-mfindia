@@ -255,7 +255,7 @@ def assess_fields(page, reply):
     return result
 
 
-def prepare_enrolled_pages(roster_raw, index_raw, kotak_raw, union_raw):
+def prepare_enrolled_pages(roster_raw, index_raw, kotak_raw, union_raw, *, union_cover_raw=None):
     """Only public preparation route: consume independently enrolled source inputs."""
     from .combined_batch import prepare as combined
     from .combined_batch import KOTAK_PDF
@@ -263,6 +263,12 @@ def prepare_enrolled_pages(roster_raw, index_raw, kotak_raw, union_raw):
 
     result = combined(roster_raw, index_raw, kotak_raw, union_raw)
     roster = {r["code"]: r for r in result["rows"]}
+    cover_verified = (
+        type(union_cover_raw) is bytes
+        and sha(union_cover_raw)
+        == "bb0bb389cbb3d02a5acd1a69fe9f029ffbadfb200af1ba8cc792217f66846931"
+        and "November 2026" in " ".join(union_cover_raw.decode().split())
+    )
     output = []
     for item in result["source_page_inputs"]:
         if item["pdf_sha256"] == KOTAK_PDF:
@@ -270,6 +276,8 @@ def prepare_enrolled_pages(roster_raw, index_raw, kotak_raw, union_raw):
             text = kotak_raw.decode()
             fields = ["benchmark_tiers", "stated_investment_horizon"]
         else:
+            if not cover_verified:
+                continue  # Unknown publisher edition is held, never collector-month inferred.
             codes = [153109, 153110, 153111, 153112]
             text = union_raw.decode().split("\f")[item["page"] - 29]
             fields = (

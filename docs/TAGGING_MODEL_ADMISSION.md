@@ -35,3 +35,9 @@ cap or current-price claim. Actual live admitted count remains zero.
 This source contract is not the finished T8 paid runner. Full request/response
 transport provenance, model-output source certification, publication receipt42501,
 runtime memory and independently reviewed spend gates remain open.
+
+Publisher edition is mandatory in this first profile. Union requests require the
+separately enrolled page1 bytes with the explicit November2026 cover witness;
+without that input its two pages remain edition-held. The register's collector
+month or unknown publisher edition is not promoted. The wider37 unknown-edition
+sources are not enrolled by this operation, including the one-family hint cohort.
