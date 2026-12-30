@@ -78,3 +78,10 @@ are synthetic and cannot enroll the executable worker.
 Critical runtime blob pins also cover the unchanged borrowed hard-wall and attached-SA
 helpers. They supplement, and do not replace, full admitted source/image/locked-dependency
 proof. Missing or drifted helper bytes reject before pack read or provider intents.
+
+A confirmed integer CountTokens result above8000 is a terminal page-local input
+hold, retained with its count response and no generation; independent next pages
+continue. Malformed count, missing usage/price, unknown outcome and aggregate/time
+exhaustion stay operation-incomplete. The attempt ceiling remains5N+9 even when
+a legitimate count-only hold uses fewer records; completion checks its explicit
+method-decision roster and never invents generation/usage records. No truncation.

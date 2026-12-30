@@ -663,6 +663,9 @@ def merge_fields(disposition, page, outcomes, key, witness_receipt_sha256=None):
             slot = disposition[code]["fields"][field]
             if key not in slot["proposal_pages"]:
                 slot["proposal_pages"].append(key)
+            slot.setdefault("model_outcomes", {})[key] = assessment.get(
+                "reason", assessment["status"]
+            )
             if assessment["status"] != "candidate":
                 continue
             for fact in assessment["facts"]:
@@ -802,6 +805,8 @@ def execute(
         validate_price(ready, utc_now())
 
     acknowledged = {}
+    required_records = {"operation.json", "disposition-initial.private.json"}
+    terminal_outcomes = {}
 
     def retain(name, raw):
         require(name not in acknowledged, "DUPLICATE_RECORD")
@@ -854,7 +859,50 @@ def execute(
             retain(f"pages/p-{key}-counttokens-response.private.json", count_raw)
             require(type(status) is int and status == 200, "COUNT_HTTP")
             count = decode(count_raw).get("totalTokens")
-            require(type(count) is int and 0 < count <= 8000, "COUNT_BOUND")
+            require(type(count) is int and count > 0, "COUNT_BOUND")
+            required_records.update(
+                {
+                    f"pages/p-{key}-counttokens-intent.json",
+                    f"pages/p-{key}-counttokens-response.private.json",
+                    f"pages/p-{key}-result.private.json",
+                }
+            )
+            if count > 8000:
+                assessment = {
+                    f: {
+                        "status": "held",
+                        "facts": [],
+                        "reason": "COUNT_OVER_CAP",
+                        "publication_permitted": False,
+                    }
+                    for f in page["page"]["unresolved_fields"]
+                }
+                context["stage"] = "count-limit-result"
+                retain(
+                    f"pages/p-{key}-result.private.json",
+                    canonical(
+                        {
+                            "page_key": key,
+                            "count_response_sha256": sha(count_raw),
+                            "generation_submitted": False,
+                            "usage": None,
+                            "assessment": assessment,
+                            "publication_permitted": False,
+                        }
+                    ),
+                )
+                merge_fields(
+                    disposition, page["page"], assessment, key, page["witness_receipt_sha256"]
+                )
+                completed.append(key)
+                terminal_outcomes[key] = "HELD_INPUT_TOKEN_LIMIT"
+                continue
+            required_records.update(
+                {
+                    f"pages/p-{key}-generatecontent-intent.json",
+                    f"pages/p-{key}-generatecontent-response.private.json",
+                }
+            )
             validate_price(ready, utc_now())
             require(monotonic() - started < WALL - 120, "TIME_NOT_RUN")
             require(reserved + PAGE_RESERVATION_NANO_USD <= OPERATING_NANO_USD, "OPERATING_STOP")
@@ -906,6 +954,7 @@ def execute(
             )
             merge_fields(disposition, page["page"], assessment, key, page["witness_receipt_sha256"])
             completed.append(key)
+            terminal_outcomes[key] = "ASSESSED_WITH_KNOWN_USAGE"
         require(set(completed) == set(keys), "ELIGIBLE_PAGE_MISSING")
         require(
             len(disposition) == ready["capture"]["roster_codes"]
@@ -913,12 +962,7 @@ def execute(
             == ready["capture"]["field_slots"],
             "FINAL_COVERAGE",
         )
-        require(
-            set(acknowledged)
-            == ledger_names(keys)
-            - {"disposition-final.private.json", "summary.private.json", "terminal.json"},
-            "PAGE_RECORD_MISSING",
-        )
+        require(set(acknowledged) == required_records, "PAGE_RECORD_MISSING")
         context["stage"] = "final-retention"
         retain("disposition-final.private.json", canonical(list(disposition.values())))
         retain(
@@ -933,6 +977,7 @@ def execute(
                         )
                     ),
                     "terminal_page_keys": completed,
+                    "page_terminal_outcomes": terminal_outcomes,
                     "eligible_page_keys": keys,
                     "reserved_nano_usd": reserved,
                     "publication_permitted": False,
@@ -945,11 +990,17 @@ def execute(
                 {
                     "state": "COMPLETE_PRIVATE_DISPOSITIONS",
                     "page_keys": completed,
+                    "page_terminal_outcomes": terminal_outcomes,
                     "publication_permitted": False,
                 }
             ),
         )
-        require(set(acknowledged) == ledger_names(keys), "FINAL_RECORD_MISSING")
+        require(
+            set(acknowledged)
+            == required_records
+            | {"disposition-final.private.json", "summary.private.json", "terminal.json"},
+            "FINAL_RECORD_MISSING",
+        )
         context.update(state="COMPLETE_PRIVATE_DISPOSITIONS", terminal_retained=True)
     except BaseException:
         # No further effect after an unknown Storage/provider result. A missing

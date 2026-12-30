@@ -270,7 +270,7 @@ def test_generation_intent_failure_means_no_generation():
     assert provider.calls == ["countTokens"] and result["state"] == "INCOMPLETE"
 
 
-@pytest.mark.parametrize("count", [True, 0, -1, 8001])
+@pytest.mark.parametrize("count", [True, 0, -1])
 def test_bad_count_never_authorizes_generation(count):
     ledger = MemoryLedger()
     provider = Provider(
@@ -531,4 +531,26 @@ def test_known_source_profile_cannot_relabel_another_family():
             "family_id": "synthetic",
             "mapping_state": "FAMILY_VERIFIED",
         }
+    )
+
+
+def test_known_input_token_hold_does_not_discard_independent_next_page():
+    ledger = MemoryLedger()
+    count_calls = [0]
+
+    def transform(method, value):
+        if method == "countTokens":
+            count_calls[0] += 1
+            if count_calls[0] == 1:
+                return {"totalTokens": 8001}
+        return value
+
+    result, ledger, provider = run_case(2, ledger, Provider(ledger, transform=transform))
+    assert result["state"] == "COMPLETE_PRIVATE_DISPOSITIONS" and result["terminal_pages"] == 2
+    assert provider.calls == ["countTokens", "countTokens", "generateContent"]
+    assert len(ledger.data) == 13  # below5N+5 ceiling, no generation on first page
+    final = runtime.decode(ledger.data["disposition-final.private.json"])
+    assert (
+        "COUNT_OVER_CAP"
+        in final[0]["fields"]["stated_portfolio_construction"]["model_outcomes"].values()
     )
