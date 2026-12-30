@@ -30,6 +30,7 @@ class Cloud:
         self.denied = set()
         self.validation = "accepted"
         self.persisted_on_validate = False
+        self.operation_present = False
         self.present = False
         self.drift = False
 
@@ -46,6 +47,11 @@ class Cloud:
                 "etag": '"etag"',
                 "template": template,
             }
+        if method == "GET" and url == "https://run.googleapis.com/v2/projects/trillionlane-dev/locations/asia-south1/operations/fixed123":
+            self.probes.append("validate_only_operation_get")
+            if self.operation_present:
+                return {"name": "projects/trillionlane-dev/locations/asia-south1/operations/fixed123"}
+            return {"$absent": True}
         if method == "POST" and url == setup.CREATE_URL:
             self.posts.append((url, body))
             self.present = True
@@ -59,6 +65,9 @@ class Cloud:
             return {} if setup.ACT_AS_PERMISSION in self.denied else {"permissions": [setup.ACT_AS_PERMISSION]}
         if method == "POST" and url == setup.VALIDATE_URL:
             assert body == setup.create_body()
+            assert json.loads(body) == {
+                "template": setup.tagging.request_template(setup.IMAGE, setup.RUNTIME_SOURCE)
+            }
             self.probes.append("exact_create_validate_only")
             if self.persisted_on_validate:
                 self.present = True
@@ -66,8 +75,25 @@ class Cloud:
                 raise setup.Stop("HTTP_STATUS_403")
             if self.validation == "unknown":
                 return {"name": "projects/trillionlane-dev/locations/asia-south1/operations/fixed123"}
-            assert self.validation == "accepted"
-            return {"done": True, "response": {"name": setup.tagging.JOB}}
+            value = {
+                "name": "projects/trillionlane-dev/locations/asia-south1/operations/fixed123",
+                "metadata": {
+                    "@type": "type.googleapis.com/google.cloud.run.v2.Job",
+                    "name": setup.tagging.JOB,
+                    "template": setup.tagging.observed_template(setup.IMAGE, setup.RUNTIME_SOURCE),
+                },
+            }
+            if self.validation == "wrong_target":
+                value["metadata"]["name"] = setup.tagging.JOB.replace("dev-a", "dev-b")
+            elif self.validation == "wrong_type":
+                value["metadata"]["@type"] = "type.googleapis.com/google.cloud.run.v2.Execution"
+            elif self.validation == "wrong_template":
+                value["metadata"]["template"]["template"]["containers"][0]["args"] = ["--run"]
+            elif self.validation == "error":
+                value["error"] = {"code": 400}
+            else:
+                assert self.validation == "accepted"
+            return value
         raise AssertionError((method, url))
 
 
@@ -77,11 +103,11 @@ def test_fixed_help_only_create_and_exact_gen2_readback(tmp_path):
     result = setup.execute("create-job", tmp_path, cloud)
     assert result["state"] == "UNARMED_JOB_OBSERVED"
     assert len(cloud.posts) == 1
-    assert cloud.probes == ["iam.serviceAccounts.actAs", "exact_create_validate_only"]
+    assert cloud.probes == ["iam.serviceAccounts.actAs", "exact_create_validate_only", "validate_only_operation_get"]
     body = json.loads(cloud.posts[0][1])
-    assert body == setup.tagging.request_template(setup.IMAGE, setup.RUNTIME_SOURCE)
-    assert body["template"]["containers"][0]["args"] == ["--help"]
-    assert body["template"]["maxRetries"] == 0
+    assert body == {"template": setup.tagging.request_template(setup.IMAGE, setup.RUNTIME_SOURCE)}
+    assert body["template"]["template"]["containers"][0]["args"] == ["--help"]
+    assert body["template"]["template"]["maxRetries"] == 0
     assert (tmp_path / "SUBMISSION_STARTED.json").exists()
     assert result["template_sha256"] == setup.sha(
         setup.tagging.canonical(setup.tagging.observed_template(setup.IMAGE, setup.RUNTIME_SOURCE))
@@ -140,7 +166,7 @@ def test_permission_preflight_act_as_denial_is_read_only_and_blocks_create(tmp_p
     assert not (next_root / "SUBMISSION_STARTED.json").exists()
 
 
-@pytest.mark.parametrize("validation", ["denied", "unknown"])
+@pytest.mark.parametrize("validation", ["denied", "unknown", "wrong_target", "wrong_type", "wrong_template", "error"])
 def test_act_as_positive_exact_validation_stops_before_create(tmp_path, validation):
     proof(tmp_path)
     cloud = Cloud()
@@ -173,6 +199,16 @@ def test_validate_only_unexpected_persistence_stops_before_create(tmp_path):
     assert json.loads((tmp_path / "VALIDATE_ONLY_POST_JOB_OBSERVATION.json").read_bytes())["state"] == "FIXED_JOB_PRESENT"
 
 
+def test_validate_only_operation_persistence_stops_before_create(tmp_path):
+    proof(tmp_path)
+    cloud = Cloud()
+    cloud.operation_present = True
+    with pytest.raises(setup.Stop, match="VALIDATION_OPERATION_PERSISTENCE_UNKNOWN"):
+        setup.execute("permission-preflight", tmp_path, cloud)
+    assert cloud.posts == []
+    assert not (tmp_path / "SUBMISSION_STARTED.json").exists()
+
+
 def test_permission_preflight_positive_has_no_create_or_intent(tmp_path):
     proof(tmp_path)
     cloud = Cloud()
@@ -191,6 +227,9 @@ def test_permission_preflight_positive_has_no_create_or_intent(tmp_path):
     assert json.loads((tmp_path / "PERMISSION_OBSERVATION.json").read_bytes()) == read["permissions"]
     assert json.loads((tmp_path / "VALIDATE_ONLY_POST_JOB_OBSERVATION.json").read_bytes()) == {
         "state": "FIXED_JOB_ABSENT"
+    }
+    assert json.loads((tmp_path / "VALIDATE_ONLY_OPERATION_OBSERVATION.json").read_bytes()) == {
+        "state": "VALIDATE_ONLY_OPERATION_ABSENT"
     }
 
 
@@ -329,7 +368,16 @@ def test_real_permission_transport_exact_urls_bodies_and_redacted_403(tmp_path, 
             if url == setup.VALIDATE_URL and self.denied_validation:
                 return Response(403, {"sensitive": "never retained"})
             if url == setup.VALIDATE_URL:
-                return Response(200, {"done": True, "response": {"name": setup.tagging.JOB}})
+                return Response(200, {
+                    "name": "projects/trillionlane-dev/locations/asia-south1/operations/fixed123",
+                    "metadata": {
+                        "@type": "type.googleapis.com/google.cloud.run.v2.Job",
+                        "name": setup.tagging.JOB,
+                        "template": setup.tagging.observed_template(setup.IMAGE, setup.RUNTIME_SOURCE),
+                    },
+                })
+            if url == "https://run.googleapis.com/v2/projects/trillionlane-dev/locations/asia-south1/operations/fixed123":
+                return Response(404, {})
             if url == setup.tagging.JOB_URL:
                 return Response(404, {})
             raise AssertionError(url)
@@ -345,6 +393,7 @@ def test_real_permission_transport_exact_urls_bodies_and_redacted_403(tmp_path, 
         ("POST", setup.ACT_AS_TEST_URL,
          setup.tagging.canonical({"permissions": [setup.ACT_AS_PERMISSION]})),
         ("POST", setup.VALIDATE_URL, setup.create_body()),
+        ("GET", "https://run.googleapis.com/v2/projects/trillionlane-dev/locations/asia-south1/operations/fixed123", None),
         ("GET", setup.tagging.JOB_URL, None),
     ]
     assert all(call[2]["allow_redirects"] is False for call in good.calls)
