@@ -24,9 +24,11 @@ IMAGE = (
 )
 WORKER_SHA = "6887e764d85c17c05509fa3711ab3e386ef719874a396d4623158279e3a366f0"
 WORKER_BYTES = 13570
+PILOT_SHA = "6268e5e9b4c74226081bb1c351d79310d23cac93df5afe819ca4f155ff78a25a"
+PILOT_BYTES = 14645
 CREATE_URL = (
     "https://run.googleapis.com/v2/projects/trillionlane-dev/locations/asia-south1/jobs"
-    "?jobId=tlws-mf-tags-pilot-dev-a"
+    "?jobId=tlws-mf-tags-pilot-dev-b"
 )
 ACT_AS_TEST_URL = (
     "https://iam.googleapis.com/v1/projects/-/serviceAccounts/"
@@ -37,7 +39,7 @@ ACT_AS_PERMISSION = "iam.serviceAccounts.actAs"
 WORKFLOW = (
     "trillionlane/tlws-mfindia/.github/workflows/setup-vertex-tagging-dev.yml@refs/heads/main"
 )
-INTENT_ARTIFACT = "tagging-job-create-intent-op-mfdata-tags-20261218a"
+INTENT_ARTIFACT = "tagging-job-create-intent-op-mfdata-tags-20261230b"
 ARTIFACTS_URL = (
     "https://api.github.com/repos/trillionlane/tlws-mfindia/actions/artifacts"
     "?name=" + INTENT_ARTIFACT + "&per_page=100"
@@ -101,6 +103,8 @@ def image_proof(root):
             "runtime_source_commit": RUNTIME_SOURCE,
             "installed_tagging_worker_sha256": WORKER_SHA,
             "installed_tagging_worker_bytes": WORKER_BYTES,
+            "installed_tagging_pilot_sha256": PILOT_SHA,
+            "installed_tagging_pilot_bytes": PILOT_BYTES,
         },
         "IMAGE_PROOF_INVALID",
     )

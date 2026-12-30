@@ -5,9 +5,30 @@ from pathlib import Path
 import sys
 
 import pytest
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts import setup_vertex_tagging_dev as setup  # noqa: E402
+
+
+def test_successor_is_distinct_and_image_proof_binds_both_installed_files():
+    assert setup.tagging.OPERATION == "op-mfdata-tags-20261230b"
+    assert setup.tagging.JOB_NAME == "tlws-mf-tags-pilot-dev-b"
+    assert setup.CREATE_URL.endswith("?jobId=tlws-mf-tags-pilot-dev-b")
+    assert setup.INTENT_ARTIFACT.endswith("op-mfdata-tags-20261230b")
+    assert setup.sha(
+        (Path(__file__).resolve().parents[1] / "src/mfdataindia/enrichment/factsheet_tagging_pilot.py").read_bytes()
+    ) == setup.PILOT_SHA
+    workflow_path = Path(__file__).resolve().parents[1] / ".github/workflows/setup-vertex-tagging-dev.yml"
+    workflow = yaml.safe_load(workflow_path.read_text())
+    steps = workflow["jobs"]["setup"]["steps"]
+    image_step = next(step for step in steps if step.get("name", "").startswith("Verify installed tagging"))
+    script = image_step["run"]
+    assert "factsheet_tagging_worker.py" in script
+    assert "factsheet_tagging_pilot.py" in script
+    assert "installed_tagging_pilot_sha256" in script
+    assert "installed_tagging_worker_sha256" in script
+    assert "op-mfdata-tags-20261218a" not in setup.CREATE_URL
 
 
 def proof(root):
@@ -18,6 +39,8 @@ def proof(root):
                 "runtime_source_commit": setup.RUNTIME_SOURCE,
                 "installed_tagging_worker_sha256": setup.WORKER_SHA,
                 "installed_tagging_worker_bytes": setup.WORKER_BYTES,
+                "installed_tagging_pilot_sha256": setup.PILOT_SHA,
+                "installed_tagging_pilot_bytes": setup.PILOT_BYTES,
             }
         )
     )
@@ -84,7 +107,7 @@ class Cloud:
                 },
             }
             if self.validation == "wrong_target":
-                value["metadata"]["name"] = setup.tagging.JOB.replace("dev-a", "dev-b")
+                value["metadata"]["name"] = setup.tagging.JOB.replace("dev-b", "dev-c")
             elif self.validation == "wrong_type":
                 value["metadata"]["@type"] = "type.googleapis.com/google.cloud.run.v2.Execution"
             elif self.validation == "wrong_template":
@@ -133,10 +156,11 @@ def test_inspect_only_and_used_job_never_create(tmp_path):
     assert cloud.probes == []
 
 
-def test_image_proof_tamper_stops_before_job_read(tmp_path):
+@pytest.mark.parametrize("field", ["installed_tagging_worker_sha256", "installed_tagging_pilot_sha256"])
+def test_image_proof_tamper_stops_before_job_read(tmp_path, field):
     proof(tmp_path)
     value = json.loads((tmp_path / "IMAGE_PROOF.json").read_bytes())
-    value["installed_tagging_worker_sha256"] = "0" * 64
+    value[field] = "0" * 64
     (tmp_path / "IMAGE_PROOF.json").write_bytes(setup.tagging.canonical(value))
     with pytest.raises(setup.Stop, match="IMAGE_PROOF_INVALID"):
         setup.execute("create-job", tmp_path, Cloud())
@@ -332,7 +356,7 @@ def test_real_transport_adapter_uses_only_fixed_job_paths_and_one_post(monkeypat
     assert http.calls[1][2]["headers"]["Authorization"] == "Bearer fixed-test-token"
     assert http.calls[1][2]["allow_redirects"] is False
     with pytest.raises(setup.Stop, match="URL_FORBIDDEN"):
-        cloud.request("POST", setup.CREATE_URL.replace("dev-a", "dev-b"), b"{}")
+        cloud.request("POST", setup.CREATE_URL.replace("dev-b", "dev-c"), b"{}")
     with pytest.raises(setup.Stop, match="URL_FORBIDDEN"):
         cloud.request("POST", setup.ACT_AS_TEST_URL, b"{}")
     with pytest.raises(setup.Stop, match="URL_FORBIDDEN"):

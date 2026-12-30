@@ -19,8 +19,8 @@ import requests
 PROJECT = "trillionlane-dev"
 REGION = "asia-south1"
 BUCKET = "tlws_mf_data_source"
-OPERATION = "op-mfdata-tags-20261218a"
-JOB_NAME = "tlws-mf-tags-pilot-dev-a"
+OPERATION = "op-mfdata-tags-20261230b"
+JOB_NAME = "tlws-mf-tags-pilot-dev-b"
 JOB = f"projects/{PROJECT}/locations/{REGION}/jobs/{JOB_NAME}"
 JOB_URL = "https://run.googleapis.com/v2/" + JOB
 WORKER = "tlws-mf-amc-reader-bench-dev@trillionlane-dev.iam.gserviceaccount.com"

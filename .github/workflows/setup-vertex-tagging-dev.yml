@@ -102,12 +102,12 @@ jobs:
             uv run --no-sync python -c 'import os; from scripts import setup_vertex_tagging_dev as s; s.no_prior_create_intent(os.environ)'
           fi
           mkdir -m 700 "$RUNNER_TEMP/tagging-job-setup"
-          python -c 'import json,os,pathlib; p=pathlib.Path(os.environ["RUNNER_TEMP"])/"tagging-job-setup"/"INTENT.json"; p.write_text(json.dumps({"action":os.environ["ACTION"],"source":os.environ["GITHUB_SHA"],"job":"projects/trillionlane-dev/locations/asia-south1/jobs/tlws-mf-tags-pilot-dev-a","image":os.environ["IMAGE"]},sort_keys=True,separators=(",",":")))'
+          python -c 'import json,os,pathlib; p=pathlib.Path(os.environ["RUNNER_TEMP"])/"tagging-job-setup"/"INTENT.json"; p.write_text(json.dumps({"action":os.environ["ACTION"],"source":os.environ["GITHUB_SHA"],"job":"projects/trillionlane-dev/locations/asia-south1/jobs/tlws-mf-tags-pilot-dev-b","image":os.environ["IMAGE"]},sort_keys=True,separators=(",",":")))'
       - name: Retain one-shot create intent before WIF and mutation
         if: inputs.action == 'create-job'
         uses: actions/upload-artifact@v4
         with:
-          name: tagging-job-create-intent-op-mfdata-tags-20261218a
+          name: tagging-job-create-intent-op-mfdata-tags-20261230b
           path: ${{ runner.temp }}/tagging-job-setup/INTENT.json
           if-no-files-found: error
           retention-days: 90
@@ -118,14 +118,14 @@ jobs:
           service_account: ${{ vars.GCP_TLWS_MF_DATA_DEPLOY_SERVICE_ACCOUNT }}
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
       - uses: google-github-actions/setup-gcloud@v2
-      - name: Verify installed tagging worker in exact published digest
+      - name: Verify installed tagging worker and validator in exact published digest
         run: |
           set -euo pipefail
           test "$(gcloud auth list --filter=status:ACTIVE --format='value(account)')" = "$EXPECTED_WIF_ACCOUNT"
           gcloud auth configure-docker asia-south1-docker.pkg.dev --quiet
           docker pull --platform linux/amd64 "$IMAGE"
-          installed="$(docker run --rm --pull=never --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --entrypoint /app/.venv/bin/python "$IMAGE" -I -c 'from pathlib import Path; import hashlib,json; p=Path("/app/.venv/lib/python3.12/site-packages/mfdataindia/enrichment/factsheet_tagging_worker.py"); assert p.is_file() and not p.is_symlink(); b=p.read_bytes(); print(json.dumps({"sha256":hashlib.sha256(b).hexdigest(),"bytes":len(b)},sort_keys=True))')"
-          INSTALLED="$installed" uv run --no-sync python -c 'import json,os,pathlib; from scripts import setup_vertex_tagging_dev as s; found=json.loads(os.environ["INSTALLED"]); raw=pathlib.Path("src/mfdataindia/enrichment/factsheet_tagging_worker.py").read_bytes(); assert found=={"sha256":s.WORKER_SHA,"bytes":s.WORKER_BYTES}; assert s.sha(raw)==s.WORKER_SHA and len(raw)==s.WORKER_BYTES; p=pathlib.Path(os.environ["RUNNER_TEMP"])/"tagging-job-setup"/"IMAGE_PROOF.json"; p.write_bytes(s.tagging.canonical({"image":s.IMAGE,"runtime_source_commit":s.RUNTIME_SOURCE,"installed_tagging_worker_sha256":s.WORKER_SHA,"installed_tagging_worker_bytes":s.WORKER_BYTES}))'
+          installed="$(docker run --rm --pull=never --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --entrypoint /app/.venv/bin/python "$IMAGE" -I -c 'from pathlib import Path; import hashlib,json; root=Path("/app/.venv/lib/python3.12/site-packages/mfdataindia/enrichment"); names=("factsheet_tagging_worker.py","factsheet_tagging_pilot.py"); files={name:{"sha256":hashlib.sha256((root/name).read_bytes()).hexdigest(),"bytes":(root/name).stat().st_size} for name in names if (root/name).is_file() and not (root/name).is_symlink()}; assert len(files)==2; print(json.dumps(files,sort_keys=True))')"
+          INSTALLED="$installed" uv run --no-sync python -c 'import json,os,pathlib; from scripts import setup_vertex_tagging_dev as s; found=json.loads(os.environ["INSTALLED"]); names={"factsheet_tagging_worker.py":(s.WORKER_SHA,s.WORKER_BYTES),"factsheet_tagging_pilot.py":(s.PILOT_SHA,s.PILOT_BYTES)}; assert set(found)==set(names); assert all(found[name]=={"sha256":digest,"bytes":size} and s.sha((pathlib.Path("src/mfdataindia/enrichment")/name).read_bytes())==digest and (pathlib.Path("src/mfdataindia/enrichment")/name).stat().st_size==size for name,(digest,size) in names.items()); p=pathlib.Path(os.environ["RUNNER_TEMP"])/"tagging-job-setup"/"IMAGE_PROOF.json"; p.write_bytes(s.tagging.canonical({"image":s.IMAGE,"runtime_source_commit":s.RUNTIME_SOURCE,"installed_tagging_worker_sha256":s.WORKER_SHA,"installed_tagging_worker_bytes":s.WORKER_BYTES,"installed_tagging_pilot_sha256":s.PILOT_SHA,"installed_tagging_pilot_bytes":s.PILOT_BYTES}))'
       - name: Inspect or create only fixed help-only Job
         if: inputs.action == 'inspect' || inputs.action == 'permission-preflight' || inputs.action == 'create-job'
         run: |
@@ -205,7 +205,7 @@ jobs:
         id: stage_intent
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.action == 'recover-private-input' && 'tagging-private-stage-recovery-intent-op-mfdata-tags-20261218a' || 'tagging-private-stage-intent-op-mfdata-tags-20261218a' }}
+          name: ${{ inputs.action == 'recover-private-input' && 'tagging-private-stage-recovery-intent-op-mfdata-tags-20261230b' || 'tagging-private-stage-intent-op-mfdata-tags-20261230b' }}
           path: ${{ runner.temp }}/tagging-job-setup/STAGE_INTENT.json
           if-no-files-found: error
           retention-days: 90

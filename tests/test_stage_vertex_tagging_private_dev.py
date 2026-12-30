@@ -348,21 +348,18 @@ def test_postupload_uncertainty_is_spent_and_no_retry(tmp_path, synthetic):
     }
 
 
-def test_recovery_has_new_intent_and_exact_failed_parent(tmp_path, synthetic):
+def test_fresh_operation_recovery_is_disabled_before_history_or_upload(tmp_path, synthetic):
     env = environment(synthetic)
     github = RecoveryGithub()
-    result = stage.prepare(tmp_path, env, github, recovery=True)
-    assert result["state"] == "STAGE_INTENT_PREPARED"
-    assert github.calls == [
-        stage.RECOVERY_ARTIFACTS_URL, stage.FAILED_STAGE_RUN_URL, stage.ARTIFACTS_URL,
-    ]
-    assert json.loads((tmp_path / "STAGE_INTENT.json").read_bytes())["recovery_of_run"] == (
-        stage.FAILED_STAGE_RUN
-    )
-    outcome = stage.execute(tmp_path, env, GCS(synthetic), "fixed-token", recovery=True)
-    assert outcome["recovery_of_run"] == stage.FAILED_STAGE_RUN
+    with pytest.raises(ValueError, match="FRESH_OPERATION_NO_RECOVERY"):
+        stage.prepare(tmp_path, env, github, recovery=True)
+    with pytest.raises(ValueError, match="FRESH_OPERATION_NO_RECOVERY"):
+        stage.execute(tmp_path, env, GCS(synthetic), "fixed-token", recovery=True)
+    assert github.calls == []
+    assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.skipif(not stage.RECOVERY_ENABLED, reason="fresh operation has no spent staging lineage")
 @pytest.mark.parametrize("github", [
     RecoveryGithub(recovery_count=1), RecoveryGithub(failed_status="in_progress"),
     RecoveryGithub(old_id=1),
@@ -373,6 +370,7 @@ def test_recovery_rejects_duplicate_or_unproven_predecessor(tmp_path, synthetic,
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.skipif(not stage.RECOVERY_ENABLED, reason="fresh operation has no spent staging lineage")
 def test_recovery_http_failure_only_records_allowlisted_phase_status(tmp_path, synthetic):
     env = environment(synthetic)
     stage.prepare(tmp_path, env, RecoveryGithub(), recovery=True)
@@ -388,6 +386,7 @@ def test_recovery_http_failure_only_records_allowlisted_phase_status(tmp_path, s
     assert not (tmp_path / "STAGE_RECEIPT.json").exists()
 
 
+@pytest.mark.skipif(not stage.RECOVERY_ENABLED, reason="fresh operation has no spent staging lineage")
 def test_recovery_transport_uncertainty_has_no_raw_diagnostic_or_retry(tmp_path, synthetic):
     class TimeoutGCS(GCS):
         def request(self, method, url, **kwargs):

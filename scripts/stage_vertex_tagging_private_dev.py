@@ -28,8 +28,9 @@ SIZE = 13585
 ENCODED_SIZE = 18116
 DIGEST = tagging.PRIVATE_BUNDLE_SHA256
 SECRET = "MFDATA_TAGGING_PILOT_BUNDLE_B64"
-INTENT = "tagging-private-stage-intent-op-mfdata-tags-20261218a"
-RECOVERY_INTENT = "tagging-private-stage-recovery-intent-op-mfdata-tags-20261218a"
+INTENT = "tagging-private-stage-intent-op-mfdata-tags-20261230b"
+RECOVERY_INTENT = "tagging-private-stage-recovery-intent-op-mfdata-tags-20261230b"
+RECOVERY_ENABLED = False
 FAILED_STAGE_RUN = 50478921435
 FAILED_STAGE_INTENT_ID = 17306223201
 FAILED_STAGE_SOURCE = "08ae4b0ba52ae6ba7f271a618e65e2271a001963"
@@ -152,6 +153,8 @@ def check_failed_predecessor(env, http=None):
 
 
 def prepare(root, env, http=None, *, recovery=False):
+    if recovery and not RECOVERY_ENABLED:
+        fail("FRESH_OPERATION_NO_RECOVERY")
     setup.preauth(env)
     raw_bundle(env)
     check_no_prior(env, http, recovery=recovery)
@@ -314,6 +317,8 @@ def access_diagnose(root, env, run=None):
 
 
 def execute(root, env, http=None, access_token=None, *, recovery=False):
+    if recovery and not RECOVERY_ENABLED:
+        fail("FRESH_OPERATION_NO_RECOVERY")
     setup.preauth(env)
     raw = raw_bundle(env)
     expected = tagging.canonical(intent_value(env, recovery=recovery))
