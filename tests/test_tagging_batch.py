@@ -657,3 +657,20 @@ def test_caller_spend_hash_cannot_enroll_paid_decision():
         ledger.admit_generation(
             p, counted_tokens=100, max_cost=Decimal("1"), spend_decision_sha256="d" * 64
         )
+
+
+@pytest.mark.parametrize("validation", [None, "not_factsheet", "invalid"])
+def test_model_register_disposition_cannot_be_replaced_by_digest(validation):
+    from mfdataindia.tagging import model_admission as model
+
+    entry = {
+        "collector_validation": "valid",
+        "disposition": "RETAINED_ORIGINAL_VERIFIED_BYTES",
+        "source_provenance_tier": "HISTORICAL_COLLECTOR_DIRECT_PDF_URL",
+        "collector_pdf_url": "https://issuer.invalid/retained.pdf",
+    }
+    model._require_issuer_entry(entry)
+    with pytest.raises(ValueError, match="MODEL_ISSUER_PROVENANCE_HOLD"):
+        model._require_issuer_entry(dict(entry, collector_validation=validation))
+    with pytest.raises(ValueError, match="MODEL_ISSUER_PROVENANCE_HOLD"):
+        model._require_issuer_entry(dict(entry, collector_pdf_url=None))

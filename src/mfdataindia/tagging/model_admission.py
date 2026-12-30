@@ -255,6 +255,18 @@ def assess_fields(page, reply):
     return result
 
 
+def _require_issuer_entry(entry):
+    """Closed register disposition check; byte enrollment is checked by caller."""
+    if (
+        entry.get("collector_validation") != "valid"
+        or entry.get("disposition") != "RETAINED_ORIGINAL_VERIFIED_BYTES"
+        or entry.get("source_provenance_tier") != "HISTORICAL_COLLECTOR_DIRECT_PDF_URL"
+        or type(entry.get("collector_pdf_url")) is not str
+        or not entry["collector_pdf_url"]
+    ):
+        raise ValueError("MODEL_ISSUER_PROVENANCE_HOLD")
+
+
 def prepare_enrolled_pages(
     roster_raw, index_raw, kotak_raw, union_raw, *, union_cover_raw=None, source_register_raw=None
 ):
@@ -273,12 +285,7 @@ def prepare_enrolled_pages(
     enrolled = {e["original"]["sha256"]: e for e in register["entries"] if e.get("original")}
     for pdf in (KOTAK_PDF, "0904ffb21ebc305f29f1a34079df3201aa59b7c9951b037a9bbab9c4f7450d04"):
         entry = enrolled[pdf]
-        if (
-            entry["disposition"] != "RETAINED_ORIGINAL_VERIFIED_BYTES"
-            or entry["source_provenance_tier"] != "HISTORICAL_COLLECTOR_DIRECT_PDF_URL"
-            or not entry.get("collector_pdf_url")
-        ):
-            raise ValueError("MODEL_ISSUER_PROVENANCE_HOLD")
+        _require_issuer_entry(entry)
     result = combined(roster_raw, index_raw, kotak_raw, union_raw)
     roster = {r["code"]: r for r in result["rows"]}
     cover_verified = (

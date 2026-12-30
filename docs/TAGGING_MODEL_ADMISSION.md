@@ -44,3 +44,8 @@ edition is unknown without its separately pinned explicit cover witness. Collect
 filename and landing months never fill edition; field dates remain independent and
 missing/conflicting dates remain held. Wider discovery cohorts are not enrolled by
 this change. Reuse keys remain source digest/page/field identities, not invented dates.
+
+The enrolled register entry must also have collector_validation exactly valid,
+retained-original disposition and the historical direct issuer-PDF source witness.
+None/not_factsheet dispositions and missing issuer URL witnesses remain held even
+when original bytes hash exactly. This does not certify a current URL observation.
