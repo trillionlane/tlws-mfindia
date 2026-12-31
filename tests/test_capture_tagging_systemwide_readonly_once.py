@@ -465,6 +465,16 @@ def test_shadow_import_stops_before_dependency_side_effect_or_auth(tmp_path, sha
     assert result.returncode != 0
     assert result.stderr.strip() == "STOP_CAPTURE_UNTRUSTED_IMPORT_ROOT"
     assert not sentinel.exists()
+    normal = subprocess.run(
+        [sys.executable, str(launcher), "--capture-read-only"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert normal.returncode != 0
+    assert normal.stderr.strip() == "STOP_CAPTURE_ISOLATED_REQUIRED"
+    assert not sentinel.exists()
 
 
 def test_tracked_dependency_edit_stops_before_import(tmp_path):
