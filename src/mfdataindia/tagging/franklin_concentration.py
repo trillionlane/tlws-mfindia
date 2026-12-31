@@ -18,10 +18,10 @@ def sha(raw):
 def _layout(text):
     lines = text.splitlines()
     headings = [
-        i for i, l in enumerate(lines) if l.startswith("    Scheme Name") and l[167:196] == HEADING
+        i for i, line in enumerate(lines) if line.startswith("    Scheme Name") and line[167:196] == HEADING
     ]
-    dates = [i for i, l in enumerate(lines) if l.strip() == DATE]
-    rows = [i for i, l in enumerate(lines) if l.startswith("Top 10 Holdings %")]
+    dates = [i for i, line in enumerate(lines) if line.strip() == DATE]
+    rows = [i for i, line in enumerate(lines) if line.startswith("Top 10 Holdings %")]
     if (
         len(headings) != 1
         or len(dates) != 1
