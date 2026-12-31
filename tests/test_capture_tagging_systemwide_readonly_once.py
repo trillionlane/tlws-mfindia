@@ -1875,3 +1875,120 @@ def test_installed_default_socket_path_fails_fixed_private_path_binds():
 
 def test_production_reader_temp_root_is_fixed_mac_private_tmp():
     assert native.READER_TEMP_ROOT == Path("/private/tmp")
+
+
+@pytest.mark.parametrize("phase", ["execute", "fetch"])
+@pytest.mark.parametrize(
+    "state", list(native.DB_SQLSTATE_CATEGORIES) + [None, "PRIVATE_STATE_SENTINEL", ["42501"]]
+)
+def test_catalogue_read_fixed_phase_and_sqlstate_only(phase, state):
+    class Failure(native.psycopg.Error):
+        sqlstate = state
+
+    error = Failure("PRIVATE_QUERY_CREDENTIAL_SENTINEL")
+    owner = SimpleNamespace(substage="constructed", read_phase="unknown", sql_category="unknown")
+
+    class Conn:
+        def execute(self, sql):
+            assert sql == a.source_evidence.CATALOGUE_SQL
+            if phase == "execute":
+                raise error
+            return self
+
+        def fetchmany(self, bound):
+            assert bound == 50002
+            raise error
+
+    conn = native.ReaderConnection(Conn(), owner)
+    with pytest.raises(Failure) as caught:
+        conn.read(a.source_evidence.CATALOGUE_SQL, 50001)
+    assert caught.value is error
+    assert owner.substage == "catalogue-query" and owner.read_phase == phase
+    assert owner.sql_category == (
+        native.DB_SQLSTATE_CATEGORIES.get(state, "unknown") if type(state) is str else "unknown"
+    )
+
+
+@pytest.mark.parametrize("fault", ["bound", "convert", "non-db", "state-property", None])
+def test_catalogue_read_bound_conversion_and_unknown_preserve_stop(fault):
+    owner = SimpleNamespace(substage="constructed", read_phase="unknown", sql_category="unknown")
+
+    class Failure(native.psycopg.Error):
+        def __init__(self, message):
+            Exception.__init__(self, message)
+
+        @property
+        def sqlstate(self):
+            raise ValueError("PRIVATE_STATE_SENTINEL")
+
+    error = (
+        Failure("PRIVATE_ERROR_SENTINEL")
+        if fault == "state-property"
+        else ValueError("PRIVATE_ERROR_SENTINEL")
+    )
+    error.sqlstate_fake = "42501"
+
+    class Conn:
+        def execute(self, sql):
+            if fault in {"non-db", "state-property"}:
+                raise error
+            return self
+
+        def fetchmany(self, bound):
+            return (
+                [object()]
+                if fault == "convert"
+                else ([{}, {}, {}] if fault == "bound" else [{"code": 1}])
+            )
+
+    conn = native.ReaderConnection(Conn(), owner)
+    if fault is None:
+        assert conn.read(a.source_evidence.CATALOGUE_SQL, 2) == [{"code": 1}]
+        assert owner.read_phase == "complete"
+    else:
+        with pytest.raises((ValueError, TypeError, native.psycopg.Error)):
+            conn.read(a.source_evidence.CATALOGUE_SQL, 2)
+        assert (
+            owner.read_phase
+            == (
+                {
+                    "non-db": "execute",
+                    "state-property": "execute",
+                    "convert": "convert",
+                    "bound": "bound",
+                }[fault]
+            )
+        )
+    assert owner.sql_category == "unknown"
+
+
+@pytest.mark.parametrize(
+    "phase,category",
+    [
+        ("execute", "undefined-column"),
+        ("fetch", "query-cancelled"),
+        ("bound", "unknown"),
+        ("convert", "unknown"),
+        ("PRIVATE_PHASE_SENTINEL", "PRIVATE_STATE_SENTINEL"),
+    ],
+)
+def test_private_catalogue_diagnostic_receipt_has_no_raw_exception(
+    monkeypatch, tmp_path, phase, category
+):
+    output, *_ = fixture(monkeypatch, tmp_path)
+    db = SimpleNamespace(substage="catalogue-query", read_phase=phase, sql_category=category)
+    monkeypatch.setattr(native, "LocalDB", lambda *args: db)
+
+    def fail(*args):
+        raise ValueError("PRIVATE_SQL_CREDENTIAL_SENTINEL")
+
+    monkeypatch.setattr(a, "capture", fail)
+    with pytest.raises(ValueError):
+        entry.capture(output)
+    raw = (output / "CAPTURE_STOP.json").read_bytes()
+    value = r.decode(raw)
+    assert value["db_read_phase"] == (phase if phase in native.DB_READ_PHASES else "unknown")
+    assert value["db_sql_category"] == (
+        category if category in native.DB_SQL_CATEGORIES else "unknown"
+    )
+    assert b"PRIVATE_" not in raw

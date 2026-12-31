@@ -125,7 +125,7 @@ ARTIFACTS = Path("/Users/deviojha/projects/codex/artifacts")
 WALL = 1800
 INTERPRETER_SHA = "55ac11267b0d0add99bc7618c16cc9a4670c5e08355d4e6507205846029ee22c"
 LIBRARIES = {
-    "scripts/tagging_systemwide_production_adapters.py": "8a058c44473fe60f32647f3a7f368aaf93e6315eec0f815b4532aec34c9bf1e6",
+    "scripts/tagging_systemwide_production_adapters.py": "2eaaf2d75a84f107dca259cbabd70819863d3a95dfa8641a083c5e855d8d4a4c",
     "src/mfdataindia/tagging/run_authority.py": "bc762ce3d7617bd70baead911c2d3102e5b308ec21e44ba25336c77f32c7082c",
     "src/mfdataindia/tagging/policy.py": "f75a60e998c7e85a29eb4d3961cba304d99c4ba4b6f85d5ca3bdceafeaca0c94",
     "src/mfdataindia/tagging/source_evidence.py": "709e0f79d20fd3f7db22e7eb0acf97a40a588949a4ee9aa8ba913c516b0b2df7",
@@ -330,6 +330,18 @@ def capture(path):
                     {
                         "state": "INCOMPLETE_INSPECT_ONLY",
                         "stage": context["stage"],
+                        "db_read_phase": (
+                            db.read_phase
+                            if type(getattr(db, "read_phase", None)) is str
+                            and db.read_phase in native.DB_READ_PHASES
+                            else "unknown"
+                        ),
+                        "db_sql_category": (
+                            db.sql_category
+                            if type(getattr(db, "sql_category", None)) is str
+                            and db.sql_category in native.DB_SQL_CATEGORIES
+                            else "unknown"
+                        ),
                         "db_substage": (
                             db.substage
                             if type(getattr(db, "substage", None)) is str
