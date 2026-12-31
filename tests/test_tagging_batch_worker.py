@@ -90,7 +90,12 @@ class HTTP:
                 bucket=self.profile["bucket"],
                 size=str(len(raw)),
                 generation=str(10000 + len(self.objects)),
+                crc32c=worker.crc32c(raw),
             )
+            if self.fault == "wrong_checksum":
+                value["crc32c"] = worker.crc32c(b"x" * len(raw))
+            if self.fault == "missing_checksum":
+                value.pop("crc32c")
             if self.fault == "storage_bad_ack":
                 value["temporaryHold"] = False
             return Response(200, runtime.canonical(value))
@@ -320,3 +325,18 @@ def test_executable_cli_is_unarmed_even_with_caller_hash_and_env():
         completed.returncode == 1 and json.loads(completed.stdout)["state"] == "PREFLIGHT_REJECTED"
     )
     assert not completed.stderr
+
+
+@pytest.mark.parametrize("fault", ["wrong_checksum", "missing_checksum"])
+def test_provider_checksum_required_before_next_call(monkeypatch, fault):
+    profile, raw, http, _ = setup(monkeypatch, fault)
+    result = worker.bootstrap("999", len(raw), runtime.sha(raw), environment(profile))
+    assert result["state"] == "INCOMPLETE"
+    assert not result["terminal_retained"]
+    assert not [c for c in http.calls if c[1].startswith(runtime.ENDPOINT)]
+    assert len(http.objects) == 1
+
+
+def test_crc32c_independent_standard_vector():
+    assert worker.crc32c(b"123456789") == "4waSgw=="
+    assert worker.crc32c(b"") == "AAAAAA=="

@@ -1,5 +1,6 @@
 """Dormant one-use systemwide worker. No enrolled live profile or publication."""
 
+import base64
 import argparse
 from datetime import datetime, timezone
 import json
@@ -21,6 +22,26 @@ from mfdataindia.tagging import systemwide_runtime as runtime
 # Real integration/READY approval-channel enrollment requires separate exact review.
 ENROLLED_PROFILE = None
 HEX = r"[0-9a-f]{64}"
+
+
+def _crc_table():
+    result = []
+    for value in range(256):
+        for _ in range(8):
+            value = (value >> 1) ^ (0x82F63B78 if value & 1 else 0)
+        result.append(value)
+    return tuple(result)
+
+
+_CRC_TABLE = _crc_table()
+
+
+def crc32c(raw):
+    """GCS wire checksum: Castagnoli CRC, unsigned big-endian, base64."""
+    crc = 0xFFFFFFFF
+    for byte in raw:
+        crc = _CRC_TABLE[(crc ^ byte) & 255] ^ (crc >> 8)
+    return base64.b64encode((crc ^ 0xFFFFFFFF).to_bytes(4, "big")).decode()
 
 
 def session():
@@ -209,6 +230,7 @@ class Ledger:
             and value.get("name") == target
             and value.get("size") == str(len(raw))
             and value.get("temporaryHold") is True
+            and value.get("crc32c") == crc32c(raw)
             and type(value.get("generation")) is str
             and re.fullmatch(r"[1-9][0-9]*", value["generation"]),
             "LEDGER_ACK_UNCERTAIN",
