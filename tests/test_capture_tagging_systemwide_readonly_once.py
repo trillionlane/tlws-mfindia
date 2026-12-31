@@ -1617,3 +1617,134 @@ def test_multiple_listener_owners_cannot_claim_route_ready(monkeypatch, tmp_path
     monkeypatch.setattr(b, "listener", lambda port: {440, 999})
     with pytest.raises(ValueError, match="CAPTURE_EXISTING_IAP_UNPROVED"):
         b.route_proof()
+
+
+def serving_fixture():
+    return {
+        "metadata": {"uid": "synthetic-uid"},
+        "status": {
+            "url": b.n.API_ORIGIN,
+            "latestReadyRevisionName": b.n.SERVICE + "-current",
+            "traffic": [
+                {"percent": 100, "latestRevision": True, "revisionName": b.n.SERVICE + "-current"}
+            ]
+            + [
+                {
+                    "tag": "history-" + str(i),
+                    "revisionName": b.n.SERVICE + "-old-" + str(i),
+                    "url": "https://history-"
+                    + str(i)
+                    + "---"
+                    + b.n.API_ORIGIN.removeprefix("https://"),
+                }
+                for i in range(5)
+            ],
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "second-default",
+        "tag-percent",
+        "tag-latest",
+        "duplicate",
+        "unknown",
+        "bad-url",
+        "bad-revision",
+        "current-revision-tag",
+        "missing-tag",
+    ],
+)
+def test_serving_default_and_tagged_history_closed(monkeypatch, fault):
+    value = serving_fixture()
+    rows = value["status"]["traffic"]
+    if fault == "second-default":
+        rows.append(deepcopy(rows[0]))
+    elif fault == "tag-percent":
+        rows[1]["percent"] = 0
+    elif fault == "tag-latest":
+        rows[1]["latestRevision"] = False
+    elif fault == "duplicate":
+        rows.append(deepcopy(rows[1]))
+    elif fault == "unknown":
+        rows[1]["extra"] = True
+    elif fault == "bad-url":
+        rows[1]["url"] = "https://outside.invalid"
+    elif fault == "bad-revision":
+        rows[1]["revisionName"] = "other-service-old"
+    elif fault == "current-revision-tag":
+        rows[1]["revisionName"] = value["status"]["latestReadyRevisionName"]
+    elif fault == "missing-tag":
+        del rows[1]["tag"]
+    monkeypatch.setattr(b, "management", lambda *args: r.canonical(value))
+    if fault:
+        with pytest.raises(ValueError, match="CAPTURE_SERVING_SPLIT"):
+            b.serving()
+    else:
+        assert b.serving()["traffic"] == rows
+
+
+@pytest.mark.parametrize(
+    "substage",
+    [
+        "native-files",
+        "route-proof",
+        "account",
+        "serving",
+        "token",
+        "tls-context",
+        "controls",
+        "PRIVATE_TOKEN_SENTINEL",
+    ],
+)
+def test_private_stop_bridge_substage_allowlist(monkeypatch, tmp_path, substage):
+    output, *_ = fixture(monkeypatch, tmp_path)
+
+    class Broken:
+        def __init__(self):
+            self.substage = substage
+
+        def __enter__(self):
+            raise ValueError("PRIVATE_EXCEPTION_SENTINEL")
+
+        def __exit__(self, *_):
+            pass
+
+    monkeypatch.setattr(b, "CaptureBridge", Broken)
+    with pytest.raises(ValueError):
+        entry.capture(output)
+    raw = (output / "CAPTURE_STOP.json").read_bytes()
+    value = r.decode(raw)
+    assert value["bridge_substage"] == (substage if substage in b.BRIDGE_SUBSTAGES else "unknown")
+    assert b"PRIVATE_" not in raw
+
+
+@pytest.mark.parametrize("gate", list(sorted(b.BRIDGE_SUBSTAGES)))
+def test_actual_bridge_enter_records_subgate_before_failure(monkeypatch, gate):
+    def step(name, result=None):
+        def run(*args, **kwargs):
+            if gate == name:
+                raise ValueError("PRIVATE_NATIVE_SENTINEL")
+            return result
+
+        return run
+
+    monkeypatch.setattr(b, "native_files", step("native-files"))
+    monkeypatch.setattr(b, "route_proof", step("route-proof", {}))
+    monkeypatch.setattr(b, "account", step("account"))
+    monkeypatch.setattr(b, "serving", step("serving", {}))
+    monkeypatch.setattr(b, "management", step("token", b"a.b.c"))
+    monkeypatch.setattr(
+        b.ssl,
+        "create_default_context",
+        step("tls-context", SimpleNamespace(check_hostname=True, verify_mode=b.ssl.CERT_REQUIRED)),
+    )
+    monkeypatch.setattr(b.CaptureBridge, "control_checks", step("controls", {}))
+    api = b.CaptureBridge()
+    with pytest.raises(ValueError):
+        api.__enter__()
+    assert api.substage == gate
+    assert api._token is None
