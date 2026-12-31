@@ -316,16 +316,25 @@ def group_has_live_members(pgid):
         timeout=5,
         group_cleanup=False,
     )
+    require(type(pgid) is int and 0 < pgid <= 2147483647, "ROUTE_GROUP_SNAPSHOT_PGID")
+    require(
+        isinstance(raw, (bytes, bytearray)) and raw and raw.endswith(b"\n"),
+        "ROUTE_GROUP_SNAPSHOT_INCOMPLETE",
+    )
     live = False
-    for line in raw.decode().splitlines():
+    for line in raw.splitlines():
         fields = line.split()
+        # Only a complete ASCII decimal PGID can prove a row unrelated.
+        require(fields and re.fullmatch(rb"[0-9]{1,10}", fields[0]), "ROUTE_GROUP_SNAPSHOT_PGID")
+        row_pgid = int(fields[0])
+        require(row_pgid <= 2147483647, "ROUTE_GROUP_SNAPSHOT_PGID")
+        if row_pgid != pgid:
+            continue
         require(
-            len(fields) == 2
-            and fields[0].isdigit()
-            and re.fullmatch(r"[A-Za-z+<>NsIlLsW0-9-]+", fields[1]),
-            "ROUTE_GROUP_SNAPSHOT",
+            len(fields) == 2 and re.fullmatch(rb"[A-Za-z+<>0-9-]+", fields[1]),
+            "ROUTE_GROUP_SNAPSHOT_TARGET",
         )
-        if int(fields[0]) == pgid and not fields[1].startswith("Z"):
+        if not fields[1].startswith(b"Z"):
             live = True
     return live
 

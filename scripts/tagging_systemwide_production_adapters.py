@@ -130,16 +130,25 @@ def _native_group_live(pgid):
                 process.wait(timeout=2)
         finally:
             process.stdout.close()
+    r.require(type(pgid) is int and 0 < pgid <= 2147483647, "NATIVE_GROUP_SNAPSHOT_PGID")
+    r.require(
+        isinstance(raw, (bytes, bytearray)) and raw and raw.endswith(b"\n"),
+        "NATIVE_GROUP_SNAPSHOT_INCOMPLETE",
+    )
     live = False
-    for line in raw.decode().splitlines():
+    for line in raw.splitlines():
         fields = line.split()
+        # Only a complete ASCII decimal PGID can prove a row unrelated.
+        r.require(fields and re.fullmatch(rb"[0-9]{1,10}", fields[0]), "NATIVE_GROUP_SNAPSHOT_PGID")
+        row_pgid = int(fields[0])
+        r.require(row_pgid <= 2147483647, "NATIVE_GROUP_SNAPSHOT_PGID")
+        if row_pgid != pgid:
+            continue
         r.require(
-            len(fields) == 2
-            and fields[0].isdigit()
-            and re.fullmatch(r"[A-Za-z+<>0-9-]+", fields[1]),
-            "NATIVE_GROUP_SNAPSHOT_SHAPE",
+            len(fields) == 2 and re.fullmatch(rb"[A-Za-z+<>0-9-]+", fields[1]),
+            "NATIVE_GROUP_SNAPSHOT_TARGET",
         )
-        if int(fields[0]) == pgid and not fields[1].startswith("Z"):
+        if not fields[1].startswith(b"Z"):
             live = True
     return live
 

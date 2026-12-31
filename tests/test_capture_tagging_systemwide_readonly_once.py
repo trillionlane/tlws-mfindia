@@ -1411,3 +1411,95 @@ def test_ownership_loss_after_term_prevents_second_group_signal(monkeypatch, ada
     with pytest.raises(ValueError, match="CHILD_OWNERSHIP_LOST"):
         cleanup(SimpleNamespace(pid=777, returncode=None))
     assert events == [route.signal.SIGTERM]
+
+
+@pytest.mark.parametrize("adapter", ["route", "native"])
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        (b"888 ?\n777 Z\n", False),
+        (b"888\n777 Z\n", False),
+        (b"888 R extra transient columns\n777 Z+\n", False),
+        (b"888 \xff\n777 Z\n", False),
+        (b"888 ?\n777 S+\n", True),
+        (b"888 R\n999 ?\n", False),
+        (b"777 Z\n777 R\n", True),
+        (b"777 ?\n888 R\n", "TARGET"),
+        (b"777\n888 R\n", "TARGET"),
+        (b"777 Z extra\n888 R\n", "TARGET"),
+        (b"777 \xff\n888 R\n", "TARGET"),
+        (b"unknown R\n777 Z\n", "PGID"),
+        (b"777x R\n888 Z\n", "PGID"),
+        (b"\xef\xbc\x97\xef\xbc\x97\xef\xbc\x97 R\n", "PGID"),
+        (b"888 R\n777", "INCOMPLETE"),
+        (b"", "INCOMPLETE"),
+        (b"888 R\n\n777 Z\n", "PGID"),
+    ],
+)
+def test_group_snapshot_only_skips_provably_unrelated_status_rows(
+    monkeypatch, adapter, raw, expected
+):
+    if adapter == "route":
+
+        def command(argv, env, **kwargs):
+            assert argv == ["/bin/ps", "-axo", "pgid=,stat="]
+            assert kwargs == {"cap": 1048576, "timeout": 5, "group_cleanup": False}
+            return raw
+
+        monkeypatch.setattr(route, "command", command)
+        function = route.group_has_live_members
+    else:
+        original = subprocess.Popen
+
+        def popen(argv, **kwargs):
+            assert argv == ["/bin/ps", "-axo", "pgid=,stat="]
+            assert kwargs == {
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.DEVNULL,
+                "bufsize": 0,
+                "start_new_session": True,
+            }
+            return original(
+                [sys.executable, "-I", "-S", "-c", "import os;os.write(1," + repr(raw) + ")"],
+                **kwargs,
+            )
+
+        monkeypatch.setattr(native.subprocess, "Popen", popen)
+        function = native._native_group_live
+    if isinstance(expected, bool):
+        assert function(777) is expected
+    else:
+        with pytest.raises(ValueError, match="GROUP_SNAPSHOT_" + expected):
+            function(777)
+
+
+@pytest.mark.parametrize("adapter", ["route", "native"])
+def test_failed_group_snapshot_producer_is_never_empty_group_proof(monkeypatch, adapter):
+    monkeypatch.setattr(os, "killpg", lambda *args: pytest.fail("NO_SIGNAL_FROM_FAILED_SNAPSHOT"))
+    if adapter == "route":
+        monkeypatch.setattr(
+            route,
+            "command",
+            lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("ROUTE_COMMAND_STOP")),
+        )
+        function = route.group_has_live_members
+    else:
+        original = subprocess.Popen
+
+        def popen(argv, **kwargs):
+            assert argv == ["/bin/ps", "-axo", "pgid=,stat="]
+            return original(
+                [
+                    sys.executable,
+                    "-I",
+                    "-S",
+                    "-c",
+                    "import os;os.write(1,b'888 ?\\n777 Z\\n');raise SystemExit(1)",
+                ],
+                **kwargs,
+            )
+
+        monkeypatch.setattr(native.subprocess, "Popen", popen)
+        function = native._native_group_live
+    with pytest.raises(ValueError, match="(COMMAND|SNAPSHOT)_STOP"):
+        function(777)
