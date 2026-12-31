@@ -125,7 +125,7 @@ ARTIFACTS = Path("/Users/deviojha/projects/codex/artifacts")
 WALL = 1800
 INTERPRETER_SHA = "55ac11267b0d0add99bc7618c16cc9a4670c5e08355d4e6507205846029ee22c"
 LIBRARIES = {
-    "scripts/tagging_systemwide_production_adapters.py": "3faa4ce1d1f905f88924dc8c1a5e664f0482f3fc2306cf72c1ec94e090327d5b",
+    "scripts/tagging_systemwide_production_adapters.py": "8a058c44473fe60f32647f3a7f368aaf93e6315eec0f815b4532aec34c9bf1e6",
     "src/mfdataindia/tagging/run_authority.py": "bc762ce3d7617bd70baead911c2d3102e5b308ec21e44ba25336c77f32c7082c",
     "src/mfdataindia/tagging/policy.py": "f75a60e998c7e85a29eb4d3961cba304d99c4ba4b6f85d5ca3bdceafeaca0c94",
     "src/mfdataindia/tagging/source_evidence.py": "709e0f79d20fd3f7db22e7eb0acf97a40a588949a4ee9aa8ba913c516b0b2df7",

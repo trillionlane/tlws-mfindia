@@ -1754,6 +1754,7 @@ def test_actual_bridge_enter_records_subgate_before_failure(monkeypatch, gate):
     "fault", [None, "mode", "owner", "long-instance", "wrong-parent", "symlink"]
 )
 def test_reader_short_private_directory_before_secret_or_proxy(monkeypatch, tmp_path, fault):
+    monkeypatch.setattr(native, "READER_TEMP_ROOT", Path("/tmp"))
     profile = {"db_transport": {"fixed": True}}
     monkeypatch.setattr(native, "CAPTURE_PROFILE", profile)
     db = native.LocalDB(profile)
@@ -1763,7 +1764,7 @@ def test_reader_short_private_directory_before_secret_or_proxy(monkeypatch, tmp_
 
     @contextmanager
     def directory(*, prefix, dir):
-        assert prefix == "t8-private-reader-" and dir == "/private/tmp"
+        assert prefix == "t8-private-reader-" and dir == Path("/tmp")
         with original(prefix=prefix, dir=dir if fault != "wrong-parent" else str(tmp_path)) as d:
             if fault == "mode":
                 os.chmod(d, 0o755)
@@ -1870,3 +1871,7 @@ def test_installed_default_socket_path_fails_fixed_private_path_binds():
                         sock.bind(str(path))
             finally:
                 sock.close()
+
+
+def test_production_reader_temp_root_is_fixed_mac_private_tmp():
+    assert native.READER_TEMP_ROOT == Path("/private/tmp")

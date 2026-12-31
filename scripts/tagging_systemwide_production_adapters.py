@@ -25,6 +25,7 @@ from mfdataindia.tagging import systemwide_runtime as r
 
 CAPTURE_PROFILE = None
 PRIVATE_WRITER_PROFILE = None
+READER_TEMP_ROOT = Path("/private/tmp")
 SDK = Path("/Users/deviojha/google-cloud-sdk/bin")
 ADMIN = "admin@trillionlane.in"
 INSTANCE = "trillionlane-dev:asia-south1:tlws-mf-data-dev"
@@ -366,12 +367,12 @@ class LocalDB:
         self.attest()
         self.substage = "directory"
         with tempfile.TemporaryDirectory(
-            prefix="t8-private-reader-", dir="/private/tmp"
+            prefix="t8-private-reader-", dir=READER_TEMP_ROOT
         ) as directory:
             info = Path(directory).lstat()
             socket = Path(directory) / INSTANCE / ".s.PGSQL.5432"
             r.require(
-                Path(directory).parent == Path("/private/tmp")
+                Path(directory).parent == READER_TEMP_ROOT
                 and stat.S_ISDIR(info.st_mode)
                 and not Path(directory).is_symlink()
                 and info.st_uid == os.getuid()
