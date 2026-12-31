@@ -1129,10 +1129,15 @@ def test_reaped_child_never_receives_any_group_signal(monkeypatch):
         route.stop_process(process)
 
 
+@pytest.mark.parametrize("adapter", ["route", "native"])
 def test_unreaped_anchor_survives_both_signals_and_owned_term_resistant_child_is_cleaned(
     monkeypatch,
+    adapter,
 ):
     import time
+
+    exited = route.unreaped_child_exited if adapter == "route" else native._native_unreaped_exit
+    cleanup = route.stop_process if adapter == "route" else native._native_failure_cleanup
 
     code = """
 import os, signal, time
@@ -1154,7 +1159,7 @@ else:
     child_pid = int(process.stdout.readline())
     deadline = time.monotonic() + 3
     try:
-        while not route.unreaped_child_exited(process):
+        while not exited(process):
             assert time.monotonic() < deadline
             time.sleep(0.01)
         assert process.returncode is None  # Exited leader is retained, not poll/wait reaped.
@@ -1164,12 +1169,12 @@ else:
         def kill_owned(pgid, signum):
             assert process.returncode is None
             assert initial_group == process.pid == pgid
-            assert route.unreaped_child_exited(process)
+            assert exited(process)
             signals.append(signum)
             real_kill(pgid, signum)
 
         monkeypatch.setattr(route.os, "killpg", kill_owned)
-        route.stop_process(process)
+        cleanup(process)
         assert signals == [route.signal.SIGTERM, route.signal.SIGKILL]
         assert process.returncode == 0
         state = subprocess.run(
@@ -1181,7 +1186,7 @@ else:
         assert state.returncode == 1 or state.stdout.strip().startswith("Z")
     finally:
         if process.returncode is None:
-            route.stop_process(process)
+            cleanup(process)
         process.stdout.close()
 
 
@@ -1273,3 +1278,39 @@ def test_native_sdk_runtime_is_explicit_pinned_and_has_no_proxy_or_site_hooks(mo
     assert not any(
         "PROXY" in key or key in {"SSH_AUTH_SOCK", "PYTHONPATH", "VIRTUAL_ENV"} for key in env
     )
+
+
+def test_native_cleanup_never_signals_reaped_or_unknown_child(monkeypatch):
+    monkeypatch.setattr(native.os, "killpg", lambda *args: pytest.fail("NO_SIGNAL_WITHOUT_ANCHOR"))
+    native._native_failure_cleanup(SimpleNamespace(pid=777, returncode=0))
+    monkeypatch.setattr(
+        native,
+        "_native_unreaped_exit",
+        lambda p: (_ for _ in ()).throw(ValueError("NATIVE_CHILD_OWNERSHIP_LOST")),
+    )
+    with pytest.raises(ValueError, match="NATIVE_CHILD_OWNERSHIP_LOST"):
+        native._native_failure_cleanup(SimpleNamespace(pid=777, returncode=None))
+
+
+def test_native_failure_signals_precede_single_final_reap(monkeypatch):
+    events = []
+
+    class Process:
+        pid = 888
+        returncode = None
+
+        def wait(self, timeout):
+            assert self.returncode is None
+            events.append("reap")
+            self.returncode = 0
+
+    process = Process()
+    monkeypatch.setattr(native, "_native_unreaped_exit", lambda p: True)
+
+    def signal_owned(pid, signum):
+        assert process.returncode is None and pid == process.pid
+        events.append(signum)
+
+    monkeypatch.setattr(native.os, "killpg", signal_owned)
+    native._native_failure_cleanup(process)
+    assert events == [route.signal.SIGTERM, route.signal.SIGKILL, "reap"]

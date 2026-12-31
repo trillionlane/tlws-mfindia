@@ -388,13 +388,17 @@ def test_streaming_caps_stop_and_reap_real_overflow_child(monkeypatch, path):
     import time
 
     real_popen = p.subprocess.Popen
-    children = []
+    children, probes = [], []
     script = "import os,time;os.write(1,b'x'*65536);time.sleep(60)"
 
     def popen(argv, **kwargs):
         assert kwargs == dict(
             stdout=p.subprocess.PIPE, stderr=p.subprocess.DEVNULL, bufsize=0, start_new_session=True
         )
+        if argv == ["/bin/ps", "-axo", "pgid=,stat="]:
+            probe = real_popen(argv, **kwargs)
+            probes.append(probe)
+            return probe
         if path == "listener":
             assert argv == ["/usr/sbin/lsof", "-nP", "-iTCP:8085", "-sTCP:LISTEN", "-Fp"]
             argv = [sys.executable, "-c", script]
@@ -417,6 +421,8 @@ def test_streaming_caps_stop_and_reap_real_overflow_child(monkeypatch, path):
     assert time.monotonic() - started < 5  # child would otherwise sleep60s
     assert len(children) == 1 and children[0].poll() is not None
     assert children[0].stdout.closed
+    assert len(probes) <= 2
+    assert all(probe.returncode == 0 and probe.stdout.closed for probe in probes)
     with pytest.raises(ChildProcessError):
         os.waitpid(children[0].pid, os.WNOHANG)
 
