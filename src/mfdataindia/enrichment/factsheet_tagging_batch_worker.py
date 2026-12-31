@@ -17,6 +17,7 @@ import requests
 from mfdataindia.enrichment import factsheet_vertex_dev as dev
 from mfdataindia.enrichment import factsheet_vertex_run as runner
 from mfdataindia.tagging import systemwide_runtime as runtime
+from mfdataindia.tagging import run_authority as authority
 
 # No env, CLI boolean, self-hash, old pilot profile or key can enroll this.
 # Real integration/READY approval-channel enrollment requires separate exact review.
@@ -55,13 +56,17 @@ def preauth(generation, size, digest, env):
     p = ENROLLED_PROFILE
     runtime.require(type(p) is dict, "UNARMED")
     runtime.require(
+        authority.ENROLLED_APPROVAL_AUTHORITY is not None
+        and runtime.sha(Path(authority.__file__).read_bytes()) == p.get("authority_source_sha256"),
+        "APPROVAL_UNARMED",
+    )
+    runtime.require(
         type(generation) is str
         and re.fullmatch(r"[1-9][0-9]*", generation)
         and type(size) is int
         and 0 < size <= 32768
         and type(digest) is str
-        and re.fullmatch(HEX, digest)
-        and digest == p["ready_sha256"],
+        and re.fullmatch(HEX, digest),
         "READY_PIN",
     )
     runtime.require(
@@ -283,7 +288,7 @@ def bootstrap(generation, size, digest, env):
                         cloud.read_held(
                             "binding/runtime.json", generation, size, digest, 32768, binding
                         )
-                        ready = runtime.validate_ready(
+                        ready = authority.approve(
                             binding.read(), profile, datetime.now(timezone.utc)
                         )
                     package = Path(__file__).resolve().parents[1]

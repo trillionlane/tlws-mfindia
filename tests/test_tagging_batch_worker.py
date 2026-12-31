@@ -155,6 +155,37 @@ def setup(monkeypatch, fault=None, wrong_identity=False, mutate=None):
         mutate(ready)
         raw = runtime.canonical(ready)
         profile["ready_sha256"] = runtime.sha(raw)
+    from mfdataindia.tagging import run_authority as authority
+
+    record = runtime.canonical(
+        dict(
+            format="mfdata-independent-ready-approval-v1",
+            writer="independent-reviewer",
+            ready_sha256=runtime.sha(raw),
+            operation_id=profile["operation_id"],
+            job=profile["job"],
+            window_start=ready["window_start"],
+            window_end=ready["window_end"],
+        )
+    )
+    profile.update(
+        approval_authority={"source": "fixed-independent-test-adapter"},
+        approval_locator={"name": "approval", "generation": "42"},
+        approval_proof={"sha256": runtime.sha(record), "generation": "42"},
+        approval_writer="independent-reviewer",
+        operator_identity="synthetic-operator",
+        authority_source_sha256=runtime.sha(Path(authority.__file__).read_bytes()),
+    )
+
+    class Approval:
+        def attest(self):
+            return profile["approval_authority"]
+
+        def read_immutable(self, locator, max_bytes):
+            assert locator == profile["approval_locator"] and max_bytes == 32768
+            return record, profile["approval_proof"]
+
+    monkeypatch.setattr(authority, "ENROLLED_APPROVAL_AUTHORITY", Approval())
     http = HTTP(raw, pack_raw, profile, fault)
     monkeypatch.setattr(worker, "ENROLLED_PROFILE", profile)
     monkeypatch.setattr(worker, "session", lambda: http)
@@ -340,3 +371,26 @@ def test_provider_checksum_required_before_next_call(monkeypatch, fault):
 def test_crc32c_independent_standard_vector():
     assert worker.crc32c(b"123456789") == "4waSgw=="
     assert worker.crc32c(b"") == "AAAAAA=="
+
+
+def test_worker_rejects_missing_independent_authority_before_auth(monkeypatch):
+    profile, raw, http, events = setup(monkeypatch)
+    monkeypatch.setattr(worker.authority, "ENROLLED_APPROVAL_AUTHORITY", None)
+    result = worker.bootstrap("999", len(raw), runtime.sha(raw), environment(profile))
+    assert result["state"] == "PREFLIGHT_REJECTED" and events == [] and http.calls == []
+
+
+def test_worker_rejects_changed_authority_source_before_auth(monkeypatch):
+    profile, raw, http, events = setup(monkeypatch)
+    profile["authority_source_sha256"] = "0" * 64
+    result = worker.bootstrap("999", len(raw), runtime.sha(raw), environment(profile))
+    assert result["state"] == "PREFLIGHT_REJECTED" and events == [] and http.calls == []
+
+
+def test_worker_self_approval_cannot_reach_pack_or_provider(monkeypatch):
+    profile, raw, http, events = setup(monkeypatch)
+    profile["approval_writer"] = profile["operator_identity"]
+    result = worker.bootstrap("999", len(raw), runtime.sha(raw), environment(profile))
+    assert result["state"] == "INCOMPLETE_INSPECT_ONLY"
+    assert not any(method == "POST" for method, *_ in http.calls)
+    assert len(http.calls) == 2  # binding only; no input pack or spend
