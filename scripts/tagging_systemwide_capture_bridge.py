@@ -14,7 +14,7 @@ from mfdataindia.tagging import run_authority as a
 from mfdataindia.tagging import systemwide_runtime as r
 
 ROUTE_HELPER = Path(__file__).with_name("tagging_systemwide_iap_route_once.py")
-ROUTE_HELPER_SHA = "c9d58a4b0b0b4f9ae72080a6f3502b73a1c9aa470dbb4d5b78d3b411dd82f10c"
+ROUTE_HELPER_SHA = "a1b7131ba2b37ef783d235cd3b654509d0ddb1f9c4bbc1449feaf0fb4f2a144f"
 FORWARD_PORT = 1086
 API_HOST = "tlws-mf-data-dev-kazxufb4wa-el.a.run.app"
 PYTHON_HASHES = {route.PYTHON_SHA}
@@ -70,17 +70,8 @@ def account():
 
 
 def listener(port):
-    r.require(port == FORWARD_PORT, "CAPTURE_PORT_SCOPE")
-    raw = route.command(
-        ["/usr/sbin/lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-Fp"],
-        route.child_environment(),
-        cap=16384,
-        timeout=5,
-        success=(0, 1),
-    )
-    lines = raw.decode().splitlines()
-    r.require(all(re.fullmatch(r"p[1-9][0-9]*", line) for line in lines), "CAPTURE_LISTENER_SHAPE")
-    return {int(line[1:]) for line in lines}
+    r.require(port == FORWARD_PORT == route.PORT, "CAPTURE_PORT_SCOPE")
+    return route.listener()
 
 
 def route_proof():

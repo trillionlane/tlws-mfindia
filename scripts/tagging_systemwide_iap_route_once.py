@@ -25,6 +25,7 @@ import uuid  # noqa: E402
 
 SDK = Path("/Users/deviojha/google-cloud-sdk")
 SSH = Path("/usr/bin/ssh")
+LSOF = Path("/usr/sbin/lsof")
 ADMIN = "admin@trillionlane.in"
 VM = "tl-dev-tlapi-test-host"
 PROJECT = "trillionlane-dev"
@@ -43,6 +44,7 @@ SDK_PYTHON = Path(
     "/usr/local/Cellar/python@3.13/3.13.15/Frameworks/Python.framework/Versions/3.13/bin/python3.13"
 )
 NATIVE_PINS = {
+    str(LSOF): "28c36d6b6dfcce1f544717b0d1961aa03441ee0a736fee3e1eaeb215c0fbff4c",
     str(SDK_PYTHON): "d2fd6c4ccc8294202e7c198c327e4e510be81e4f821f5765bcd6ac8ac4236c02",
     str(SSH): "470f812f6e71ee4ca1b49c79f9c2982c054493e22502d4648bd010feb4b2a9b2",
     str(SDK / "bin/gcloud"): "0523e7ac50472fc6e59d45e183789bc476bd151c090ac6025d93dff136653811",
@@ -432,19 +434,29 @@ def command(argv, env, *, cap=65536, timeout=15, success=(0,), group_cleanup=Tru
             process.stdout.close()
             process.stderr.close()
     require(process.returncode in success, "ROUTE_COMMAND_STOP")
+    if process.returncode == 1:
+        require(argv == listener_argv() and not data, "ROUTE_LISTENER_FAILURE_OUTPUT")
     return bytes(data)
 
 
+def listener_argv():
+    return [str(LSOF), "-nP", f"-iTCP:{PORT}", "-sTCP:LISTEN", "-t"]
+
+
 def listener():
-    raw = command(
-        ["/usr/sbin/lsof", "-nP", "-iTCP:1086", "-sTCP:LISTEN", "-Fp"],
-        child_environment(),
-        cap=16384,
-        success=(0, 1),
+    raw = command(listener_argv(), child_environment(), cap=16384, timeout=5, success=(0, 1))
+    require(isinstance(raw, (bytes, bytearray)), "ROUTE_LISTENER_SHAPE")
+    if not raw:
+        return set()
+    require(raw.endswith(b"\n"), "ROUTE_LISTENER_SHAPE")
+    rows = raw[:-1].split(b"\n")
+    require(all(re.fullmatch(rb"[1-9][0-9]{0,9}", row) for row in rows), "ROUTE_LISTENER_SHAPE")
+    pids = [int(row) for row in rows]
+    require(
+        all(pid <= 2147483647 for pid in pids) and len(set(pids)) == len(pids),
+        "ROUTE_LISTENER_SHAPE",
     )
-    rows = raw.decode().splitlines()
-    require(all(re.fullmatch(r"p[1-9][0-9]*", row) for row in rows), "ROUTE_LISTENER_SHAPE")
-    return {int(row[1:]) for row in rows}
+    return set(pids)
 
 
 def preflight(pins, env):
