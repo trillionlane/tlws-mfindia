@@ -418,7 +418,16 @@ def test_source_binding_rejects_dirty_tracked_source(monkeypatch):
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("shadow", ["scripts/mfdataindia/__init__.py", "src/forged.py"])
+@pytest.mark.parametrize(
+    "shadow",
+    [
+        "scripts/mfdataindia/__init__.py",
+        "src/forged.py",
+        "scripts/subprocess.py",
+        "scripts/pathlib.py",
+        "scripts/argparse.py",
+    ],
+)
 def test_shadow_import_stops_before_dependency_side_effect_or_auth(tmp_path, shadow):
     repo = tmp_path / "repo"
     (repo / "scripts").mkdir(parents=True)

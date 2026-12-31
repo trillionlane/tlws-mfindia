@@ -1,14 +1,20 @@
 """Source-bound private current capture only. No GCS, Job, approval or spend action."""
 
-import argparse
-from datetime import datetime, timezone
-import os
-from pathlib import Path
-import re
-import stat
-import subprocess
 import sys
-import time
+
+# Only interpreter stdlib roots are available while validating checkout imports.
+_INITIAL_PATH = tuple(sys.path)
+sys.path[:] = [path for path in sys.path if path.startswith(sys.base_prefix + "/lib/")]
+
+import argparse  # noqa: E402
+from datetime import datetime, timezone  # noqa: E402
+import os  # noqa: E402
+from pathlib import Path  # noqa: E402
+import re  # noqa: E402
+import stat  # noqa: E402
+import subprocess  # noqa: E402
+import time  # noqa: E402
+
 
 # Validate repository import roots using stdlib only, before capture dependencies.
 _REPO = Path(__file__).resolve().parents[1]
@@ -51,7 +57,7 @@ def trusted_import_roots():
     # The package root precedes scripts; no ambient/editable root can shadow it.
     sys.dont_write_bytecode = True
     sys.pycache_prefix = "/dev/null"  # Never load repository bytecode caches.
-    sys.path[:0] = [str(root) for root in roots]
+    sys.path[:] = [str(root) for root in roots] + list(_INITIAL_PATH)
 
 
 trusted_import_roots()
