@@ -1257,3 +1257,19 @@ def test_late_tls_body_read_uses_remaining_request_allowance(monkeypatch):
     allowances = [x[1] for x in calls if isinstance(x, tuple) and x[0] == "remaining-timeout"]
     assert allowances[-1] <= 1 and allowances[0] == 30
     assert all(x.left.fileno() == -1 for x in sockets)
+
+
+def test_native_sdk_runtime_is_explicit_pinned_and_has_no_proxy_or_site_hooks(monkeypatch):
+    for key in list(os.environ):
+        if key.startswith("CLOUDSDK_AUTH_") or key in {
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "GOOGLE_GHA_CREDS_PATH",
+        }:
+            monkeypatch.delenv(key)
+    env = route.child_environment()
+    assert env["CLOUDSDK_PYTHON"] == str(route.SDK_PYTHON)
+    assert str(route.SDK_PYTHON) in route.NATIVE_PINS
+    assert env["CLOUDSDK_PYTHON_ARGS"] == "-S"
+    assert not any(
+        "PROXY" in key or key in {"SSH_AUTH_SOCK", "PYTHONPATH", "VIRTUAL_ENV"} for key in env
+    )

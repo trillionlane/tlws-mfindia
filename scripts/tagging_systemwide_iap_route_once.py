@@ -40,7 +40,11 @@ LIFETIME = 1800
 PORT = 1086
 API_HOST = "tlws-mf-data-dev-kazxufb4wa-el.a.run.app"
 PYTHON_SHA = "55ac11267b0d0add99bc7618c16cc9a4670c5e08355d4e6507205846029ee22c"
+SDK_PYTHON = Path(
+    "/usr/local/Cellar/python@3.13/3.13.15/Frameworks/Python.framework/Versions/3.13/bin/python3.13"
+)
 NATIVE_PINS = {
+    str(SDK_PYTHON): "d2fd6c4ccc8294202e7c198c327e4e510be81e4f821f5765bcd6ac8ac4236c02",
     str(SSH): "470f812f6e71ee4ca1b49c79f9c2982c054493e22502d4648bd010feb4b2a9b2",
     str(SDK / "bin/gcloud"): "0523e7ac50472fc6e59d45e183789bc476bd151c090ac6025d93dff136653811",
     str(
@@ -231,6 +235,8 @@ def child_environment():
         "CLOUDSDK_CORE_DISABLE_FILE_LOGGING": "1",
         "CLOUDSDK_COMPONENT_MANAGER_DISABLE_UPDATE_CHECK": "1",
         "CLOUDSDK_CORE_DISABLE_PROMPTS": "1",
+        "CLOUDSDK_PYTHON": str(SDK_PYTHON),
+        "CLOUDSDK_PYTHON_ARGS": "-S",
     }
 
 
