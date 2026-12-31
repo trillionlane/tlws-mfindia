@@ -6,12 +6,55 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
 import time
 
-# Resolve this reviewed checkout ahead of ambient/editable package paths.
+# Validate repository import roots using stdlib only, before capture dependencies.
 _REPO = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(_REPO / "scripts"), str(_REPO / "src")]
+
+
+def trusted_import_roots():
+    roots = (_REPO / "src", _REPO / "scripts")
+    try:
+        tracked = set(
+            subprocess.check_output(
+                ["/usr/bin/git", "-C", str(_REPO), "ls-files", "-z", "--", "src", "scripts"],
+                timeout=10,
+            )
+            .decode()
+            .split("\0")
+        )
+        subprocess.run(
+            ["/usr/bin/git", "-C", str(_REPO), "diff", "--quiet", "HEAD", "--", "src", "scripts"],
+            check=True,
+            timeout=10,
+        )
+        for root in roots:
+            if root.is_symlink() or root.resolve() != root:
+                raise ValueError("root")
+            for path in root.rglob("*"):
+                if path.is_symlink() or (
+                    path.is_file()
+                    and path.suffix in {".py", ".pyc", ".so", ".pyd"}
+                    and "__pycache__" not in path.parts
+                    and str(path.relative_to(_REPO)) not in tracked
+                ):
+                    raise ValueError("shadow")
+        for name, module in tuple(sys.modules.items()):
+            if name == "mfdataindia" or name.startswith("mfdataindia."):
+                origin = getattr(module, "__file__", None)
+                if not origin or not Path(origin).resolve().is_relative_to(roots[0]):
+                    raise ValueError("preloaded")
+    except Exception:
+        raise SystemExit("STOP_CAPTURE_UNTRUSTED_IMPORT_ROOT") from None
+    # The package root precedes scripts; no ambient/editable root can shadow it.
+    sys.dont_write_bytecode = True
+    sys.pycache_prefix = "/dev/null"  # Never load repository bytecode caches.
+    sys.path[:0] = [str(root) for root in roots]
+
+
+trusted_import_roots()
 import tagging_systemwide_capture_bridge as bridge  # noqa: E402
 import tagging_systemwide_production_adapters as native  # noqa: E402
 from mfdataindia.enrichment import factsheet_vertex_dev as dev  # noqa: E402

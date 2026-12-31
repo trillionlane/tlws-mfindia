@@ -416,3 +416,76 @@ def test_source_binding_rejects_dirty_tracked_source(monkeypatch):
     with pytest.raises(ValueError, match="CAPTURE_SOURCE_DIRTY"):
         entry.source_binding()
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("shadow", ["scripts/mfdataindia/__init__.py", "src/forged.py"])
+def test_shadow_import_stops_before_dependency_side_effect_or_auth(tmp_path, shadow):
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "src").mkdir()
+    launcher = repo / "scripts/capture_tagging_systemwide_readonly_once.py"
+    launcher.write_bytes(Path(entry.__file__).read_bytes())
+    subprocess.run(["/usr/bin/git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["/usr/bin/git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(
+        [
+            "/usr/bin/git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+        check=True,
+    )
+    sentinel = tmp_path / "IMPORT_OR_AUTH_EXECUTED"
+    evil = repo / shadow
+    evil.parent.mkdir(parents=True, exist_ok=True)
+    evil.write_text(f"from pathlib import Path\nPath({str(sentinel)!r}).touch()\n")
+    result = subprocess.run(
+        [sys.executable, str(launcher), "--capture-read-only"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode != 0
+    assert result.stderr.strip() == "STOP_CAPTURE_UNTRUSTED_IMPORT_ROOT"
+    assert not sentinel.exists()
+
+
+def test_tracked_dependency_edit_stops_before_import(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "src").mkdir()
+    launcher = repo / "scripts/capture_tagging_systemwide_readonly_once.py"
+    launcher.write_bytes(Path(entry.__file__).read_bytes())
+    dependency = repo / "scripts/tagging_systemwide_capture_bridge.py"
+    dependency.write_text("raise RuntimeError('DEPENDENCY_EXECUTED')\n")
+    subprocess.run(["/usr/bin/git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["/usr/bin/git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(
+        [
+            "/usr/bin/git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+        check=True,
+    )
+    dependency.write_text("raise RuntimeError('MODIFIED_EXECUTED')\n")
+    result = subprocess.run(
+        [sys.executable, str(launcher)], capture_output=True, text=True, timeout=15
+    )
+    assert result.returncode != 0
+    assert result.stderr.strip() == "STOP_CAPTURE_UNTRUSTED_IMPORT_ROOT"
