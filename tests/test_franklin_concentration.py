@@ -67,3 +67,46 @@ def test_unenrolled_page_or_family_never_certifies():
         ("family_id", "other"),
     ]:
         assert not f.verify(text().encode(), **dict(kw, **{key: value}))
+
+
+def test_unknown_denominator_never_supports_tag_and_other_field_survives():
+    from copy import deepcopy
+    from mfdataindia.tagging import systemwide_runtime as runtime
+
+    observation = f._layout(text())[0]
+    assert observation["value"] == "40.00"
+    assert observation["reporting_date"] == "2025-12-31"
+    assert observation["denominator"] is None
+    assert observation["status"] == "held-denominator"
+    assert not observation["field_certified"] and not observation["publication_permitted"]
+    validated = {
+        "rows": [
+            {
+                "code": 101,
+                "plan_type": "DIRECT",
+                "family_id": "synthetic",
+                "fields": {field: {"state": "SOURCE"} for field in runtime.FIELDS},
+            }
+        ],
+        "reuse": {},
+        "reuse_sha256": "a" * 64,
+    }
+    matrix = runtime.matrix(validated)
+    matrix[101]["fields"]["benchmark_tiers"]["status"] = "CANDIDATE_SOURCE_FACTS"
+    independent = deepcopy(matrix[101]["fields"]["benchmark_tiers"])
+    page = {"codes": [101]}
+    runtime.merge_fields(
+        matrix,
+        page,
+        {
+            "portfolio_concentration": {
+                "status": "held",
+                "facts": [],
+                "reason": observation["hold_reason"],
+            }
+        },
+        "synthetic-page",
+    )
+    assert matrix[101]["fields"]["portfolio_concentration"]["status"] != "CANDIDATE_SOURCE_FACTS"
+    assert not matrix[101]["fields"]["portfolio_concentration"]["facts"]
+    assert matrix[101]["fields"]["benchmark_tiers"] == independent

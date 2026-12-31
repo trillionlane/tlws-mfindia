@@ -49,8 +49,10 @@ def _layout(text):
             "publisher_edition": None,
             "quote": row,
             "column_index": 3,
-            "denominator": "explicit Top 10 Holdings % in target scheme column",
-            "status": "candidate",
+            "denominator": None,
+            "hold_reason": "DENOMINATOR_UNRESOLVED",
+            "field_certified": False,
+            "status": "held-denominator",
             "publication_permitted": False,
         }
     ]
