@@ -1,0 +1,342 @@
+"""Real adapter/CLI fault tests, entirely provider-free and synthetic."""
+
+from contextlib import contextmanager
+from datetime import datetime
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from types import SimpleNamespace
+from urllib.parse import unquote
+
+import pytest
+
+from mfdataindia.enrichment import factsheet_tagging_batch_worker as worker
+from mfdataindia.tagging import systemwide_runtime as runtime
+from test_tagging_systemwide_runtime import fixture, NOW
+
+
+class Raw(io.BytesIO):
+    def read(self, n=-1, **kwargs):
+        return super().read(n)
+
+
+class Response:
+    def __init__(self, status, body):
+        self.status_code, self.raw = status, Raw(body)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return None
+
+
+class HTTP:
+    def __init__(self, ready_raw, pack_raw, profile, fault=None):
+        self.ready_raw, self.pack_raw, self.profile = ready_raw, pack_raw, profile
+        self.fault, self.calls, self.objects, self.closed = fault, [], {}, False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.closed = True
+
+    def get(self, url, **kw):
+        self.calls.append(("GET", url, kw))
+        assert kw["allow_redirects"] is False and kw["stream"] is True
+        name = unquote(url.rsplit("/o/", 1)[1])
+        suffix = name.removeprefix(self.profile["prefix"])
+        raw = self.ready_raw if suffix == "binding/runtime.json" else self.pack_raw
+        if kw["params"].get("alt") == "media":
+            if self.fault == "bad_media":
+                raw = b"x" * len(raw)
+            return Response(200, raw)
+        metadata = {
+            "bucket": self.profile["bucket"],
+            "name": name,
+            "generation": kw["params"]["generation"],
+            "size": str(len(raw)),
+            "temporaryHold": True,
+        }
+        if self.fault == "no_hold":
+            metadata["temporaryHold"] = False
+        if self.fault == "wrong_generation":
+            metadata["generation"] = "98765"
+        if self.fault == "wrong_size":
+            metadata["size"] = "1"
+        if self.fault == "metadata_bound":
+            return Response(200, b"x" * 16385)
+        return Response(200, runtime.canonical(metadata))
+
+    def post(self, url, **kw):
+        self.calls.append(("POST", url, kw))
+        assert not kw["allow_redirects"] and kw["stream"]
+        if url.startswith("https://storage.googleapis.com/upload/"):
+            assert kw["params"] == {"uploadType": "multipart", "ifGenerationMatch": "0"}
+            meta_raw, tail = kw["data"].split(b"\r\n\r\n", 1)[1].split(b"\r\n--", 1)
+            meta = runtime.decode(meta_raw)
+            raw = tail.split(b"\r\n\r\n", 1)[1].rsplit(b"\r\n--", 1)[0]
+            if meta["name"] in self.objects:
+                return Response(412, b"{}")
+            self.objects[meta["name"]] = raw
+            if self.fault == "storage_timeout":
+                raise TimeoutError("possibly committed")
+            value = dict(
+                meta,
+                bucket=self.profile["bucket"],
+                size=str(len(raw)),
+                generation=str(10000 + len(self.objects)),
+                crc32c=worker.crc32c(raw),
+            )
+            if self.fault == "wrong_checksum":
+                value["crc32c"] = worker.crc32c(b"x" * len(raw))
+            if self.fault == "missing_checksum":
+                value.pop("crc32c")
+            if self.fault == "storage_bad_ack":
+                value["temporaryHold"] = False
+            return Response(200, runtime.canonical(value))
+        assert url in {runtime.ENDPOINT + ":countTokens", runtime.ENDPOINT + ":generateContent"}
+        assert len(kw["data"]) <= 65536
+        if self.fault == "provider_timeout":
+            raise TimeoutError("unknown provider")
+        value = (
+            {"totalTokens": 100}
+            if url.endswith(":countTokens")
+            else {
+                "modelVersion": runtime.MODEL,
+                "usageMetadata": {
+                    "promptTokenCount": 110,
+                    "candidatesTokenCount": 20,
+                    "thoughtsTokenCount": 2,
+                },
+                "candidates": [
+                    {
+                        "finishReason": "STOP",
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": json.dumps(
+                                        {
+                                            "stated_portfolio_construction": {
+                                                "status": "held",
+                                                "facts": [],
+                                            }
+                                        }
+                                    )
+                                }
+                            ]
+                        },
+                    }
+                ],
+            }
+        )
+        return Response(200, runtime.canonical(value))
+
+
+def environment(profile):
+    return {
+        "CLOUD_RUN_JOB": profile["job"],
+        "CLOUD_RUN_EXECUTION": profile["job"] + "-abc12",
+        "CLOUD_RUN_TASK_INDEX": "0",
+        "CLOUD_RUN_TASK_ATTEMPT": "0",
+        "CLOUD_RUN_TASK_COUNT": "1",
+        "DEPLOYMENT_GIT_SHA": profile["runtime_source_commit"],
+        "MFDATA_VERTEX_IMAGE": profile["image"],
+    }
+
+
+def setup(monkeypatch, fault=None, wrong_identity=False, mutate=None):
+    ready, raw, profile, _, pack_raw = fixture()
+    if mutate:
+        mutate(ready)
+        raw = runtime.canonical(ready)
+        profile["ready_sha256"] = runtime.sha(raw)
+    http = HTTP(raw, pack_raw, profile, fault)
+    monkeypatch.setattr(worker, "ENROLLED_PROFILE", profile)
+    monkeypatch.setattr(worker, "session", lambda: http)
+    events = []
+
+    @contextmanager
+    def wall(seconds, context):
+        assert seconds == 1500
+        events.append("wall")
+        yield
+
+    monkeypatch.setattr(worker.dev, "process_wall", wall)
+
+    def access(session):
+        assert session is http and events == ["wall"]
+        events.append("auth")
+        return SimpleNamespace(
+            email="wrong" if wrong_identity else profile["identity"],
+            token="synthetic-no-real-token",
+        )
+
+    monkeypatch.setattr(worker.runner, "attached_access", access)
+
+    class ClockDate(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+
+    monkeypatch.setattr(worker, "datetime", ClockDate)
+    return profile, raw, http, events
+
+
+def test_actual_bootstrap_closes_session_and_uses_one_hard_wall(monkeypatch):
+    profile, raw, http, events = setup(monkeypatch)
+    result = worker.bootstrap("999", len(raw), runtime.sha(raw), environment(profile))
+    assert result["state"] == "COMPLETE_PRIVATE_DISPOSITIONS" and result["terminal_retained"]
+    assert http.closed and events == ["wall", "auth"]
+    gets = [x for x in http.calls if x[0] == "GET"]
+    assert len(gets) == 4
+    posts = [x for x in http.calls if x[0] == "POST"]
+    assert len(posts) == 12  # ten ledger+two provider
+    assert all("alt" not in x[2]["params"] for x in [gets[0], gets[2]])
+    assert [x[2]["params"]["generation"] for x in gets] == ["999", "999", "123", "123"]
+    serialized = json.dumps(result)
+    assert "synthetic-no-real-token" not in serialized and "Quality" not in serialized
+
+
+@pytest.mark.parametrize(
+    "fault", ["no_hold", "wrong_generation", "wrong_size", "metadata_bound", "bad_media"]
+)
+def test_real_read_adapter_failure_has_no_ledger_or_provider(monkeypatch, fault):
+    profile, raw, http, _ = setup(monkeypatch, fault)
+    result = worker.bootstrap("999", len(raw), runtime.sha(raw), environment(profile))
+    assert result["state"] == "INCOMPLETE_INSPECT_ONLY" and not [
+        x for x in http.calls if x[0] == "POST"
+    ]
+    assert http.closed
+    if fault != "bad_media":
+        assert len(http.calls) == 1
+
+
+def test_wrong_attached_identity_stops_before_any_storage(monkeypatch):
+    profile, raw, http, _ = setup(monkeypatch, wrong_identity=True)
+    assert (
+        worker.bootstrap("999", len(raw), runtime.sha(raw), environment(profile))["state"]
+        == "INCOMPLETE_INSPECT_ONLY"
+    )
+    assert not http.calls
+
+
+@pytest.mark.parametrize("fault", ["storage_timeout", "storage_bad_ack", "provider_timeout"])
+def test_unknown_effect_is_spent_and_cannot_silently_replay(monkeypatch, fault):
+    profile, raw, http, _ = setup(monkeypatch, fault)
+    result = worker.bootstrap("999", len(raw), runtime.sha(raw), environment(profile))
+    assert result["state"] == "INCOMPLETE" and not result["terminal_retained"]
+    before = len([x for x in http.calls if x[0] == "POST" and x[1].startswith(runtime.ENDPOINT)])
+    worker.bootstrap("999", len(raw), runtime.sha(raw), environment(profile))
+    after = len([x for x in http.calls if x[0] == "POST" and x[1].startswith(runtime.ENDPOINT)])
+    assert before == after
+
+
+def test_actual_create_only_adapter_cap_and_failed_attempt_count(monkeypatch):
+    profile, raw, http, _ = setup(monkeypatch)
+    cloud = worker.Cloud(
+        SimpleNamespace(email=profile["identity"], token="synthetic"), http, profile
+    )
+    key = "a" * 64
+    ledger = worker.Ledger(cloud, [key])
+    for name in sorted(runtime.ledger_names([key])):
+        ledger.create(name, b"{}")
+    assert ledger.attempts == 10
+    ledger.allowed.add("extra-test-only")
+    before = len(http.calls)
+    with pytest.raises(ValueError):
+        ledger.create("extra-test-only", b"{}")
+    assert len(http.calls) == before and ledger.attempts == 10
+    bad = HTTP(raw, b"{}", profile, "storage_timeout")
+    ledger = worker.Ledger(
+        worker.Cloud(SimpleNamespace(email=profile["identity"], token="synthetic"), bad, profile),
+        [key],
+    )
+    with pytest.raises(TimeoutError):
+        ledger.create("operation.json", b"{}")
+    with pytest.raises(ValueError):
+        ledger.create("operation.json", b"{}")
+    assert ledger.attempts == 1 and len(bad.calls) == 1
+
+
+def test_installed_runtime_byte_drift_stops_before_pack_read(monkeypatch):
+    def mutate(r):
+        r["runtime_blobs"]["tagging/systemwide_runtime.py"] = "0" * 64
+        r["qualification"]["runtime_blobs_sha256"] = runtime.sha(
+            runtime.canonical(r["runtime_blobs"])
+        )
+
+    profile, raw, http, _ = setup(monkeypatch, mutate=mutate)
+    result = worker.bootstrap("999", len(raw), runtime.sha(raw), environment(profile))
+    assert result["state"] == "INCOMPLETE_INSPECT_ONLY" and len(http.calls) == 2
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"CLOUD_RUN_TASK_ATTEMPT": "1"},
+        {"CLOUD_RUN_TASK_COUNT": "2"},
+        {"CLOUD_RUN_JOB": "tlws-mf-tags-pilot-dev-b"},
+        {"GOOGLE_APPLICATION_CREDENTIALS": "forbidden"},
+        {"DEPLOYMENT_GIT_SHA": "0" * 40},
+    ],
+)
+def test_task_old_job_or_credential_spoof_stops_before_auth(monkeypatch, patch):
+    profile, raw, http, events = setup(monkeypatch)
+    assert (
+        worker.bootstrap("999", len(raw), runtime.sha(raw), dict(environment(profile), **patch))[
+            "state"
+        ]
+        == "PREFLIGHT_REJECTED"
+    )
+    assert not http.calls and not events
+
+
+def test_executable_cli_is_unarmed_even_with_caller_hash_and_env():
+    assert worker.ENROLLED_PROFILE is None
+    env = dict(
+        os.environ,
+        PYTHONPATH=str(Path(worker.__file__).resolve().parents[2]),
+        PYTHONDONTWRITEBYTECODE="1",
+        T8_READY_APPROVED="true",
+    )
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "mfdataindia.enrichment.factsheet_tagging_batch_worker",
+            "--binding-generation",
+            "999",
+            "--binding-size",
+            "100",
+            "--approved-binding-sha256",
+            "a" * 64,
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert (
+        completed.returncode == 1 and json.loads(completed.stdout)["state"] == "PREFLIGHT_REJECTED"
+    )
+    assert not completed.stderr
+
+
+@pytest.mark.parametrize("fault", ["wrong_checksum", "missing_checksum"])
+def test_provider_checksum_required_before_next_call(monkeypatch, fault):
+    profile, raw, http, _ = setup(monkeypatch, fault)
+    result = worker.bootstrap("999", len(raw), runtime.sha(raw), environment(profile))
+    assert result["state"] == "INCOMPLETE"
+    assert not result["terminal_retained"]
+    assert not [c for c in http.calls if c[1].startswith(runtime.ENDPOINT)]
+    assert len(http.objects) == 1
+
+
+def test_crc32c_independent_standard_vector():
+    assert worker.crc32c(b"123456789") == "4waSgw=="
+    assert worker.crc32c(b"") == "AAAAAA=="
