@@ -1992,3 +1992,440 @@ def test_private_catalogue_diagnostic_receipt_has_no_raw_exception(
         category if category in native.DB_SQL_CATEGORIES else "unknown"
     )
     assert b"PRIVATE_" not in raw
+
+
+def status_fixture(mode="exact176"):
+    from mfdataindia.tagging import current_status as status
+
+    base_db, original_api = DB(), API()
+    state = {"dataset_version": 176, "nav_last": "2026-12-30", "source_content_hash": "a" * 64}
+    stats = dict(
+        state,
+        dataset_refreshed_at="2026-12-31T10:00:00Z",
+        nav_first="2010-01-01",
+        nav_rows=100,
+        schemes_total=2,
+    )
+    metadata = {
+        "snapshot_id": original_api.snapshot,
+        "published_funds": 2,
+        "policy_version": a.policy.VERSION,
+    }
+    docs = [
+        {"code": fund["code"], "dimension": doc["dimension"], "document": deepcopy(doc)}
+        for fund in original_api.funds
+        for doc in fund["assessments"]
+    ]
+    docs.sort(key=lambda x: (x["code"], x["dimension"]))
+    raw = b"".join(r.canonical(x) + b"\n" for x in docs)
+    expected = {
+        "authority_sha256": "a" * 64,
+        "tags_sha256": "b" * 64,
+        "census": {
+            "state": state,
+            "catalogue": base_db.read(a.source_evidence.CATALOGUE_SQL, 50001),
+            "families": base_db.read(a.source_evidence.FAMILY_SQL, 50001),
+        },
+        "stats": stats,
+        "metadata": metadata,
+        "tag_rows": len(docs),
+        "tag_digest": r.sha(raw),
+        "tag_bytes": len(raw),
+    }
+
+    class StatusDB(DB):
+        def __init__(self):
+            super().__init__()
+            self.state = deepcopy(state)
+            self.statuses = [
+                {"code": 101, "is_active": False, "is_defunct": False},
+                {"code": 102, "is_active": True, "is_defunct": False},
+            ]
+            self.tags = deepcopy(docs)
+            self.tag_calls = self.tag_closed = 0
+            self.fault = None
+
+        def read(self, sql, bound):
+            self.calls.append(sql)
+            if sql == a.REVISION_SQL:
+                return [deepcopy(self.state)]
+            if sql == status.STATUS_SQL:
+                return deepcopy(self.statuses)
+            if sql == a.source_evidence.CATALOGUE_SQL and self.fault == "catalogue":
+                return []
+            if sql == a.source_evidence.FAMILY_SQL and self.fault == "family":
+                return []
+            return base_db.read(sql, bound)
+
+        @contextmanager
+        def tag_projection(self):
+            self.tag_calls += 1
+            try:
+                if self.fault == "denied":
+                    raise native.psycopg.errors.InsufficientPrivilege("PRIVATE_DB_SENTINEL")
+                if self.fault == "timeout":
+                    raise native.psycopg.errors.QueryCanceled("PRIVATE_DB_SENTINEL")
+                yield iter(self.tags)
+            finally:
+                self.tag_closed += 1
+
+    class StatusAPI(API):
+        def __init__(self):
+            super().__init__()
+            self.stats = deepcopy(stats)
+            self.meta = deepcopy(metadata)
+            self.fault = None
+
+        def get(self, path, params, **bounds):
+            assert (
+                path in a.ROUTES[:2]
+                and params == {}
+                and bounds == {"max_bytes": 2000000, "timeout": 30}
+            )
+            self.calls.append((path, params))
+            value = deepcopy(self.stats if path == a.ROUTES[0] else self.meta)
+            if self.fault == "after" and len(self.calls) > 2:
+                value["PRIVATE_DRIFT"] = True
+            return r.canonical(value)
+
+    db, api = StatusDB(), StatusAPI()
+    if mode == "nav-equivalence":
+        db.state.update(dataset_version=177, nav_last="2026-12-31")
+        api.stats.update(
+            dataset_version=177,
+            nav_last="2026-12-31",
+            nav_rows=101,
+            dataset_refreshed_at="2026-12-31T20:00:00Z",
+        )
+    profile = {"db_transport": db.attest(), "api_transport": api.attest()}
+    return status, expected, db, api, profile
+
+
+@pytest.mark.parametrize("mode", ["exact176", "nav-equivalence"])
+def test_status_two_explicit_modes_preserve_all_plan_inactive_rows(mode):
+    status, expected, db, api, profile = status_fixture(mode)
+    raw, receipt = status.capture(
+        db, api, expected, mode, profile, started=0, monotonic=lambda: 1, context={}
+    )
+    assert receipt["counts"] == {
+        "canonical_codes": 2,
+        "nondefunct": 2,
+        "active_nondefunct": 1,
+        "inactive_nondefunct": 1,
+        "defunct": 0,
+    }
+    assert r.decode(raw)["rows"][0]["is_active"] is False
+    assert db.tag_calls == (1 if mode == "nav-equivalence" else 0)
+    assert db.tag_closed == db.tag_calls and db.connections == db.rollbacks == 1
+    assert len(api.calls) == 4 and not receipt["paid_execution_authorized"]
+    if mode == "exact176":
+        assert (
+            a.source_evidence.CATALOGUE_SQL not in db.calls
+            and a.source_evidence.FAMILY_SQL not in db.calls
+        )
+        assert receipt["tag_projection_proof"] is None
+    else:
+        assert receipt["tag_projection_proof"]["sha256"] == expected["tag_digest"]
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["missing", "duplicate", "extra", "order", "null", "int-bool", "bool-code", "unknown-key"],
+)
+def test_status_projection_complete_and_exact_typed_flags(fault):
+    status, expected, db, api, profile = status_fixture()
+    if fault == "missing":
+        db.statuses.pop()
+    elif fault == "duplicate":
+        db.statuses[1] = deepcopy(db.statuses[0])
+    elif fault == "extra":
+        db.statuses.append({"code": 103, "is_active": True, "is_defunct": False})
+    elif fault == "order":
+        db.statuses.reverse()
+    elif fault == "null":
+        db.statuses[0]["is_defunct"] = None
+    elif fault == "int-bool":
+        db.statuses[0]["is_active"] = 1
+    elif fault == "bool-code":
+        db.statuses[0]["code"] = True
+    else:
+        db.statuses[0]["raw_error"] = "PRIVATE_SENTINEL"
+    with pytest.raises(ValueError):
+        status.capture(
+            db, api, expected, "exact176", profile, started=0, monotonic=lambda: 1, context={}
+        )
+    assert db.rollbacks == 1 and db.tag_calls == 0
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "catalogue",
+        "family",
+        "metadata",
+        "api-after",
+        "wrong-version",
+        "wrong-source",
+        "tag-value",
+        "tag-snapshot",
+        "tag-order",
+        "tag-duplicate",
+        "tag-missing",
+        "tag-extra",
+        "denied",
+        "timeout",
+    ],
+)
+def test_nav_equivalence_rejects_drift_and_never_falls_back(fault):
+    status, expected, db, api, profile = status_fixture("nav-equivalence")
+    if fault in {"catalogue", "family", "denied", "timeout"}:
+        db.fault = fault
+    elif fault == "metadata":
+        api.meta["snapshot_id"] = "b" * 64
+    elif fault == "api-after":
+        api.fault = "after"
+    elif fault == "wrong-version":
+        db.state["dataset_version"] = 176
+    elif fault == "wrong-source":
+        db.state["source_content_hash"] = "c" * 64
+    elif fault == "tag-value":
+        db.tags[0]["document"]["reason"] = "PRIVATE_TAMPER"
+    elif fault == "tag-snapshot":
+        db.tags[0]["document"]["snapshot_id"] = "c" * 64
+    elif fault == "tag-order":
+        db.tags.reverse()
+    elif fault == "tag-duplicate":
+        db.tags[1] = deepcopy(db.tags[0])
+    elif fault == "tag-missing":
+        db.tags.pop()
+    else:
+        db.tags.append(deepcopy(db.tags[-1]))
+    with pytest.raises((ValueError, native.psycopg.Error)):
+        status.capture(
+            db,
+            api,
+            expected,
+            "nav-equivalence",
+            profile,
+            started=0,
+            monotonic=lambda: 1,
+            context={},
+        )
+    assert db.connections <= 1 and db.tag_calls <= 1 and len(api.calls) <= 4
+
+
+def test_status_exact_revision_drift_and_mode_missing_stop_before_db():
+    status, expected, db, api, profile = status_fixture("nav-equivalence")
+    with pytest.raises(ValueError, match="STATUS_EXACT_REVISION"):
+        status.capture(
+            db, api, expected, "exact176", profile, started=0, monotonic=lambda: 1, context={}
+        )
+    assert db.connections == 0
+    api.calls.clear()
+    with pytest.raises(ValueError, match="STATUS_MODE"):
+        status.capture(db, api, expected, None, profile, started=0, monotonic=lambda: 1, context={})
+    assert not api.calls and db.connections == 0
+
+
+def test_status_flags_scale_14611_and_booleans_do_not_filter_active():
+    from mfdataindia.tagging import current_status as status
+
+    codes = list(range(1, 14612))
+    rows = [{"code": c, "is_active": c % 2 == 0, "is_defunct": c % 17 == 0} for c in codes]
+    assert len(status.flags(rows, codes)) == 14611
+    rows[-1]["is_defunct"] = 0
+    with pytest.raises(ValueError):
+        status.flags(rows, codes)
+
+
+@pytest.mark.parametrize(
+    "fault", [None, "oversized", "null", "extra-oversized", "batch", "denial", "timeout"]
+)
+def test_native_stream_query_keeps_all_rows_visible_and_closes(monkeypatch, fault):
+    from mfdataindia.tagging import current_status as status
+
+    assert (
+        "WHERE" not in status.TAG_SQL
+        and "CASE WHEN octet_length(document::text)<=4096" in status.TAG_SQL
+    )
+    assert "LIMIT 292221" in status.TAG_SQL
+    _, _, db, _, _ = status_fixture()
+    rows = [dict(x, document_bytes=len(r.canonical(x["document"]))) for x in db.tags]
+    events = []
+    owner = SimpleNamespace(substage="", read_phase="", sql_category="unknown")
+    if fault == "oversized":
+        rows[0].update(document_bytes=4097, document=None)
+    if fault == "null":
+        rows[0].update(document_bytes=None, document=None)
+    if fault == "extra-oversized":
+        monkeypatch.setattr(status, "TAG_ROWS", len(rows))
+        rows.append({"code": 999, "dimension": "amc", "document_bytes": 99999, "document": None})
+
+    class Cursor:
+        def __enter__(self):
+            events.append("open")
+            return self
+
+        def __exit__(self, *args):
+            events.append("closed")
+
+        def execute(self, sql):
+            assert sql == status.TAG_SQL
+            events.append("execute")
+            if fault == "denial":
+                raise native.psycopg.errors.InsufficientPrivilege("PRIVATE_SQL_SENTINEL")
+
+        def fetchmany(self, size):
+            assert size == 512
+            events.append("fetch")
+            if fault == "timeout":
+                raise native.psycopg.errors.QueryCanceled("PRIVATE_SQL_SENTINEL")
+            if fault == "batch":
+                return [{}] * (size + 1)
+            result = rows[:size]
+            del rows[:size]
+            return result
+
+    class Conn:
+        def cursor(self, **kwargs):
+            assert kwargs == {
+                "name": "mfdata_t8_status_tags",
+                "row_factory": native.dict_row,
+                "withhold": False,
+            }
+            return Cursor()
+
+    conn = native.ReaderConnection(Conn(), owner)
+    if fault:
+        with pytest.raises((ValueError, native.psycopg.Error)):
+            with conn.tag_projection() as stream:
+                list(stream)
+    else:
+        with conn.tag_projection() as stream:
+            assert len(list(stream)) == 40
+    assert events.count("execute") == 1 and events[-1] == "closed"
+    if fault == "denial":
+        assert owner.sql_category == "insufficient-privilege"
+    if fault == "timeout":
+        assert owner.sql_category == "query-cancelled"
+
+
+@pytest.mark.parametrize("fault", [None, "private-error", "fixed-error", "final-controls"])
+def test_status_entry_retains_private_receipt_or_fixed_stop(monkeypatch, tmp_path, fault):
+    from mfdataindia.tagging import current_status as status
+
+    output, *_ = fixture(monkeypatch, tmp_path)
+
+    class StatusBridge(b.CaptureBridge):
+        def __enter__(self):
+            assert (output / "STATUS_INTENT.json").exists()
+            return self
+
+    monkeypatch.setattr(b, "CaptureBridge", StatusBridge)
+    expected = {
+        "authority_sha256": "a" * 64,
+        "serving": {"uid": "current-service", "revision": "current"},
+    }
+    monkeypatch.setattr(status, "baseline", lambda: deepcopy(expected))
+    fake_db = SimpleNamespace(substage="status-query", read_phase="fetch", sql_category="unknown")
+    monkeypatch.setattr(native, "LocalDB", lambda *args: fake_db)
+
+    def capture(db, api, baseline, mode, profile, **kwargs):
+        assert native.CAPTURE_PROFILE is profile and mode == "exact176"
+        if fault == "private-error":
+            kwargs["context"]["stage"] = "PRIVATE_STAGE_SENTINEL"
+            raise ValueError("PRIVATE_PASSWORD_SENTINEL")
+        if fault == "fixed-error":
+            kwargs["context"]["stage"] = "status-flags"
+            raise ValueError("STATUS_ROW")
+        if fault == "final-controls":
+            api.control_checks = lambda: {"changed": True}
+        raw = r.canonical({"rows": [{"code": 101, "is_active": False, "is_defunct": False}]})
+        return raw, {"status_sha256": r.sha(raw), "paid_execution_authorized": False}
+
+    monkeypatch.setattr(status, "capture", capture)
+    if fault:
+        with pytest.raises(ValueError):
+            entry.capture_status(output, "exact176")
+        raw = (output / "STATUS_STOP.json").read_bytes()
+        value = r.decode(raw)
+        assert b"PRIVATE_" not in raw and not (output / "STATUS_AUTHORITY.private.json").exists()
+        assert value["reason"] == (
+            "STATUS_ROW"
+            if fault == "fixed-error"
+            else "STATUS_FINAL_CONTROL_DRIFT"
+            if fault == "final-controls"
+            else "unknown"
+        )
+    else:
+        receipt = entry.capture_status(output, "exact176")
+        assert receipt["read_only"] and not receipt["tag_body_files_created"]
+        for p in output.iterdir():
+            assert p.stat().st_mode & 0o777 == 0o600
+        with pytest.raises(FileExistsError):
+            entry.capture_status(output, "exact176")
+    assert native.CAPTURE_PROFILE is None
+
+
+def test_status_imported_main_missing_mode_and_no_call_defaults(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        entry, "_activate_cli", lambda: pytest.fail("must not activate without explicit mode")
+    )
+    assert entry.main([]) == 0
+    assert entry.main(["--capture-status-read-only", "--output", str(tmp_path)]) == 1
+    assert (
+        entry.main(["--capture-read-only", "--status-mode", "exact176", "--output", str(tmp_path)])
+        == 1
+    )
+
+
+def test_status_native_closed_query_and_invalid_bound():
+    from mfdataindia.tagging import current_status as status
+
+    calls = []
+
+    class Conn:
+        def execute(self, sql):
+            calls.append(sql)
+            return self
+
+        def fetchmany(self, n):
+            return []
+
+    conn = native.ReaderConnection(Conn())
+    assert conn.read(status.STATUS_SQL, 50001) == []
+    for sql, bound in [
+        (status.TAG_SQL, 292220),
+        (status.STATUS_SQL, True),
+        (status.STATUS_SQL, 50002),
+        ("SELECT is_defunct FROM mf.funds", 2),
+    ]:
+        with pytest.raises(ValueError):
+            conn.read(sql, bound)
+    assert calls == [status.STATUS_SQL]
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("nav_rows", True),
+        ("nav_last", "PRIVATE_NOT_A_DATE"),
+        ("dataset_refreshed_at", "PRIVATE_TOKEN_SENTINEL"),
+        ("dataset_version", True),
+    ],
+)
+def test_status_nav_envelope_is_typed_not_a_blanket_ignored_field(key, value):
+    status, expected, db, api, profile = status_fixture("nav-equivalence")
+    api.stats[key] = value
+    with pytest.raises(ValueError, match="STATUS_NAV_METADATA"):
+        status.capture(
+            db,
+            api,
+            expected,
+            "nav-equivalence",
+            profile,
+            started=0,
+            monotonic=lambda: 1,
+            context={},
+        )
+    assert db.connections == 0

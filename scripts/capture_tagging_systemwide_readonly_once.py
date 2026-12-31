@@ -125,7 +125,8 @@ ARTIFACTS = Path("/Users/deviojha/projects/codex/artifacts")
 WALL = 1800
 INTERPRETER_SHA = "55ac11267b0d0add99bc7618c16cc9a4670c5e08355d4e6507205846029ee22c"
 LIBRARIES = {
-    "scripts/tagging_systemwide_production_adapters.py": "2eaaf2d75a84f107dca259cbabd70819863d3a95dfa8641a083c5e855d8d4a4c",
+    "src/mfdataindia/tagging/current_status.py": "d1141e1dc2af79b12e6330024cb8723712bfb73b244f4cbb95861ab52de17ef5",
+    "scripts/tagging_systemwide_production_adapters.py": "7e526b3fc32bd8f1a814831998fb0e18debe64aaa3deeef9bb95990d5aa0a603",
     "src/mfdataindia/tagging/run_authority.py": "bc762ce3d7617bd70baead911c2d3102e5b308ec21e44ba25336c77f32c7082c",
     "src/mfdataindia/tagging/policy.py": "f75a60e998c7e85a29eb4d3961cba304d99c4ba4b6f85d5ca3bdceafeaca0c94",
     "src/mfdataindia/tagging/source_evidence.py": "709e0f79d20fd3f7db22e7eb0acf97a40a588949a4ee9aa8ba913c516b0b2df7",
@@ -363,17 +364,154 @@ def capture(path):
             raise
 
 
+def capture_status(path, mode):
+    if not _CLI_READY:
+        raise ValueError("CAPTURE_CLI_ENTRY_REQUIRED")
+    status = native.status
+    r.require(mode in status.MODES, "STATUS_MODE")
+    context, started = {"stage": "source"}, time.monotonic()
+    api = db = None
+    entered = False
+    with dev.process_wall(WALL, context):
+        source = source_binding()
+        context["stage"] = "baseline"
+        baseline = status.baseline()
+        output_root(path)
+        context["stage"] = "intent"
+        a.store(
+            path,
+            "STATUS_INTENT.json",
+            r.canonical(
+                {
+                    "format": "mfdata-t8-status-intent-v1",
+                    "mode": mode,
+                    "source": source,
+                    "baseline_authority_sha256": baseline["authority_sha256"],
+                    "retry_permitted": False,
+                    "paid_execution_authorized": False,
+                }
+            ),
+            32768,
+        )
+        try:
+            r.require(
+                native.CAPTURE_PROFILE is None and a.ENROLLED_CAPTURE_PROFILE is None,
+                "CAPTURE_EXISTING_ENROLLMENT",
+            )
+            context["stage"] = "owned-bridge"
+            api = bridge.CaptureBridge()
+            with api:
+                entered = True
+                r.require(status.same(api.serving, baseline["serving"]), "STATUS_SERVING_DRIFT")
+                profile = {
+                    "db_transport": {
+                        "operator": native.ADMIN,
+                        "reader": "mfdata_verified_reader",
+                        "source_code_sha256": source["code_sha256"],
+                    },
+                    "api_transport": api.attest(),
+                }
+                native.CAPTURE_PROFILE = profile
+                try:
+                    context["stage"] = "local-db-construction"
+                    db = native.LocalDB(profile)
+                    raw, receipt = status.capture(
+                        db,
+                        api,
+                        baseline,
+                        mode,
+                        profile,
+                        started=started,
+                        monotonic=time.monotonic,
+                        context=context,
+                    )
+                    context["stage"] = "final-controls"
+                    r.require(
+                        status.same(api.control_checks(), api.controls)
+                        and status.same(api.attest(), profile["api_transport"]),
+                        "STATUS_FINAL_CONTROL_DRIFT",
+                    )
+                    context["stage"] = "final-source"
+                    r.require(
+                        source_binding() == source and time.monotonic() - started < WALL,
+                        "STATUS_FINAL_SOURCE_OR_WINDOW",
+                    )
+                finally:
+                    native.CAPTURE_PROFILE = None
+            context["stage"] = "private-status-receipt"
+            a.store(path, "STATUS.private.json", raw, 4194304)
+            receipt.update(
+                source=source,
+                completed_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                read_only=True,
+                tag_body_files_created=False,
+                retry_permitted=False,
+            )
+            a.store(path, "STATUS_AUTHORITY.private.json", r.canonical(receipt), 32768)
+            return receipt
+        except BaseException as error:
+            reason = error.args[0] if len(error.args) == 1 else None
+            a.store(
+                path,
+                "STATUS_STOP.json",
+                r.canonical(
+                    {
+                        "state": "INCOMPLETE_INSPECT_ONLY",
+                        "mode": mode,
+                        "stage": context["stage"]
+                        if context["stage"] in status.STAGES
+                        else "unknown",
+                        "reason": reason
+                        if type(reason) is str and reason in status.STOP_CODES
+                        else "unknown",
+                        "bridge_entered": entered,
+                        "bridge_substage": api.substage
+                        if type(getattr(api, "substage", None)) is str
+                        and api.substage in bridge.BRIDGE_SUBSTAGES
+                        else "unknown",
+                        "db_substage": db.substage
+                        if type(getattr(db, "substage", None)) is str
+                        and db.substage in native.DB_SUBSTAGES
+                        else "unknown",
+                        "db_read_phase": db.read_phase
+                        if type(getattr(db, "read_phase", None)) is str
+                        and db.read_phase in native.DB_READ_PHASES
+                        else "unknown",
+                        "db_sql_category": db.sql_category
+                        if type(getattr(db, "sql_category", None)) is str
+                        and db.sql_category in native.DB_SQL_CATEGORIES
+                        else "unknown",
+                        "retry_permitted": False,
+                        "paid_execution_authorized": False,
+                    }
+                ),
+                32768,
+            )
+            raise
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capture-read-only", action="store_true")
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--capture-read-only", action="store_true")
+    actions.add_argument("--capture-status-read-only", action="store_true")
+    parser.add_argument("--status-mode", choices=["exact176", "nav-equivalence"])
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
-    if not args.capture_read_only:
+    if not (args.capture_read_only or args.capture_status_read_only):
         print("CAPTURE_DEFAULT_NO_CALL")
         return 0
     try:
+        if args.capture_status_read_only and args.status_mode is None:
+            raise ValueError("STATUS_MODE_REQUIRED")
+        if args.capture_read_only and args.status_mode is not None:
+            raise ValueError("STATUS_MODE_SCOPE")
         _activate_cli()
         r.require(args.output is not None, "CAPTURE_OUTPUT_REQUIRED")
+        if args.capture_status_read_only:
+            capture_status(args.output, args.status_mode)
+            print("PRIVATE_STATUS_READ_ONLY_RETAINED_NO_PACK_OR_SPEND_AUTHORITY")
+            return 0
         capture(args.output)
         print("PRIVATE_READ_ONLY_CAPTURE_RETAINED_NO_PACK_OR_SPEND_AUTHORITY")
         return 0
