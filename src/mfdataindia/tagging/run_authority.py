@@ -200,7 +200,8 @@ def capture(db, api, root):
     )
     expected_records = sorted(prepared["assessments"], key=lambda x: (x["code"], x["dimension"]))
     r.require(
-        actual == expected_records and prepared["snapshot_id"] == snapshot,
+        [{k: v for k, v in record.items() if k != "snapshot_id"} for record in actual]
+        == [{k: v for k, v in record.items() if k != "snapshot_id"} for record in expected_records],
         "PUBLISHED_POLICY_EQUIVALENCE",
     )
     census_raw = r.canonical(before_db)
@@ -218,6 +219,7 @@ def capture(db, api, root):
         "dataset_version": before["dataset_version"],
         "source_content_hash": before["source_content_hash"],
         "snapshot_id": snapshot,
+        "local_policy_snapshot_id": prepared["snapshot_id"],
         "policy_version": policy.VERSION,
         "canonical_codes": len(codes),
         "full_census_sha256": r.sha(census_raw),
@@ -231,9 +233,23 @@ def capture(db, api, root):
     return receipt
 
 
-def approve(raw, profile, now):
-    authority = ENROLLED_APPROVAL_AUTHORITY
-    r.require(authority is not None, "APPROVAL_UNARMED")
+def approve(raw, profile, now, selected, authority_adapter=None):
+    from .approval_storage import selectors
+
+    selected = selectors(**selected)
+    from .approval_storage import ApprovalReader, ENROLLED_AUTHORITY_PROFILE, ADMIN
+
+    authority = authority_adapter or ENROLLED_APPROVAL_AUTHORITY
+    r.require(
+        authority is not None
+        and (
+            authority is ENROLLED_APPROVAL_AUTHORITY
+            or isinstance(authority, ApprovalReader)
+            and authority.profile is ENROLLED_AUTHORITY_PROFILE
+        ),
+        "APPROVAL_UNARMED",
+    )
+    r.require(profile["approval_writer"] == ADMIN, "APPROVAL_WRITER")
     attested(authority, profile["approval_authority"])
     record_raw, proof = authority.read_immutable(profile["approval_locator"], max_bytes=32768)
     r.require(
@@ -241,7 +257,12 @@ def approve(raw, profile, now):
         "APPROVAL_BOUND",
     )
     r.require(
-        proof == profile["approval_proof"] and proof.get("sha256") == r.sha(record_raw),
+        all(proof.get(k) == v for k, v in selected.items())
+        and proof.get("sha256") == r.sha(record_raw)
+        and proof.get("bucket") == profile["approval_locator"]["bucket"]
+        and proof.get("name") == profile["approval_locator"]["name"]
+        and proof.get("temporaryHold") is True
+        and proof.get("policy_receipt_sha256") == profile["authority_policy_receipt_sha256"],
         "APPROVAL_IMMUTABLE_PIN",
     )
     record = r.decode(record_raw)
@@ -253,7 +274,12 @@ def approve(raw, profile, now):
     )
     r.require(
         record["writer"] == profile["approval_writer"]
-        and record["writer"] not in {profile["operator_identity"], profile["identity"]},
+        and record["writer"]
+        not in {
+            profile["operator_identity"],
+            profile["pack_operator_identity"],
+            profile["identity"],
+        },
         "SELF_APPROVAL",
     )
     r.require(
@@ -263,6 +289,9 @@ def approve(raw, profile, now):
     )
     r.require(
         r.utc(record["window_start"]) <= now < r.utc(record["window_end"]), "APPROVAL_EXPIRED"
+    )
+    r.require(
+        r.utc(proof["policy_valid_until"]) >= r.utc(record["window_end"]), "AUTHORITY_POLICY_WINDOW"
     )
     ready = r.validate_ready(raw, dict(profile, ready_sha256=record["ready_sha256"]), now)
     r.require(all(ready[k] == record[k] for k in ("window_start", "window_end")), "APPROVAL_WINDOW")

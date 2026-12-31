@@ -137,6 +137,15 @@ class HTTP:
         return Response(200, runtime.canonical(value))
 
 
+def approval_args(profile):
+    pin = profile["approval_selectors"]
+    return dict(
+        approval_generation=pin["generation"],
+        approval_size=pin["size"],
+        approval_digest=pin["sha256"],
+    )
+
+
 def environment(profile):
     return {
         "CLOUD_RUN_JOB": profile["job"],
@@ -160,7 +169,7 @@ def setup(monkeypatch, fault=None, wrong_identity=False, mutate=None):
     record = runtime.canonical(
         dict(
             format="mfdata-independent-ready-approval-v1",
-            writer="independent-reviewer",
+            writer="admin@trillionlane.in",
             ready_sha256=runtime.sha(raw),
             operation_id=profile["operation_id"],
             job=profile["job"],
@@ -170,9 +179,15 @@ def setup(monkeypatch, fault=None, wrong_identity=False, mutate=None):
     )
     profile.update(
         approval_authority={"source": "fixed-independent-test-adapter"},
-        approval_locator={"name": "approval", "generation": "42"},
-        approval_proof={"sha256": runtime.sha(record), "generation": "42"},
-        approval_writer="independent-reviewer",
+        approval_locator={"bucket": "synthetic-authority", "name": "approval"},
+        approval_selectors={"sha256": runtime.sha(record), "generation": "42", "size": len(record)},
+        authority_policy_receipt_sha256="8" * 64,
+        policy_valid_until="2026-12-30T12:30:00Z",
+        pack_operator_identity="private-pack-writer",
+        approval_storage_source_sha256=runtime.sha(
+            Path(worker.approval_storage.__file__).read_bytes()
+        ),
+        approval_writer="admin@trillionlane.in",
         operator_identity="synthetic-operator",
         authority_source_sha256=runtime.sha(Path(authority.__file__).read_bytes()),
     )
@@ -183,7 +198,13 @@ def setup(monkeypatch, fault=None, wrong_identity=False, mutate=None):
 
         def read_immutable(self, locator, max_bytes):
             assert locator == profile["approval_locator"] and max_bytes == 32768
-            return record, profile["approval_proof"]
+            return record, dict(
+                profile["approval_selectors"],
+                **profile["approval_locator"],
+                temporaryHold=True,
+                policy_receipt_sha256="8" * 64,
+                policy_valid_until="2026-12-30T12:30:00Z",
+            )
 
     monkeypatch.setattr(authority, "ENROLLED_APPROVAL_AUTHORITY", Approval())
     http = HTTP(raw, pack_raw, profile, fault)
@@ -220,7 +241,9 @@ def setup(monkeypatch, fault=None, wrong_identity=False, mutate=None):
 
 def test_actual_bootstrap_closes_session_and_uses_one_hard_wall(monkeypatch):
     profile, raw, http, events = setup(monkeypatch)
-    result = worker.bootstrap("999", len(raw), runtime.sha(raw), environment(profile))
+    result = worker.bootstrap(
+        "999", len(raw), runtime.sha(raw), environment(profile), **approval_args(profile)
+    )
     assert result["state"] == "COMPLETE_PRIVATE_DISPOSITIONS" and result["terminal_retained"]
     assert http.closed and events == ["wall", "auth"]
     gets = [x for x in http.calls if x[0] == "GET"]
@@ -238,7 +261,9 @@ def test_actual_bootstrap_closes_session_and_uses_one_hard_wall(monkeypatch):
 )
 def test_real_read_adapter_failure_has_no_ledger_or_provider(monkeypatch, fault):
     profile, raw, http, _ = setup(monkeypatch, fault)
-    result = worker.bootstrap("999", len(raw), runtime.sha(raw), environment(profile))
+    result = worker.bootstrap(
+        "999", len(raw), runtime.sha(raw), environment(profile), **approval_args(profile)
+    )
     assert result["state"] == "INCOMPLETE_INSPECT_ONLY" and not [
         x for x in http.calls if x[0] == "POST"
     ]
@@ -250,7 +275,9 @@ def test_real_read_adapter_failure_has_no_ledger_or_provider(monkeypatch, fault)
 def test_wrong_attached_identity_stops_before_any_storage(monkeypatch):
     profile, raw, http, _ = setup(monkeypatch, wrong_identity=True)
     assert (
-        worker.bootstrap("999", len(raw), runtime.sha(raw), environment(profile))["state"]
+        worker.bootstrap(
+            "999", len(raw), runtime.sha(raw), environment(profile), **approval_args(profile)
+        )["state"]
         == "INCOMPLETE_INSPECT_ONLY"
     )
     assert not http.calls
@@ -259,10 +286,14 @@ def test_wrong_attached_identity_stops_before_any_storage(monkeypatch):
 @pytest.mark.parametrize("fault", ["storage_timeout", "storage_bad_ack", "provider_timeout"])
 def test_unknown_effect_is_spent_and_cannot_silently_replay(monkeypatch, fault):
     profile, raw, http, _ = setup(monkeypatch, fault)
-    result = worker.bootstrap("999", len(raw), runtime.sha(raw), environment(profile))
+    result = worker.bootstrap(
+        "999", len(raw), runtime.sha(raw), environment(profile), **approval_args(profile)
+    )
     assert result["state"] == "INCOMPLETE" and not result["terminal_retained"]
     before = len([x for x in http.calls if x[0] == "POST" and x[1].startswith(runtime.ENDPOINT)])
-    worker.bootstrap("999", len(raw), runtime.sha(raw), environment(profile))
+    worker.bootstrap(
+        "999", len(raw), runtime.sha(raw), environment(profile), **approval_args(profile)
+    )
     after = len([x for x in http.calls if x[0] == "POST" and x[1].startswith(runtime.ENDPOINT)])
     assert before == after
 
@@ -302,7 +333,9 @@ def test_installed_runtime_byte_drift_stops_before_pack_read(monkeypatch):
         )
 
     profile, raw, http, _ = setup(monkeypatch, mutate=mutate)
-    result = worker.bootstrap("999", len(raw), runtime.sha(raw), environment(profile))
+    result = worker.bootstrap(
+        "999", len(raw), runtime.sha(raw), environment(profile), **approval_args(profile)
+    )
     assert result["state"] == "INCOMPLETE_INSPECT_ONLY" and len(http.calls) == 2
 
 
@@ -319,9 +352,13 @@ def test_installed_runtime_byte_drift_stops_before_pack_read(monkeypatch):
 def test_task_old_job_or_credential_spoof_stops_before_auth(monkeypatch, patch):
     profile, raw, http, events = setup(monkeypatch)
     assert (
-        worker.bootstrap("999", len(raw), runtime.sha(raw), dict(environment(profile), **patch))[
-            "state"
-        ]
+        worker.bootstrap(
+            "999",
+            len(raw),
+            runtime.sha(raw),
+            dict(environment(profile), **patch),
+            **approval_args(profile),
+        )["state"]
         == "PREFLIGHT_REJECTED"
     )
     assert not http.calls and not events
@@ -361,7 +398,9 @@ def test_executable_cli_is_unarmed_even_with_caller_hash_and_env():
 @pytest.mark.parametrize("fault", ["wrong_checksum", "missing_checksum"])
 def test_provider_checksum_required_before_next_call(monkeypatch, fault):
     profile, raw, http, _ = setup(monkeypatch, fault)
-    result = worker.bootstrap("999", len(raw), runtime.sha(raw), environment(profile))
+    result = worker.bootstrap(
+        "999", len(raw), runtime.sha(raw), environment(profile), **approval_args(profile)
+    )
     assert result["state"] == "INCOMPLETE"
     assert not result["terminal_retained"]
     assert not [c for c in http.calls if c[1].startswith(runtime.ENDPOINT)]
@@ -376,21 +415,99 @@ def test_crc32c_independent_standard_vector():
 def test_worker_rejects_missing_independent_authority_before_auth(monkeypatch):
     profile, raw, http, events = setup(monkeypatch)
     monkeypatch.setattr(worker.authority, "ENROLLED_APPROVAL_AUTHORITY", None)
-    result = worker.bootstrap("999", len(raw), runtime.sha(raw), environment(profile))
+    result = worker.bootstrap(
+        "999", len(raw), runtime.sha(raw), environment(profile), **approval_args(profile)
+    )
     assert result["state"] == "PREFLIGHT_REJECTED" and events == [] and http.calls == []
 
 
 def test_worker_rejects_changed_authority_source_before_auth(monkeypatch):
     profile, raw, http, events = setup(monkeypatch)
     profile["authority_source_sha256"] = "0" * 64
-    result = worker.bootstrap("999", len(raw), runtime.sha(raw), environment(profile))
+    result = worker.bootstrap(
+        "999", len(raw), runtime.sha(raw), environment(profile), **approval_args(profile)
+    )
     assert result["state"] == "PREFLIGHT_REJECTED" and events == [] and http.calls == []
 
 
 def test_worker_self_approval_cannot_reach_pack_or_provider(monkeypatch):
     profile, raw, http, events = setup(monkeypatch)
     profile["approval_writer"] = profile["operator_identity"]
-    result = worker.bootstrap("999", len(raw), runtime.sha(raw), environment(profile))
+    result = worker.bootstrap(
+        "999", len(raw), runtime.sha(raw), environment(profile), **approval_args(profile)
+    )
     assert result["state"] == "INCOMPLETE_INSPECT_ONLY"
     assert not any(method == "POST" for method, *_ in http.calls)
     assert len(http.calls) == 2  # binding only; no input pack or spend
+
+
+def test_actual_worker_reads_fixed_admin_origin_with_external_selectors(monkeypatch):
+    profile, raw, http, events = setup(monkeypatch)
+    approval_raw, _ = worker.authority.ENROLLED_APPROVAL_AUTHORITY.read_immutable(
+        profile["approval_locator"], 32768
+    )
+    principal = profile["identity"]
+    store_profile = dict(
+        bucket=profile["approval_locator"]["bucket"],
+        name=profile["approval_locator"]["name"],
+        writer="admin@trillionlane.in",
+        readers=[principal, profile["operator_identity"]],
+        workflow_identity=profile["operator_identity"],
+        pack_identity=profile["pack_operator_identity"],
+        worker_identity=principal,
+        denied_writers=[principal, profile["operator_identity"], profile["pack_operator_identity"]],
+        attestation=profile["approval_authority"],
+        effective_policy=dict(
+            receipt_sha256="8" * 64,
+            valid_until="2026-12-30T12:30:00Z",
+            negative_write_principals=[
+                principal,
+                profile["operator_identity"],
+                profile["pack_operator_identity"],
+            ],
+            negative_write_permissions=[
+                "storage.objects.create",
+                "storage.objects.update",
+                "storage.objects.delete",
+            ],
+        ),
+    )
+    monkeypatch.setattr(worker.approval_storage, "ENROLLED_AUTHORITY_PROFILE", store_profile)
+    monkeypatch.setattr(worker.authority, "ENROLLED_APPROVAL_AUTHORITY", None)
+    original = http.get
+
+    def get(url, **kw):
+        if "/b/synthetic-authority/" not in url:
+            return original(url, **kw)
+        http.calls.append(("GET", url, kw))
+        assert kw["params"]["generation"] == "42" and kw["allow_redirects"] is False
+        if kw["params"].get("alt") == "media":
+            return Response(200, approval_raw)
+        return Response(
+            200,
+            runtime.canonical(
+                dict(
+                    bucket=store_profile["bucket"],
+                    name=store_profile["name"],
+                    generation="42",
+                    size=str(len(approval_raw)),
+                    temporaryHold=True,
+                    crc32c=worker.crc32c(approval_raw),
+                )
+            ),
+        )
+
+    monkeypatch.setattr(http, "get", get)
+    result = worker.bootstrap(
+        "999", len(raw), runtime.sha(raw), environment(profile), **approval_args(profile)
+    )
+    assert result["state"] == "COMPLETE_PRIVATE_DISPOSITIONS"
+    gets = [url for method, url, _ in http.calls if method == "GET"]
+    assert "/b/synthetic-authority/" in gets[2] and "/b/synthetic-authority/" in gets[3]
+    assert len(gets) == 6  # binding, independently authoritative approval, then pack
+
+
+def test_missing_external_approval_selectors_stops_before_attached_auth(monkeypatch):
+    profile, raw, http, events = setup(monkeypatch)
+    result = worker.bootstrap("999", len(raw), runtime.sha(raw), environment(profile))
+    assert result["state"] == "PREFLIGHT_REJECTED" and events == [] and http.calls == []

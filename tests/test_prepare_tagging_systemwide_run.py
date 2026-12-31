@@ -202,7 +202,7 @@ def test_actual_capture_pack_stage_approval_worker_roundtrip(monkeypatch, tmp_pa
     record = r.canonical(
         dict(
             format="mfdata-independent-ready-approval-v1",
-            writer="reviewer",
+            writer="admin@trillionlane.in",
             ready_sha256=r.sha(raw),
             operation_id=ready["operation_id"],
             job=ready["job"],
@@ -217,9 +217,13 @@ def test_actual_capture_pack_stage_approval_worker_roundtrip(monkeypatch, tmp_pa
         identity=worker.runner.IDENTITY,
         authority_source_sha256=r.sha(Path(a.__file__).read_bytes()),
         approval_authority={"source": "independent"},
-        approval_locator={"generation": "42"},
-        approval_proof={"generation": "42", "sha256": r.sha(record)},
-        approval_writer="reviewer",
+        approval_locator={"bucket": "synthetic-authority", "name": "approval"},
+        approval_selectors={"generation": "42", "size": len(record), "sha256": r.sha(record)},
+        authority_policy_receipt_sha256="8" * 64,
+        policy_valid_until="2026-12-30T12:30:00Z",
+        pack_operator_identity="private-pack-writer",
+        approval_storage_source_sha256=r.sha(Path(worker.approval_storage.__file__).read_bytes()),
+        approval_writer="admin@trillionlane.in",
         operator_identity="operator",
     )
 
@@ -228,7 +232,13 @@ def test_actual_capture_pack_stage_approval_worker_roundtrip(monkeypatch, tmp_pa
             return profile["approval_authority"]
 
         def read_immutable(self, *args, **kw):
-            return record, profile["approval_proof"]
+            return record, dict(
+                profile["approval_selectors"],
+                **profile["approval_locator"],
+                temporaryHold=True,
+                policy_receipt_sha256="8" * 64,
+                policy_valid_until="2026-12-30T12:30:00Z",
+            )
 
     monkeypatch.setattr(a, "ENROLLED_APPROVAL_AUTHORITY", Authority())
     monkeypatch.setattr(worker, "ENROLLED_PROFILE", profile)
@@ -246,7 +256,15 @@ def test_actual_capture_pack_stage_approval_worker_roundtrip(monkeypatch, tmp_pa
             return NOW
 
     monkeypatch.setattr(worker, "datetime", Date)
-    result = worker.bootstrap("999", len(raw), r.sha(raw), environment(profile))
+    result = worker.bootstrap(
+        "999",
+        len(raw),
+        r.sha(raw),
+        environment(profile),
+        approval_generation="42",
+        approval_size=len(record),
+        approval_digest=r.sha(record),
+    )
     assert result["state"] == "COMPLETE_PRIVATE_DISPOSITIONS"
     assert result["terminal_retained"] and result["publication_permitted"] is False
     provider_calls = [

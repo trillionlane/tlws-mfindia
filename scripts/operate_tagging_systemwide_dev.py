@@ -67,7 +67,7 @@ def launch(raw, protected_digest, cloud, root, now):
     p = ENROLLED_OPERATOR
     r.require(type(p) is dict and cloud is ENROLLED_CLOUD and cloud is not None, "OPERATOR_UNARMED")
     r.require(protected_digest == p["protected_ready_sha256"] == r.sha(raw), "PROTECTED_READY_PIN")
-    ready = a.approve(raw, p, now())
+    ready = a.approve(raw, p, now(), p["approval_selectors"])
     r.require(
         p["binding_pin"]["size"] == len(raw)
         and p["binding_pin"]["sha256"] == r.sha(raw)
@@ -149,6 +149,12 @@ def launch(raw, protected_digest, cloud, root, now):
                 str(len(raw)),
                 "--approved-binding-sha256",
                 protected_digest,
+                "--approval-generation",
+                p["approval_selectors"]["generation"],
+                "--approval-size",
+                str(p["approval_selectors"]["size"]),
+                "--approved-approval-sha256",
+                p["approval_selectors"]["sha256"],
             ],
         )
         # No raw operation response/error is exported. Unknown remains permanently spent.
