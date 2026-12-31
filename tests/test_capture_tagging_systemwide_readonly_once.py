@@ -1358,3 +1358,56 @@ def test_real_ownership_observer_distinguishes_running_zombie_and_external_reap(
             process.returncode = os.waitstatus_to_exitcode(status)
         elif process.returncode is None:
             cleanup(process)
+
+
+@pytest.mark.parametrize("adapter", ["route", "native"])
+@pytest.mark.parametrize("fault", ["pid", "signo", "errno", "code", "echild"])
+def test_darwin_waitid_event_is_bound_to_child_before_any_signal(monkeypatch, adapter, fault):
+    module = route if adapter == "route" else native
+    observe = route.unreaped_child_exited if adapter == "route" else native._native_unreaped_exit
+    cleanup = route.stop_process if adapter == "route" else native._native_failure_cleanup
+    ready = "_route_observer_ready" if adapter == "route" else "_native_observer_ready"
+    monkeypatch.setattr(module, ready, lambda: None)
+    monkeypatch.delattr(os, "waitid", raising=False)
+
+    class Waitid:
+        def __call__(self, kind, requested_pid, buffer, flags):
+            assert kind == os.P_PID and requested_pid == 777 and flags & os.WNOWAIT
+            if fault == "echild":
+                module.ctypes.set_errno(module.errno.ECHILD)
+                return -1
+            fields = module.ctypes.cast(buffer, module.ctypes.POINTER(module.ctypes.c_int))
+            values = [route.signal.SIGCHLD, 0, 1, 777]
+            values[{"signo": 0, "errno": 1, "code": 2, "pid": 3}[fault]] = 999
+            for index, value in enumerate(values):
+                fields[index] = value
+            return 0
+
+    monkeypatch.setattr(
+        module.ctypes, "CDLL", lambda *args, **kwargs: SimpleNamespace(waitid=Waitid())
+    )
+    monkeypatch.setattr(os, "killpg", lambda *args: pytest.fail("NO_SIGNAL_FOR_WRONG_EVENT"))
+    process = SimpleNamespace(pid=777, returncode=None)
+    with pytest.raises(ValueError, match="CHILD_(EVENT_BINDING|OWNERSHIP_LOST)"):
+        observe(process)
+    with pytest.raises(ValueError, match="CHILD_(EVENT_BINDING|OWNERSHIP_LOST)"):
+        cleanup(process)
+
+
+@pytest.mark.parametrize("adapter", ["route", "native"])
+def test_ownership_loss_after_term_prevents_second_group_signal(monkeypatch, adapter):
+    events = []
+    module = route if adapter == "route" else native
+    cleanup = route.stop_process if adapter == "route" else native._native_failure_cleanup
+    observer_name = "unreaped_child_exited" if adapter == "route" else "_native_unreaped_exit"
+
+    def observe(process):
+        if events:
+            raise ValueError("CHILD_OWNERSHIP_LOST")
+        return True
+
+    monkeypatch.setattr(module, observer_name, observe)
+    monkeypatch.setattr(os, "killpg", lambda pid, signum: events.append(signum))
+    with pytest.raises(ValueError, match="CHILD_OWNERSHIP_LOST"):
+        cleanup(SimpleNamespace(pid=777, returncode=None))
+    assert events == [route.signal.SIGTERM]

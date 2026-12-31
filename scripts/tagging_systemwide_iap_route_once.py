@@ -245,7 +245,7 @@ def _route_observer_ready():
         require(hasattr(os, "WNOWAIT"), "ROUTE_CHILD_OBSERVER_UNSUPPORTED")
         return
     # Verified against the installed Darwin SDK: siginfo_t104B, si_signo at0;
-    # only that first int is read from an oversized zeroed256B buffer.
+    # first four ints at0/4/8/12 are read from a zeroed256B buffer.
     require(
         sys.platform == "darwin"
         and os.uname().release == "25.5.0"
@@ -263,7 +263,15 @@ def unreaped_child_exited(process):
     try:
         if hasattr(os, "waitid"):
             observed = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-            return observed is not None
+            if observed is None:
+                return False
+            require(
+                observed.si_pid == process.pid
+                and observed.si_signo == signal.SIGCHLD
+                and observed.si_code in {1, 2, 3},
+                "ROUTE_CHILD_EVENT_BINDING",
+            )
+            return True
         info = ctypes.create_string_buffer(256)
         waitid = ctypes.CDLL(None, use_errno=True).waitid
         waitid.argtypes = [ctypes.c_int, ctypes.c_uint, ctypes.c_void_p, ctypes.c_int]
@@ -274,9 +282,20 @@ def unreaped_child_exited(process):
         if status != 0:
             require(ctypes.get_errno() != errno.ECHILD, "ROUTE_CHILD_OWNERSHIP_LOST")
             raise ValueError("ROUTE_CHILD_OBSERVATION")
-        signo = ctypes.c_int.from_buffer(info).value
-        require(signo in {0, signal.SIGCHLD}, "ROUTE_CHILD_OBSERVATION")
-        return signo != 0
+        signo, event_errno, code, pid = (
+            ctypes.c_int.from_buffer(info, offset).value for offset in (0, 4, 8, 12)
+        )
+        if signo == 0:
+            require((event_errno, code, pid) == (0, 0, 0), "ROUTE_CHILD_EVENT_BINDING")
+            return False
+        require(
+            signo == signal.SIGCHLD
+            and event_errno == 0
+            and pid == process.pid
+            and code in {1, 2, 3},
+            "ROUTE_CHILD_EVENT_BINDING",
+        )
+        return True
     except ChildProcessError:
         raise ValueError("ROUTE_CHILD_OWNERSHIP_LOST") from None
 
