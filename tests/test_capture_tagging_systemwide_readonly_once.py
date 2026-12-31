@@ -1141,11 +1141,14 @@ def test_unreaped_anchor_survives_both_signals_and_owned_term_resistant_child_is
 
     code = """
 import os, signal, time
+read_ready, write_ready = os.pipe()
 child = os.fork()
 if child == 0:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    os.write(write_ready, b"R")
     time.sleep(30)
 else:
+    os.read(read_ready, 1)
     print(child, flush=True)
     time.sleep(0.05)
 """
@@ -1314,3 +1317,44 @@ def test_native_failure_signals_precede_single_final_reap(monkeypatch):
     monkeypatch.setattr(native.os, "killpg", signal_owned)
     native._native_failure_cleanup(process)
     assert events == [route.signal.SIGTERM, route.signal.SIGKILL, "reap"]
+
+
+@pytest.mark.parametrize("adapter", ["route", "native"])
+def test_real_ownership_observer_distinguishes_running_zombie_and_external_reap(
+    monkeypatch, adapter
+):
+    import time
+
+    observe = route.unreaped_child_exited if adapter == "route" else native._native_unreaped_exit
+    cleanup = route.stop_process if adapter == "route" else native._native_failure_cleanup
+    process = subprocess.Popen(
+        [sys.executable, "-I", "-S", "-c", "import sys;sys.stdin.buffer.read(1)"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    status = None
+    try:
+        assert observe(process) is False and process.returncode is None
+        process.stdin.write(b"X")
+        process.stdin.close()
+        deadline = time.monotonic() + 3
+        while not observe(process):
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        assert process.returncode is None
+        pid, status = os.waitpid(process.pid, 0)  # Deliberately simulate an outside reaper.
+        assert pid == process.pid and process.returncode is None
+        monkeypatch.setattr(
+            os, "killpg", lambda *args: pytest.fail("NO_SIGNAL_AFTER_OWNERSHIP_LOSS")
+        )
+        with pytest.raises(ValueError, match="CHILD_OWNERSHIP_LOST"):
+            observe(process)
+        with pytest.raises(ValueError, match="CHILD_OWNERSHIP_LOST"):
+            cleanup(process)
+    finally:
+        if status is not None:
+            process.returncode = os.waitstatus_to_exitcode(status)
+        elif process.returncode is None:
+            cleanup(process)

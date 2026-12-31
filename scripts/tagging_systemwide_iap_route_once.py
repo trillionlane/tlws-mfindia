@@ -6,11 +6,10 @@ if __name__ == "__main__" and not (sys.flags.isolated and sys.flags.no_site):
     raise SystemExit("STOP_ROUTE_ISOLATED_REQUIRED")
 
 import argparse  # noqa: E402
-from contextlib import closing  # noqa: E402
 import base64  # noqa: E402
+import ctypes
 import hashlib  # noqa: E402
 import errno  # noqa: E402
-import select  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
 from pathlib import Path  # noqa: E402
@@ -240,35 +239,46 @@ def child_environment():
     }
 
 
+def _route_observer_ready():
+    require(signal.getsignal(signal.SIGCHLD) == signal.SIG_DFL, "ROUTE_CHILD_REAPER_CONFIG")
+    if hasattr(os, "waitid"):
+        require(hasattr(os, "WNOWAIT"), "ROUTE_CHILD_OBSERVER_UNSUPPORTED")
+        return
+    # Verified against the installed Darwin SDK: siginfo_t104B, si_signo at0;
+    # only that first int is read from an oversized zeroed256B buffer.
+    require(
+        sys.platform == "darwin"
+        and os.uname().release == "25.5.0"
+        and ctypes.sizeof(ctypes.c_int) == 4
+        and ctypes.sizeof(ctypes.c_void_p) == 8
+        and (os.P_PID, os.WNOHANG, os.WEXITED, os.WNOWAIT, signal.SIGCHLD) == (1, 1, 4, 32, 20),
+        "ROUTE_CHILD_ABI_UNSUPPORTED",
+    )
+    require(hasattr(ctypes.CDLL(None), "waitid"), "ROUTE_CHILD_OBSERVER_UNSUPPORTED")
+
+
 def unreaped_child_exited(process):
     require(process.returncode is None, "ROUTE_CHILD_ALREADY_REAPED")
-    require(signal.getsignal(signal.SIGCHLD) == signal.SIG_DFL, "ROUTE_CHILD_REAPER_CONFIG")
-    if hasattr(select, "kqueue"):
-        # Darwin: NOTE_EXIT observes without waitpid/reaping our direct child.
-        with closing(select.kqueue()) as queue:
-            event = select.kevent(
-                process.pid,
-                filter=select.KQ_FILTER_PROC,
-                flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
-                fflags=select.KQ_NOTE_EXIT,
-            )
-            try:
-                events = queue.control([event], 1, 0)
-            except ProcessLookupError:
-                return True  # Unreaped direct child exited before registration.
-        for event in events:
-            if event.flags & select.KQ_EV_ERROR:
-                require(event.data == errno.ESRCH, "ROUTE_CHILD_OBSERVATION")
-                return True
-            if event.fflags & select.KQ_NOTE_EXIT:
-                return True
-        return False
-    require(hasattr(os, "waitid") and hasattr(os, "WNOWAIT"), "ROUTE_CHILD_OBSERVER_UNSUPPORTED")
+    _route_observer_ready()
     try:
-        observed = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        if hasattr(os, "waitid"):
+            observed = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            return observed is not None
+        info = ctypes.create_string_buffer(256)
+        waitid = ctypes.CDLL(None, use_errno=True).waitid
+        waitid.argtypes = [ctypes.c_int, ctypes.c_uint, ctypes.c_void_p, ctypes.c_int]
+        waitid.restype = ctypes.c_int
+        status = waitid(
+            os.P_PID, process.pid, ctypes.byref(info), os.WEXITED | os.WNOHANG | os.WNOWAIT
+        )
+        if status != 0:
+            require(ctypes.get_errno() != errno.ECHILD, "ROUTE_CHILD_OWNERSHIP_LOST")
+            raise ValueError("ROUTE_CHILD_OBSERVATION")
+        signo = ctypes.c_int.from_buffer(info).value
+        require(signo in {0, signal.SIGCHLD}, "ROUTE_CHILD_OBSERVATION")
+        return signo != 0
     except ChildProcessError:
         raise ValueError("ROUTE_CHILD_OWNERSHIP_LOST") from None
-    return observed is not None
 
 
 def wait_unreaped(process, deadline):
@@ -343,6 +353,7 @@ def stop_process(process):
 
 
 def command(argv, env, *, cap=65536, timeout=15, success=(0,), group_cleanup=True):
+    _route_observer_ready()
     require(group_cleanup or argv == ["/bin/ps", "-axo", "pgid=,stat="], "ROUTE_PROBE_SCOPE")
     process = subprocess.Popen(
         argv,
@@ -607,6 +618,7 @@ def main(argv=None):
         print("STOP_ROUTE_EXECUTABLE_ENTRY_REQUIRED")
         return 1
     require(signal.getsignal(signal.SIGCHLD) == signal.SIG_DFL, "ROUTE_CHILD_REAPER_CONFIG")
+    _route_observer_ready()
     _CLI_ACTIVE = True
 
     def interrupt(*_):

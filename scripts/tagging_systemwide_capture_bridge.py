@@ -14,7 +14,7 @@ from mfdataindia.tagging import run_authority as a
 from mfdataindia.tagging import systemwide_runtime as r
 
 ROUTE_HELPER = Path(__file__).with_name("tagging_systemwide_iap_route_once.py")
-ROUTE_HELPER_SHA = "ce4d4792017034d531f66343d1cf435a4b184cd0e8244557ac3f9b4ce898f365"
+ROUTE_HELPER_SHA = "3b5b3cac186d4534306d038e2383e37c1bdad5a4c9c757d84baab7eb991e5bae"
 FORWARD_PORT = 1086
 API_HOST = "tlws-mf-data-dev-kazxufb4wa-el.a.run.app"
 PYTHON_HASHES = {route.PYTHON_SHA}

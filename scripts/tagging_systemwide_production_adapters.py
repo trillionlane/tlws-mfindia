@@ -1,7 +1,8 @@
 """Closed native adapters. No production capture/writer profile or live action enrolled."""
 
-from contextlib import contextmanager, closing
+from contextlib import contextmanager
 import errno
+import ctypes
 import hashlib
 import os
 import re
@@ -10,6 +11,7 @@ import signal
 from pathlib import Path
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.parse import quote, urlencode
@@ -33,35 +35,46 @@ API_ORIGIN = "https://tlws-mf-data-dev-kazxufb4wa-el.a.run.app"
 SERVICE = "tlws-mf-data-dev"
 
 
+def _native_observer_ready():
+    r.require(signal.getsignal(signal.SIGCHLD) == signal.SIG_DFL, "NATIVE_CHILD_REAPER_CONFIG")
+    if hasattr(os, "waitid"):
+        r.require(hasattr(os, "WNOWAIT"), "NATIVE_CHILD_OBSERVER_UNSUPPORTED")
+        return
+    # Verified against the installed Darwin SDK: siginfo_t104B, si_signo at0;
+    # only that first int is read from an oversized zeroed256B buffer.
+    r.require(
+        sys.platform == "darwin"
+        and os.uname().release == "25.5.0"
+        and ctypes.sizeof(ctypes.c_int) == 4
+        and ctypes.sizeof(ctypes.c_void_p) == 8
+        and (os.P_PID, os.WNOHANG, os.WEXITED, os.WNOWAIT, signal.SIGCHLD) == (1, 1, 4, 32, 20),
+        "NATIVE_CHILD_ABI_UNSUPPORTED",
+    )
+    r.require(hasattr(ctypes.CDLL(None), "waitid"), "NATIVE_CHILD_OBSERVER_UNSUPPORTED")
+
+
 def _native_unreaped_exit(process):
     r.require(process.returncode is None, "NATIVE_CHILD_ALREADY_REAPED")
-    r.require(signal.getsignal(signal.SIGCHLD) == signal.SIG_DFL, "NATIVE_CHILD_REAPER_CONFIG")
-    if hasattr(select, "kqueue"):
-        # Darwin: NOTE_EXIT observes without waitpid/reaping our direct child.
-        with closing(select.kqueue()) as queue:
-            event = select.kevent(
-                process.pid,
-                filter=select.KQ_FILTER_PROC,
-                flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
-                fflags=select.KQ_NOTE_EXIT,
-            )
-            try:
-                events = queue.control([event], 1, 0)
-            except ProcessLookupError:
-                return True  # Unreaped direct child exited before registration.
-        for event in events:
-            if event.flags & select.KQ_EV_ERROR:
-                r.require(event.data == errno.ESRCH, "NATIVE_CHILD_OBSERVATION")
-                return True
-            if event.fflags & select.KQ_NOTE_EXIT:
-                return True
-        return False
-    r.require(hasattr(os, "waitid") and hasattr(os, "WNOWAIT"), "NATIVE_CHILD_OBSERVER_UNSUPPORTED")
+    _native_observer_ready()
     try:
-        observed = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        if hasattr(os, "waitid"):
+            observed = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            return observed is not None
+        info = ctypes.create_string_buffer(256)
+        waitid = ctypes.CDLL(None, use_errno=True).waitid
+        waitid.argtypes = [ctypes.c_int, ctypes.c_uint, ctypes.c_void_p, ctypes.c_int]
+        waitid.restype = ctypes.c_int
+        status = waitid(
+            os.P_PID, process.pid, ctypes.byref(info), os.WEXITED | os.WNOHANG | os.WNOWAIT
+        )
+        if status != 0:
+            r.require(ctypes.get_errno() != errno.ECHILD, "NATIVE_CHILD_OWNERSHIP_LOST")
+            raise ValueError("NATIVE_CHILD_OBSERVATION")
+        signo = ctypes.c_int.from_buffer(info).value
+        r.require(signo in {0, signal.SIGCHLD}, "NATIVE_CHILD_OBSERVATION")
+        return signo != 0
     except ChildProcessError:
         raise ValueError("NATIVE_CHILD_OWNERSHIP_LOST") from None
-    return observed is not None
 
 
 def _native_group_live(pgid):
@@ -146,7 +159,7 @@ def bounded_process(argv, cap, timeout):
         and 0 < timeout <= 30,
         "NATIVE_PROCESS_LIMIT",
     )
-    r.require(signal.getsignal(signal.SIGCHLD) == signal.SIG_DFL, "NATIVE_CHILD_REAPER_CONFIG")
+    _native_observer_ready()
     process = subprocess.Popen(
         argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0, start_new_session=True
     )
