@@ -303,6 +303,25 @@ DB_SUBSTAGES = frozenset(
 )
 
 
+DB_READ_PHASES = frozenset({"execute", "fetch", "bound", "convert", "complete"})
+DB_SQLSTATE_CATEGORIES = {
+    "42501": "insufficient-privilege",
+    "42703": "undefined-column",
+    "42P01": "undefined-table",
+    "57014": "query-cancelled",
+    "55P03": "lock-unavailable",
+    "25P02": "transaction-aborted",
+    "08000": "connection-error",
+    "08001": "connection-error",
+    "08003": "connection-error",
+    "08004": "connection-error",
+    "08006": "connection-error",
+    "08007": "connection-error",
+    "08P01": "connection-error",
+}
+DB_SQL_CATEGORIES = frozenset(DB_SQLSTATE_CATEGORIES.values())
+
+
 class ReaderConnection:
     def __init__(self, conn, owner=None):
         self.conn, self.owner = conn, owner
@@ -333,16 +352,42 @@ class ReaderConnection:
                 a.source_evidence.CATALOGUE_SQL: "catalogue-query",
                 a.source_evidence.FAMILY_SQL: "family-query",
             }[sql]
-        rows = self.conn.execute(sql).fetchmany(bound + 1)
-        r.require(len(rows) <= bound, "SQL_ROW_BOUND")
-        # psycopg UUIDs are normalized only in the two declared identity columns.
-        return [
-            {
-                k: str(v) if k in {"family_id", "durable_family_id"} and v is not None else v
-                for k, v in dict(row).items()
-            }
-            for row in rows
-        ]
+        if self.owner is not None:
+            self.owner.read_phase, self.owner.sql_category = "execute", "unknown"
+        try:
+            cursor = self.conn.execute(sql)
+            if self.owner is not None:
+                self.owner.read_phase = "fetch"
+            rows = cursor.fetchmany(bound + 1)
+            if self.owner is not None:
+                self.owner.read_phase = "bound"
+            r.require(len(rows) <= bound, "SQL_ROW_BOUND")
+            if self.owner is not None:
+                self.owner.read_phase = "convert"
+            # psycopg UUIDs are normalized only in the two declared identity columns.
+            result = [
+                {
+                    k: str(v) if k in {"family_id", "durable_family_id"} and v is not None else v
+                    for k, v in dict(row).items()
+                }
+                for row in rows
+            ]
+            if self.owner is not None:
+                self.owner.read_phase = "complete"
+            return result
+        except Exception as error:
+            if self.owner is not None and isinstance(error, psycopg.Error):
+                try:
+                    state = error.sqlstate
+                    category = (
+                        DB_SQLSTATE_CATEGORIES.get(state, "unknown")
+                        if type(state) is str
+                        else "unknown"
+                    )
+                except Exception:
+                    category = "unknown"
+                self.owner.sql_category = category
+            raise
 
     def rollback(self):
         if self.owner is not None and sys.exc_info()[0] is None:
@@ -355,6 +400,7 @@ class LocalDB:
         r.require(profile is CAPTURE_PROFILE and type(profile) is dict, "CAPTURE_UNARMED")
         self.profile = profile
         self.substage = "constructed"
+        self.read_phase = self.sql_category = "unknown"
 
     def attest(self):
         self.substage = "attest"
