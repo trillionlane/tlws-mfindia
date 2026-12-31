@@ -1,62 +1,100 @@
-"""Capture-created private API proxy; never starts SSH or adopts an API listener."""
+"""Capture-owned fixed TLS GET client; no SOCKS or authenticated local listener."""
 
+import http.client
 import os
 from pathlib import Path
 import re
 import shlex
-import signal
 import socket
-import subprocess
+import ssl
 import time
-from urllib.parse import urlencode
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 import tagging_systemwide_production_adapters as n
+import tagging_systemwide_iap_route_once as route
 from mfdataindia.tagging import run_authority as a
 from mfdataindia.tagging import systemwide_runtime as r
 
-API_PORT = 18085
-SOCKS_PORT = 1085
-SDK_PINS = {
-    "lib/surface/run/services/proxy.py": "a00ebe75af62950a9321c8c6e24f3f51a2b7dfb7442eabc615377c1562857b4f",
-    "lib/googlecloudsdk/command_lib/run/proxy.py": "840e697e633d834119f411b9d6461b439580adeba6af7a200434870382f0ba14",
-    "lib/googlecloudsdk/command_lib/util/anthos/binary_operations.py": "6f40890773292ff6f7feb0000a2e88cb4d45e2b6acec1c43f1146eb5fd8485bd",
-    "bin/cloud-run-proxy": "0ad1f37ad1950cb6965146c544d39c1d4bca23c86b39ff7852392afb437ca0c6",
-    "bin/cloud-sql-proxy": n.PROXY_SHA,
-}
-CURL_SHA = "5ab042572ea0e068644e3b8f9e8dd1ad197bfcf33d199316615b46ddc4390a41"
-PYTHON_HASHES = {
-    "55ac11267b0d0add99bc7618c16cc9a4670c5e08355d4e6507205846029ee22c",
-    "179301dcb41ea78accc3fa0048a7e6f6710d891945a751a34addd622020c1818",
+ROUTE_HELPER = Path(__file__).with_name("tagging_systemwide_iap_route_once.py")
+ROUTE_HELPER_SHA = "aa036b2a8ddf9161e61e202ffbdc76e823b0c07ee643331826c1a3da1b989b33"
+FORWARD_PORT = 1086
+API_HOST = "tlws-mf-data-dev-kazxufb4wa-el.a.run.app"
+PYTHON_HASHES = {route.PYTHON_SHA}
+BRIDGE_NATIVE_PINS = {
+    "lib/surface/auth/print_identity_token.py": "d0e119298930d2d449198c5962bf144ae4e7c51f3d36579bd1904242acc0088d",
+    "lib/surface/run/services/describe.py": "7976c64b1992d42082900f2081b364e35024d5ae07951570aa2a79eccfa5d1be",
 }
 
 
 def native_files():
-    for relative, digest in SDK_PINS.items():
-        n.pinned(n.SDK.parent / relative, digest)
-    n.pinned(n.HELPER, n.HELPER_SHA)
-    n.pinned(Path("/usr/bin/curl"), CURL_SHA)
+    n.pinned(ROUTE_HELPER, ROUTE_HELPER_SHA)
+    for path, digest in route.NATIVE_PINS.items():
+        n.pinned(Path(path), digest)
+    for path, digest in BRIDGE_NATIVE_PINS.items():
+        n.pinned(n.SDK.parent / path, digest)
+    r.require(
+        n.API_ORIGIN == "https://" + API_HOST and route.API_HOST == API_HOST, "CAPTURE_FIXED_ORIGIN"
+    )
+
+
+def management(argv, cap=65536):
+    # No proxy environment/properties: management/token traffic never enters L.
+    return route.command(argv, route.child_environment(), cap=cap, timeout=30)
+
+
+def account():
+    for setting in (
+        "auth/impersonate_service_account",
+        "auth/credential_file_override",
+        "auth/access_token_file",
+        "proxy/type",
+        "proxy/address",
+        "proxy/port",
+        "api_endpoint_overrides/run",
+    ):
+        value = (
+            management([str(n.SDK / "gcloud"), "config", "get-value", setting], 1024)
+            .decode()
+            .strip()
+        )
+        r.require(value in {"", "(unset)"}, "CAPTURE_DIRECT_MANAGEMENT_CONFIG")
+    raw = management(
+        [
+            str(n.SDK / "gcloud"),
+            "auth",
+            "list",
+            "--filter=status:ACTIVE",
+            "--format=value(account)",
+        ],
+        1024,
+    )
+    r.require(raw.decode().strip() == n.ADMIN, "CAPTURE_NATIVE_ADMIN")
 
 
 def listener(port):
-    r.require(port in {API_PORT, SOCKS_PORT}, "CAPTURE_PORT_SCOPE")
-    value = n.bounded_process(
-        ["/usr/sbin/lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-Fp"], 16384, 5
+    r.require(port == FORWARD_PORT, "CAPTURE_PORT_SCOPE")
+    raw = route.command(
+        ["/usr/sbin/lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-Fp"],
+        route.child_environment(),
+        cap=16384,
+        timeout=5,
+        success=(0, 1),
     )
-    r.require(value.returncode in (0, 1), "CAPTURE_LISTENER_UNKNOWN")
-    lines = value.stdout.decode().splitlines()
+    lines = raw.decode().splitlines()
     r.require(all(re.fullmatch(r"p[1-9][0-9]*", line) for line in lines), "CAPTURE_LISTENER_SHAPE")
-    return {int(line[1:]) for line in lines} if value.returncode == 0 else set()
+    return {int(line[1:]) for line in lines}
 
 
 def route_proof():
     """Discover existing fixed native IAP provenance, never accept a supplied PID."""
-    owners = listener(SOCKS_PORT)
+    owners = listener(FORWARD_PORT)
     r.require(len(owners) == 1, "CAPTURE_EXISTING_IAP_UNPROVED")
+    n.pinned(ROUTE_HELPER, ROUTE_HELPER_SHA)
+    expected_ssh = route.expected_ssh_command()
     leaf = pid = next(iter(owners))
     for _ in range(16):
         raw = (
-            n.command(
-                ["/bin/ps", "-p", str(pid), "-o", "uid=", "-o", "ppid=", "-o", "command="], 4096
+            management(
+                ["/bin/ps", "-ww", "-p", str(pid), "-o", "uid=", "-o", "ppid=", "-o", "command="],
+                4096,
             )
             .decode()
             .strip()
@@ -66,8 +104,15 @@ def route_proof():
             len(fields) == 3 and fields[0] == str(os.getuid()) and fields[1].isdigit(),
             "CAPTURE_IAP_OWNER",
         )
+        if pid == leaf:
+            r.require(fields[2] == expected_ssh, "CAPTURE_SSH_COMMAND")
         argv = shlex.split(fields[2])
-        if len(argv) == 2 and argv[1] == str(n.HELPER):
+        if len(argv) == 5 and argv[1:] == [
+            "-I",
+            "-S",
+            str(ROUTE_HELPER),
+            "--start-read-only-route",
+        ]:
             executable = Path(argv[0])
             r.require(
                 executable.is_absolute()
@@ -79,7 +124,8 @@ def route_proof():
                 "root_pid": pid,
                 "socket_pid": leaf,
                 "uid": os.getuid(),
-                "source_sha256": n.HELPER_SHA,
+                "source_sha256": ROUTE_HELPER_SHA,
+                "ssh_command_sha256": r.sha(expected_ssh.encode()),
                 "command_sha256": r.sha(fields[2].encode()),
             }
         pid = int(fields[1])
@@ -89,7 +135,7 @@ def route_proof():
 
 def serving():
     value = r.decode(
-        n.command(
+        management(
             [
                 str(n.SDK / "gcloud"),
                 "run",
@@ -129,124 +175,79 @@ def serving():
     }
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-
 class CaptureBridge:
+    """No local authenticated listener: each GET owns a fixed TLS connection."""
+
     def __init__(self):
-        self.process, self.leaf, self.route, self.serving = None, None, None, None
-        self.opener = build_opener(ProxyHandler({}), NoRedirect())
-        self.controls = None
+        self.route = self.serving = self.controls = None
+        self._token = None
+        self._started = 0
+        self.context = None
 
     def __enter__(self):
         native_files()
-        # Bind-check only; no request to or signalling of ambient8085/8086/18085.
-        with socket.socket() as probe:
-            try:
-                probe.bind(("127.0.0.1", API_PORT))
-            except OSError:
-                raise ValueError("CAPTURE_PORT_OCCUPIED") from None
         self.route = route_proof()
-        n.account(n.ADMIN)
+        account()
         self.serving = serving()
-        env = {k: os.environ[k] for k in ("HOME",) if k in os.environ}
-        env.update(
-            PATH=str(n.SDK) + ":/usr/bin:/bin",
-            HTTPS_PROXY=f"socks5://127.0.0.1:{SOCKS_PORT}",
-            NO_PROXY="localhost,127.0.0.1",
-            CLOUDSDK_PROXY_TYPE="socks5",
-            CLOUDSDK_PROXY_ADDRESS="127.0.0.1",
-            CLOUDSDK_PROXY_PORT=str(SOCKS_PORT),
-            CLOUDSDK_CORE_DISABLE_FILE_LOGGING="1",
-            CLOUDSDK_COMPONENT_MANAGER_DISABLE_UPDATE_CHECK="1",
-            CLOUDSDK_CORE_DISABLE_PROMPTS="1",
-        )
-        argv = [
-            str(n.SDK / "gcloud"),
-            "run",
-            "services",
-            "proxy",
-            n.SERVICE,
-            "--port=" + str(API_PORT),
-            "--region=asia-south1",
-            "--project=trillionlane-dev",
-            "--account=" + n.ADMIN,
-            "--quiet",
-        ]
-        self.process = subprocess.Popen(
-            argv,
-            env=env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
+        raw = management(
+            [
+                str(n.SDK / "gcloud"),
+                "auth",
+                "print-identity-token",
+                "--account=" + n.ADMIN,
+                "--project=trillionlane-dev",
+                "--quiet",
+            ],
+            8192,
         )
         try:
-            deadline = time.monotonic() + 30
-            while True:
-                r.require(
-                    self.process.poll() is None and time.monotonic() < deadline,
-                    "CAPTURE_BRIDGE_START_STOP",
-                )
-                owners = listener(API_PORT)
-                if owners:
-                    r.require(len(owners) == 1, "CAPTURE_BRIDGE_OWNER")
-                    self.leaf = next(iter(owners))
-                    self.verify()
-                    break
-                time.sleep(0.1)
+            token = raw.decode("ascii").strip()
+            r.require(
+                len(token) <= 8192
+                and re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", token),
+                "CAPTURE_NATIVE_TOKEN_SHAPE",
+            )
+            self._token = token
+            self._started = time.monotonic()
+            self.context = ssl.create_default_context()
+            r.require(
+                self.context.check_hostname and self.context.verify_mode == ssl.CERT_REQUIRED,
+                "CAPTURE_TLS_CONTEXT",
+            )
             self.controls = self.control_checks()
             return self
         except BaseException:
             self.__exit__(None, None, None)
-            raise
+        finally:
+            del raw
+        raise ValueError("CAPTURE_PRIVATE_TOKEN_OR_TLS_STOP")
 
     def __exit__(self, *_):
-        if self.process is not None:
-            try:
-                os.killpg(self.process.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                self.process.wait(timeout=1)
-            except subprocess.TimeoutExpired:
-                pass
-            try:
-                os.killpg(self.process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            self.process.wait(timeout=3)
-            self.process = None
+        self._token = None
 
     def verify(self):
         r.require(
-            self.process is not None
-            and self.process.poll() is None
-            and listener(API_PORT) == {self.leaf},
-            "CAPTURE_BRIDGE_REPLACED",
+            self.route is not None and route_proof() == self.route, "CAPTURE_FIXED_FORWARD_DRIFT"
         )
-        pairs = [
-            tuple(map(int, line.split()))
-            for line in n.command(["/bin/ps", "-axo", "pid=,ppid="], 1048576).decode().splitlines()
-            if len(line.split()) == 2
-        ]
-        descendants = {self.process.pid}
-        for _ in range(16):
-            extended = descendants | {pid for pid, parent in pairs if parent in descendants}
-            if extended == descendants:
-                break
-            descendants = extended
         r.require(
-            self.leaf in descendants and route_proof() == self.route, "CAPTURE_EXCLUSIVE_BRIDGE"
+            self._token is not None and time.monotonic() - self._started < 1800,
+            "CAPTURE_CONTEXT_EXPIRED",
         )
 
-    def get(self, path, params, *, max_bytes, timeout):
+    def _request(self, path, params, *, authenticated):
+        try:
+            result = self._fixed_tls_request(path, params, authenticated=authenticated)
+        except BaseException:
+            pass
+        else:
+            return result
+        # Raise outside the handler: discard even hidden token-bearing context.
+        raise ValueError("CAPTURE_FIXED_TLS_REQUEST_STOP")
+
+    def _fixed_tls_request(self, path, params, *, authenticated):
         self.verify()
         r.require(
             path in (*a.ROUTES, "/api/health")
-            and max_bytes == 2_000_000
-            and timeout == 30
             and (
                 (path != a.ROUTES[2] and params == {})
                 or (
@@ -261,15 +262,64 @@ class CaptureBridge:
             ),
             "CAPTURE_GET_SCOPE",
         )
-        url = f"http://127.0.0.1:{API_PORT}" + path + ("?" + urlencode(params) if params else "")
-        with self.opener.open(
-            Request(url, headers={"Accept": "application/json"}, method="GET"), timeout=timeout
-        ) as response:
-            r.require(response.status == 200 and response.url == url, "CAPTURE_AUTHENTICATED_GET")
-            raw = response.read(max_bytes + 1)
-        r.require(len(raw) <= max_bytes, "CAPTURE_GET_BOUND")
-        self.verify()
-        return raw
+        from urllib.parse import urlencode
+
+        target = path + ("?" + urlencode(params) if params else "")
+        connection = raw = tls = None
+        deadline = time.monotonic() + 30
+        try:
+            raw = socket.create_connection(("127.0.0.1", FORWARD_PORT), timeout=30)
+            r.require(raw.getpeername() == ("127.0.0.1", FORWARD_PORT), "CAPTURE_TLS_FORWARD_PEER")
+            raw.settimeout(max(0.01, deadline - time.monotonic()))
+            tls = self.context.wrap_socket(raw, server_hostname=API_HOST)
+            r.require(
+                tls.getpeername() == ("127.0.0.1", FORWARD_PORT)
+                and tls.getpeercert()
+                and self.context.check_hostname
+                and self.context.verify_mode == ssl.CERT_REQUIRED,
+                "CAPTURE_TLS_REMOTE_IDENTITY",
+            )
+            connection = http.client.HTTPSConnection(
+                API_HOST, 443, timeout=30, context=self.context
+            )
+            connection.sock, connection.auto_open = tls, 0  # Never reconnect directly or retry.
+            headers = {"Host": API_HOST, "Accept": "application/json"}
+            if authenticated:
+                headers["Authorization"] = "Bearer " + self._token
+            r.require(time.monotonic() < deadline, "CAPTURE_RESPONSE_TIMEOUT")
+            tls.settimeout(max(0.01, deadline - time.monotonic()))
+            connection.request("GET", target, headers=headers)
+            r.require(time.monotonic() < deadline, "CAPTURE_RESPONSE_TIMEOUT")
+            tls.settimeout(max(0.01, deadline - time.monotonic()))
+            response = connection.getresponse()
+            body = bytearray()
+            while True:
+                r.require(time.monotonic() < deadline, "CAPTURE_RESPONSE_TIMEOUT")
+                tls.settimeout(max(0.01, deadline - time.monotonic()))
+                chunk = response.read(min(65536, 2_000_001 - len(body)))
+                body.extend(chunk)
+                r.require(len(body) <= 2_000_000, "CAPTURE_GET_BOUND")
+                if not chunk or response.isclosed():
+                    break
+            self.verify()
+            r.require(
+                response.status in ({200} if authenticated else {401, 403}), "CAPTURE_AUTH_CONTROL"
+            )
+            return response.status, bytes(body)
+        except BaseException:
+            # Never propagate a token/header/body-bearing native exception.
+            raise ValueError("CAPTURE_FIXED_TLS_REQUEST_STOP") from None
+        finally:
+            if connection is not None:
+                connection.close()
+            if tls is not None:
+                tls.close()
+            if raw is not None:
+                raw.close()
+
+    def get(self, path, params, *, max_bytes, timeout):
+        r.require(max_bytes == 2_000_000 and timeout == 30, "CAPTURE_GET_BOUND")
+        return self._request(path, params, authenticated=True)[1]
 
     def control_checks(self):
         health = r.decode(self.get("/api/health", {}, max_bytes=2_000_000, timeout=30))
@@ -277,32 +327,11 @@ class CaptureBridge:
         statuses = {}
         for path in a.ROUTES[:2]:
             self.get(path, {}, max_bytes=2_000_000, timeout=30)
-            # True negative bypasses the auth-injecting localhost proxy entirely.
-            argv = [
-                "/usr/bin/curl",
-                "--disable",
-                "--silent",
-                "--show-error",
-                "--include",
-                "--socks5-hostname",
-                f"127.0.0.1:{SOCKS_PORT}",
-                "--noproxy",
-                "",
-                "--max-time",
-                "15",
-                n.API_ORIGIN + path,
-            ]
-            value = n.bounded_process(argv, 2_000_000, 20)
-            r.require(value.returncode == 0, "CAPTURE_NOAUTH_ROUTE_INCONCLUSIVE")
-            first = value.stdout.split(b"\r\n", 1)[0]
-            match = re.fullmatch(rb"HTTP/(?:1\.[01]|2|3) (401|403)(?: [^\r\n]{0,128})?", first)
-            r.require(match is not None, "CAPTURE_UNAUTHENTICATED_CONTROL")
-            statuses[path] = int(match.group(1))
-        self.verify()
+            statuses[path] = self._request(path, {}, authenticated=False)[0]
         return {
             "authenticated": True,
             "unauthenticated_status": statuses,
-            "transport": "DIRECT_TLS_OVER_VERIFIED_IAP_NOT_AUTH_PROXY",
+            "transport": "EXCLUSIVE_TLS_FIXED_FORWARD_NO_AUTH_LISTENER",
         }
 
     def attest(self):
@@ -312,8 +341,7 @@ class CaptureBridge:
             "operator": n.ADMIN,
             "origin": n.API_ORIGIN,
             "serving": self.serving,
-            "bridge_pid": self.process.pid,
-            "socket_pid": self.leaf,
-            "owned_for_capture": True,
+            "owned_tls_client": True,
+            "forward_proof": self.route,
             "controls": self.controls,
         }

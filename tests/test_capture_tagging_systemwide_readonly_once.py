@@ -10,6 +10,7 @@ import sys
 import pytest
 import capture_tagging_systemwide_readonly_once as entry
 
+import tagging_systemwide_iap_route_once as route
 import tagging_systemwide_capture_bridge as b
 import tagging_systemwide_production_adapters as native
 from mfdataindia.enrichment import factsheet_vertex_dev as dev
@@ -175,11 +176,26 @@ def test_default_cli_no_call_and_no_caller_route_authority(tmp_path):
 
 
 def fake_bridge(monkeypatch, fault=None):
-    calls, signals = [], []
+
+    calls, sockets = [], []
+    clock = [0.0]
+    if fault == "late-read":
+        monkeypatch.setattr(b.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(b, "native_files", lambda: calls.append("source-pins"))
-    route = {"root_pid": 10, "socket_pid": 11, "uid": os.getuid(), "source_sha256": b.n.HELPER_SHA}
-    monkeypatch.setattr(b, "route_proof", lambda: dict(route))
-    monkeypatch.setattr(b.n, "account", lambda account: calls.append(("account", account)))
+    proof = {
+        "root_pid": 10,
+        "socket_pid": 11,
+        "uid": os.getuid(),
+        "source_sha256": b.ROUTE_HELPER_SHA,
+    }
+
+    def route_proof():
+        if fault == "foreign-route":
+            raise ValueError("CAPTURE_EXISTING_IAP_UNPROVED")
+        return dict(proof)
+
+    monkeypatch.setattr(b, "route_proof", route_proof)
+    monkeypatch.setattr(b, "account", lambda: calls.append("account"))
     serving = {
         "service_uid": "uid",
         "origin": b.n.API_ORIGIN,
@@ -187,132 +203,178 @@ def fake_bridge(monkeypatch, fault=None):
         "traffic": [{"percent": 100}],
     }
     monkeypatch.setattr(b, "serving", lambda: deepcopy(serving))
+    # Native developer-token provenance is the pinned command, not decoded claims.
+    token = "header.e30.signature"
+    if fault == "token-empty":
+        token = ""
+    if fault == "token-whitespace":
+        token = "header.e30.signature INJECT"
+
+    def management(argv, cap):
+        calls.append(("token-command", argv))
+        assert argv == [
+            str(b.n.SDK / "gcloud"),
+            "auth",
+            "print-identity-token",
+            "--account=" + b.n.ADMIN,
+            "--project=trillionlane-dev",
+            "--quiet",
+        ]
+        assert cap == 8192 and (not token or token not in " ".join(argv))
+        return token.encode()
+
+    monkeypatch.setattr(b, "management", management)
 
     class Socket:
-        def __enter__(self):
-            return self
+        def __init__(self):
+            self.left, self.right = b.socket.socketpair()
+            sockets.append(self)
 
-        def __exit__(self, *args):
-            pass
+        def getpeername(self):
+            return ("127.0.0.1", 9999 if fault == "peer" else 1086)
 
-        def bind(self, address):
-            assert address == ("127.0.0.1", 18085)
-            calls.append(("bind", address))
-            if fault == "occupied":
-                raise OSError("busy")
+        def settimeout(self, value):
+            assert value > 0
+            calls.append(("remaining-timeout", value))
+            if fault == "late-read" and value <= 1:
+                raise TimeoutError("remaining allowance exhausted")
 
-    monkeypatch.setattr(b.socket, "socket", Socket)
+        def fileno(self):
+            return self.left.fileno()
 
-    class Process:
-        pid = 100
+        def getpeercert(self):
+            return {} if fault == "certificate" else {"verified": True}
 
-        def __init__(self, argv, **kwargs):
-            calls.append(("spawn", argv, kwargs))
-            assert argv[:5] == [str(b.n.SDK / "gcloud"), "run", "services", "proxy", b.n.SERVICE]
-            assert "--port=18085" in argv and not any(x.startswith("--token") for x in argv)
-            assert (
-                kwargs["start_new_session"]
-                and kwargs["stdout"] == subprocess.DEVNULL
-                and kwargs["stderr"] == subprocess.DEVNULL
-            )
-            assert kwargs["env"]["CLOUDSDK_CORE_DISABLE_FILE_LOGGING"] == "1"
+        def close(self):
+            self.left.close()
+            self.right.close()
 
-        def poll(self):
-            return None
+    def connect(address, timeout):
+        assert address == ("127.0.0.1", 1086) and timeout == 30
+        calls.append(("owned-socket", address))
+        return Socket()
 
-        def wait(self, timeout):
-            calls.append(("reap", timeout))
+    monkeypatch.setattr(b.socket, "create_connection", connect)
 
-    monkeypatch.setattr(b.subprocess, "Popen", Process)
-    monkeypatch.setattr(b.os, "killpg", lambda pid, sig: signals.append((pid, sig)))
+    class Context:
+        check_hostname = True
+        verify_mode = b.ssl.CERT_REQUIRED
 
-    def listener(port):
-        calls.append(("listener", port))
-        assert port == 18085  # 8085 is never queried or contacted
-        return {999 if fault == "foreign" else 101}
+        def wrap_socket(self, raw, server_hostname):
+            assert server_hostname == b.API_HOST
+            calls.append(("sni", server_hostname))
+            return raw
 
-    monkeypatch.setattr(b, "listener", listener)
-    monkeypatch.setattr(b.n, "command", lambda *args: b"100 1\n101 100\n999 1\n")
-
-    def bounded(argv, cap, timeout):
-        calls.append(("unauth", argv))
-        assert argv[0:2] == ["/usr/bin/curl", "--disable"] and "--include" in argv
-        assert argv[-1].startswith(b.n.API_ORIGIN) and "18085" not in argv[-1]
-        assert "--header" not in argv and "--cookie" not in argv
-        assert cap == 2_000_000
-        code = "200" if fault == "public" else "403"
-        return SimpleNamespace(
-            returncode=0, stdout=("HTTP/2 " + code + "\r\n\r\nprivate body never retained").encode()
-        )
-
-    monkeypatch.setattr(b.n, "bounded_process", bounded)
+    monkeypatch.setattr(b.ssl, "create_default_context", Context)
 
     class Response:
-        status = 200
-
-        def __init__(self, url):
-            self.url = url
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            pass
+        def __init__(self, authenticated):
+            self.status = (
+                (302 if fault == "redirect" else 403 if fault == "server-rejects-token" else 200)
+                if authenticated
+                else (200 if fault == "public" else 403)
+            )
+            self.body = (
+                b"x" * (2_000_001 if fault == "oversize" else 70000)
+                if fault in {"oversize", "late-read"}
+                else b'{"ok":true}'
+            )
+            self.cursor = 0
 
         def read(self, cap):
-            assert cap == 2_000_001
-            return b'{"ok":true}'
+            raw = self.body[self.cursor : self.cursor + cap]
+            self.cursor += len(raw)
+            if fault == "late-read":
+                clock[0] = 29.0
+            return raw
 
-    class Opener:
-        def open(self, request, timeout):
-            calls.append(("auth", request.full_url))
-            assert request.full_url.startswith("http://127.0.0.1:18085/") and timeout == 30
-            return Response(request.full_url)
+        def isclosed(self):
+            return self.cursor >= len(self.body)
 
-    monkeypatch.setattr(b, "build_opener", lambda *args: Opener())
-    return calls, signals
+    class Connection:
+        def __init__(self, host, port, timeout, context):
+            assert (
+                host == b.API_HOST
+                and port == 443
+                and timeout == 30
+                and isinstance(context, Context)
+            )
+            self.sock = None
+            self.auto_open = 1
+
+        def request(self, method, target, headers):
+            assert method == "GET" and target.startswith("/api/")
+            assert self.auto_open == 0 and self.sock is not None
+            assert headers["Host"] == b.API_HOST
+            self.authenticated = "Authorization" in headers
+            if self.authenticated:
+                assert headers["Authorization"] == "Bearer " + token
+            else:
+                assert set(headers) == {"Host", "Accept"}
+            calls.append(("request", target, self.authenticated))
+            if fault == "private-exception":
+                raise RuntimeError(token)
+
+        def getresponse(self):
+            return Response(self.authenticated)
+
+        def close(self):
+            if self.sock is not None:
+                self.sock.close()
+
+    monkeypatch.setattr(b.http.client, "HTTPSConnection", Connection)
+    return calls, sockets
 
 
-def test_capture_creates_own_leaf_and_true_noauth_control(monkeypatch):
-    calls, signals = fake_bridge(monkeypatch)
+def test_capture_creates_owned_tls_and_true_header_free_control(monkeypatch):
+    calls, sockets = fake_bridge(monkeypatch)
     with b.CaptureBridge() as api:
-        assert api.controls["authenticated"]
-        assert set(api.controls["unauthenticated_status"].values()) == {403}
-        assert api.attest()["owned_for_capture"]
-    assert all(pid == 100 for pid, _ in signals)
-    assert len([x for x in calls if isinstance(x, tuple) and x[0] == "spawn"]) == 1
-    assert len([x for x in calls if isinstance(x, tuple) and x[0] == "unauth"]) == 2
-    assert not any("ssh" in str(x) for x in calls)
+        assert api.controls["authenticated"] and set(
+            api.controls["unauthenticated_status"].values()
+        ) == {403}
+        assert api.attest()["owned_tls_client"]
+    assert len([x for x in calls if isinstance(x, tuple) and x[0] == "token-command"]) == 1
+    assert len([x for x in calls if isinstance(x, tuple) and x[0] == "request" and not x[2]]) == 2
+    assert all(x.left.fileno() == -1 and x.right.fileno() == -1 for x in sockets)
+    assert not any("18085" in str(x) or "proxy" in str(x) for x in calls)
 
 
 @pytest.mark.parametrize(
-    "fault,reason",
+    "fault",
     [
-        ("occupied", "CAPTURE_PORT_OCCUPIED"),
-        ("foreign", "CAPTURE_EXCLUSIVE_BRIDGE"),
-        ("public", "CAPTURE_UNAUTHENTICATED_CONTROL"),
+        "foreign-route",
+        "peer",
+        "certificate",
+        "public",
+        "token-empty",
+        "token-whitespace",
+        "redirect",
+        "server-rejects-token",
+        "oversize",
+        "private-exception",
     ],
 )
-def test_no_ambient_or_public_route_authority(monkeypatch, fault, reason):
-    calls, signals = fake_bridge(monkeypatch, fault)
-    with pytest.raises(ValueError, match=reason):
+def test_no_foreign_route_bad_tls_token_redirect_or_public_service_authority(monkeypatch, fault):
+    calls, sockets = fake_bridge(monkeypatch, fault)
+    with pytest.raises(ValueError) as caught:
         with b.CaptureBridge():
-            pytest.fail("must not accept route")
-    if fault == "occupied":
-        assert signals == [] and not [
-            x for x in calls if isinstance(x, tuple) and x[0] == "account"
-        ]
-    else:
-        assert signals and all(pid == 100 for pid, _ in signals)
+            pytest.fail("must reject")
+    assert "header." not in str(caught.value)
+    assert all(x.left.fileno() == -1 and x.right.fileno() == -1 for x in sockets)
+    if fault == "foreign-route":
+        assert "account" not in calls
+    if fault in {"peer", "certificate", "token-empty", "token-whitespace"}:
+        assert not [x for x in calls if isinstance(x, tuple) and x[0] == "request"]
 
 
-def test_leaf_replacement_and_serving_drift_stop(monkeypatch):
-    calls, signals = fake_bridge(monkeypatch)
+def test_forward_replacement_and_serving_drift_stop(monkeypatch):
+    fake_bridge(monkeypatch)
     with b.CaptureBridge() as api:
-        monkeypatch.setattr(b, "listener", lambda port: {102})
-        with pytest.raises(ValueError, match="CAPTURE_BRIDGE_REPLACED"):
+        original = b.route_proof
+        monkeypatch.setattr(b, "route_proof", lambda: {"changed": True})
+        with pytest.raises(ValueError, match="CAPTURE_FIXED_TLS_REQUEST_STOP"):
             api.get(a.ROUTES[0], {}, max_bytes=2_000_000, timeout=30)
-        monkeypatch.setattr(b, "listener", lambda port: {101})
+        monkeypatch.setattr(b, "route_proof", original)
         monkeypatch.setattr(b, "serving", lambda: {"changed": True})
         with pytest.raises(ValueError, match="CAPTURE_SERVING_DRIFT"):
             api.attest()
@@ -320,7 +382,7 @@ def test_leaf_replacement_and_serving_drift_stop(monkeypatch):
 
 def test_missing_existing_iap_is_precise_stop_without_ssh(monkeypatch):
     monkeypatch.setattr(b, "listener", lambda port: set())
-    monkeypatch.setattr(b.n, "command", lambda *args: pytest.fail("no native command"))
+    monkeypatch.setattr(b, "management", lambda *args: pytest.fail("no native command"))
     with pytest.raises(ValueError, match="CAPTURE_EXISTING_IAP_UNPROVED"):
         b.route_proof()
 
@@ -343,12 +405,12 @@ def test_fresh_serving_scope_is_closed(monkeypatch, fault):
         value["status"]["url"] = "https://outside.invalid"
     else:
         value["status"]["latestReadyRevisionName"] = "foreign-service"
-    monkeypatch.setattr(b.n, "command", lambda *args: r.canonical(value))
+    monkeypatch.setattr(b, "management", lambda *args: r.canonical(value))
     with pytest.raises(ValueError):
         b.serving()
 
 
-@pytest.mark.parametrize("fault", [None, "uid", "helper", "python"])
+@pytest.mark.parametrize("fault", [None, "uid", "helper", "python", "duplicate-proxy"])
 def test_existing_route_is_discovered_from_fixed_source_not_caller_pid(
     monkeypatch, tmp_path, fault
 ):
@@ -356,22 +418,24 @@ def test_existing_route_is_discovered_from_fixed_source_not_caller_pid(
     executable.write_bytes(b"synthetic native Python bytes")
     monkeypatch.setattr(b, "PYTHON_HASHES", {r.sha(executable.read_bytes())})
     monkeypatch.setattr(
-        b, "listener", lambda port: {20} if port == 1085 else pytest.fail("wrong port")
+        b, "listener", lambda port: {20} if port == 1086 else pytest.fail("wrong port")
     )
+    monkeypatch.setattr(route, "expected_ssh_command", lambda: "/usr/bin/ssh reviewed-fixed-argv")
     calls = []
 
     def command(argv, cap):
         calls.append(argv)
-        assert argv[0:2] == ["/bin/ps", "-p"] and cap == 4096
-        pid = argv[2]
+        assert argv[0:3] == ["/bin/ps", "-ww", "-p"] and cap == 4096
+        pid = argv[3]
         uid = os.getuid() + 1 if fault == "uid" else os.getuid()
         if pid == "20":
-            return f"{uid} 10 /usr/bin/ssh\n".encode()
-        helper = "/wrong-helper.py" if fault == "helper" else str(b.n.HELPER)
+            extra = " -o ProxyCommand=foreign" if fault == "duplicate-proxy" else ""
+            return f"{uid} 10 /usr/bin/ssh reviewed-fixed-argv{extra}\n".encode()
+        helper = "/wrong-helper.py" if fault == "helper" else str(b.ROUTE_HELPER)
         path = executable if fault != "python" else tmp_path / "missing-python"
-        return f"{uid} 1 {path} {helper}\n".encode()
+        return f"{uid} 1 {path} -I -S {helper} --start-read-only-route\n".encode()
 
-    monkeypatch.setattr(b.n, "command", command)
+    monkeypatch.setattr(b, "management", command)
     if fault:
         with pytest.raises(ValueError):
             b.route_proof()
@@ -380,7 +444,7 @@ def test_existing_route_is_discovered_from_fixed_source_not_caller_pid(
         assert (
             proof["root_pid"] == 10
             and proof["socket_pid"] == 20
-            and proof["source_sha256"] == b.n.HELPER_SHA
+            and proof["source_sha256"] == b.ROUTE_HELPER_SHA
         )
     assert all("84386" not in argv for argv in calls)
 
@@ -390,14 +454,14 @@ def test_missing_pinned_sdk_binary_stops_before_any_native_auth(monkeypatch):
 
     def pinned(path, digest):
         calls.append(path)
-        if path.name == "cloud-run-proxy":
+        if path.name == "ssh":
             raise FileNotFoundError("missing installed component")
 
     monkeypatch.setattr(b.n, "pinned", pinned)
-    monkeypatch.setattr(b.n, "account", lambda *args: pytest.fail("no account/token call"))
+    monkeypatch.setattr(b, "account", lambda *args: pytest.fail("no account/token call"))
     with pytest.raises(FileNotFoundError):
         b.CaptureBridge().__enter__()
-    assert any(path.name == "cloud-run-proxy" for path in calls)
+    assert any(path.name == "ssh" for path in calls)
 
 
 def test_output_outside_private_capture_root_is_never_created(monkeypatch, tmp_path):
@@ -660,3 +724,690 @@ def test_imported_main_cannot_enroll_even_with_injected_test_adapters(monkeypatc
         lambda: (_ for _ in ()).throw(AssertionError("MUST_NOT_ENROLL")),
     )
     assert entry.main(["--capture-read-only"]) == 1
+
+
+def route_local_fixture(monkeypatch, tmp_path):
+    import base64
+    import hashlib
+
+    key = tmp_path / "google_compute_engine"
+    key.write_bytes(b"private bytes must never be copied")
+    key.chmod(0o600)
+    public = base64.b64encode(b"synthetic public key").decode()
+    key.with_suffix(".pub").write_text("ssh-ed25519 " + public + " test\n")
+    server = base64.b64encode(b"synthetic server public key").decode()
+    known = tmp_path / "google_compute_known_hosts"
+    known.write_text("compute.1234 ssh-ed25519 " + server + "\n")
+    profile = {
+        "posixAccounts": [
+            {"primary": True, "operatingSystemType": "LINUX", "username": "admin_fixed"}
+        ],
+        "sshPublicKeys": {"registered": {"key": "ssh-ed25519 " + public + " test"}},
+    }
+    host = {
+        "key_type": "ssh-ed25519",
+        "matching_key_count": 1,
+        "host_key_alias": "compute.1234",
+        "vm_instance_id": "1234",
+        "known_hosts_path": str(known),
+        "known_hosts_sha256": route.sha(known.read_bytes()),
+        "fingerprint_sha256": "SHA256:"
+        + base64.b64encode(hashlib.sha256(b"synthetic server public key").digest())
+        .decode()
+        .rstrip("="),
+    }
+    values = {name: {} for name in route.RECEIPTS}
+    values.update({"OSLOGIN.private.json": profile, "HOST_KEY_PIN.private.json": host})
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    pins = {}
+    for name, value in values.items():
+        raw = route.canonical(value)
+        (evidence / name).write_bytes(raw)
+        (evidence / name).chmod(0o600)
+        pins[name] = route.sha(raw)
+    monkeypatch.setattr(route, "KEY", key)
+    monkeypatch.setattr(route, "EVIDENCE", evidence)
+    monkeypatch.setattr(route, "RECEIPTS", pins)
+    return key, known, profile
+
+
+def test_fixed_route_local_identity_host_and_key_witness_no_private_key_read(monkeypatch, tmp_path):
+    key, known, profile = route_local_fixture(monkeypatch, tmp_path)
+    original = Path.open
+
+    def no_key_read(path, *args, **kwargs):
+        assert path != key, "private key must remain with native SSH"
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", no_key_read)
+    pins = route.local_pins()
+    assert pins["username"] == "admin_fixed" and pins["host_alias"] == "compute.1234"
+    assert pins["profile"] == profile and pins["known_hosts"] == str(known)
+
+
+@pytest.mark.parametrize("fault", ["key-mode", "pubkey", "certificate", "host", "profile"])
+def test_fixed_route_local_pin_drift_stops_before_native_auth(monkeypatch, tmp_path, fault):
+    key, known, _ = route_local_fixture(monkeypatch, tmp_path)
+    if fault == "key-mode":
+        key.chmod(0o644)
+    elif fault == "pubkey":
+        key.with_suffix(".pub").write_text("ssh-ed25519 Zm9yZWlnbg== other\n")
+    elif fault == "certificate":
+        key.with_name(key.name + "-cert.pub").write_text("foreign certificate")
+    elif fault == "host":
+        known.write_text("compute.1234 ssh-ed25519 Zm9yZWlnbg==\n")
+    else:
+        (route.EVIDENCE / "OSLOGIN.private.json").write_bytes(b"{}")
+    monkeypatch.setattr(route, "command", lambda *a, **k: pytest.fail("no native auth"))
+    with pytest.raises(ValueError):
+        route.local_pins()
+
+
+def test_native_ssh_has_one_explicit_iap_proxy_and_no_agent_key_mutation_or_remote_command(
+    monkeypatch, tmp_path
+):
+    route_local_fixture(monkeypatch, tmp_path)
+    argv = route.ssh_argv(route.local_pins())
+    proxies = [x for x in argv if x.startswith("ProxyCommand=")]
+    assert len(proxies) == 1
+    assert "compute start-iap-tunnel tl-dev-tlapi-test-host 22 --listen-on-stdin" in proxies[0]
+    assert "--iap-tunnel-disable-connection-check" in proxies[0]
+    assert "compute ssh" not in proxies[0] and "--dry-run" not in argv
+    assert argv[-3:] == ["-L", "127.0.0.1:1086:" + route.API_HOST + ":443", "compute.1234"]
+    for exact in (
+        "IdentityAgent=none",
+        "ForwardAgent=no",
+        "AddKeysToAgent=no",
+        "UpdateHostKeys=no",
+        "StrictHostKeyChecking=yes",
+        "BatchMode=yes",
+        "CertificateFile=none",
+        "ConnectionAttempts=1",
+    ):
+        assert exact in argv
+    assert "-F" in argv and "-N" in argv and "-T" in argv
+    assert "-A" not in argv and "-R" not in argv and "-D" not in argv
+
+
+def route_run_fixture(monkeypatch, tmp_path, fault=None):
+    monkeypatch.setattr(route, "ARTIFACTS", tmp_path)
+    monkeypatch.setattr(route, "_CLI_ACTIVE", True)
+    monkeypatch.setattr(route, "LIFETIME", 60)
+    clock = [0.0]
+    monkeypatch.setattr(route.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        route.time,
+        "sleep",
+        lambda seconds: clock.__setitem__(0, clock[0] + (15 if fault == "startup-timeout" else 30)),
+    )
+    pins = {
+        "username": "admin_fixed",
+        "host_alias": "compute.1234",
+        "known_hosts": "/fixed/known",
+        "instance_id": "1234",
+        "profile": {},
+        "receipt_hashes": {},
+    }
+    count = [0]
+
+    def local():
+        count[0] += 1
+        return dict(pins, username="changed") if fault == "pin-drift" and count[0] > 1 else pins
+
+    monkeypatch.setattr(route, "local_pins", local)
+    monkeypatch.setattr(route, "child_environment", lambda: {"FIXED": "environment"})
+    monkeypatch.setattr(
+        route, "source_identity", lambda env: {"head": "f" * 40, "helper_sha256": "a" * 64}
+    )
+    events = []
+
+    def preflight(pins, env):
+        events.append("preflight")
+        assert list(tmp_path.glob("*/INTENT.private.json"))
+        if fault == "identity":
+            raise ValueError("ROUTE_ACTIVE_ACCOUNT")
+        if fault == "preflight-expired":
+            clock[0] = 30
+
+    monkeypatch.setattr(route, "preflight", preflight)
+
+    class Socket:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def bind(self, address):
+            assert address == ("127.0.0.1", 1086)
+            if fault == "occupied":
+                raise OSError("foreign listener")
+
+    monkeypatch.setattr(route.socket, "socket", Socket)
+
+    class Process:
+        pid = 440
+
+        def poll(self):
+            return 1 if fault == "disconnect" else None
+
+    def popen(argv, **kwargs):
+        events.append("ssh-start")
+        assert argv == route.ssh_argv(pins)
+        assert kwargs == {
+            "env": {"FIXED": "environment"},
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+            "start_new_session": True,
+        }
+        if fault == "unknown-start":
+            raise OSError("unknown process start")
+        return Process()
+
+    monkeypatch.setattr(route.subprocess, "Popen", popen)
+    monkeypatch.setattr(route, "stop_process", lambda p: events.append(("reaped", p.pid)))
+    monkeypatch.setattr(
+        route,
+        "listener",
+        lambda: set() if fault == "startup-timeout" else {999} if fault == "foreign" else {440},
+    )
+    monkeypatch.setattr(route, "unreaped_child_exited", lambda p: fault == "disconnect")
+    return events
+
+
+def test_fixed_route_owned_lifetime_is_finite_and_redacted(monkeypatch, tmp_path):
+    events = route_run_fixture(monkeypatch, tmp_path)
+    root = route.run_route()
+    assert events == ["preflight", "ssh-start", ("reaped", 440)]
+    closed = route.json.loads((root / "CLOSED.private.json").read_bytes())
+    assert closed["ready_observed"] and closed["owned_child_reaped"]
+    assert not closed["retry_permitted"] and not closed["capture_authorized"]
+    assert all(x.stat().st_mode & 0o777 == 0o600 for x in root.iterdir())
+    assert b"admin_fixed" not in b"".join(x.read_bytes() for x in root.iterdir())
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "identity",
+        "occupied",
+        "pin-drift",
+        "preflight-expired",
+        "startup-timeout",
+        "foreign",
+        "disconnect",
+        "unknown-start",
+    ],
+)
+def test_fixed_route_uncertainty_stops_once_and_reaps_only_owned_child(
+    monkeypatch, tmp_path, fault
+):
+    events = route_run_fixture(monkeypatch, tmp_path, fault)
+    with pytest.raises((ValueError, OSError)):
+        route.run_route()
+    roots = list(tmp_path.iterdir())
+    assert len(roots) == 1
+    assert (roots[0] / "STOP.private.json").exists()
+    assert not (roots[0] / "READY.private.json").exists()
+    assert events.count("ssh-start") <= 1
+    if "ssh-start" in events and fault != "unknown-start":
+        assert events[-1] == ("reaped", 440)
+    else:
+        assert not any(isinstance(x, tuple) for x in events)
+
+
+def test_route_explicit_start_is_not_available_through_import(monkeypatch, tmp_path):
+    monkeypatch.setattr(route, "run_route", lambda: pytest.fail("no imported activation"))
+    assert route.main(["--start-read-only-route"]) == 1
+    argv = [sys.executable, "-I", "-S", route.__file__]
+    result = subprocess.run(argv, capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0 and result.stdout == "ROUTE_DEFAULT_NO_CALL\n"
+    for extra in (["--host", "other"], ["--key", "other"], ["--port", "22"]):
+        assert subprocess.run(argv + extra, capture_output=True, timeout=15).returncode == 2
+
+
+def test_route_command_caps_while_reading_and_reaps_local_child(monkeypatch):
+    original = route.stop_process
+    reaped = []
+
+    def stop(process):
+        original(process)
+        reaped.append(process.poll())
+
+    monkeypatch.setattr(route, "stop_process", stop)
+    with pytest.raises(ValueError, match="ROUTE_COMMAND_BOUND"):
+        route.command(
+            [sys.executable, "-c", "print('x'*10000)"], {"PATH": "/usr/bin:/bin"}, cap=128
+        )
+    assert reaped and reaped[-1] is not None
+    with pytest.raises(ValueError, match="ROUTE_COMMAND_TIMEOUT"):
+        route.command(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            {"PATH": "/usr/bin:/bin"},
+            timeout=0.05,
+        )
+    assert len(reaped) == 2 and reaped[-1] is not None
+
+
+def test_fixed_route_and_bridge_import_on_hosted_without_mac_pins(tmp_path):
+    probe = """
+import importlib.util, pathlib, subprocess, sys
+root = pathlib.Path(sys.argv[1])
+sys.path[:0] = [str(root / "scripts"), str(root / "src")]
+subprocess.run = subprocess.check_output = subprocess.Popen = lambda *a, **k: (_ for _ in ()).throw(AssertionError("NATIVE_CALL_ON_IMPORT"))
+original = pathlib.Path.lstat
+def no_mac_probe(path, *args, **kwargs):
+    if str(path).startswith(("/Users/deviojha/.ssh", "/Users/deviojha/google-cloud-sdk", "/usr/bin/ssh")):
+        raise AssertionError("MAC_PIN_ON_IMPORT")
+    return original(path, *args, **kwargs)
+pathlib.Path.lstat = no_mac_probe
+import tagging_systemwide_iap_route_once as route
+import tagging_systemwide_capture_bridge
+import capture_tagging_systemwide_readonly_once as capture
+assert not route._CLI_ACTIVE and capture.native is None
+print("ALL_THREE_IMPORTS_INERT")
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", probe, str(Path(entry.__file__).resolve().parents[1])],
+        env=dict(os.environ, CI="true"),
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "ALL_THREE_IMPORTS_INERT" in result.stdout
+
+
+@pytest.mark.parametrize("fault", [None, "account", "profile", "vm-id", "vm-sa", "oslogin"])
+def test_route_native_preflight_is_readonly_and_binds_fresh_profile_and_vm(monkeypatch, fault):
+    pins = {"profile": {"one": "fixed profile"}, "instance_id": "1234"}
+    monkeypatch.setattr(route, "fixed_file", lambda *args, **kwargs: b"pinned native bytes")
+    monkeypatch.setattr(route, "PYTHON_SHA", route.sha(Path(sys.executable).resolve().read_bytes()))
+    calls = []
+
+    def command(argv, env, **kwargs):
+        calls.append(argv)
+        assert "set-iam-policy" not in argv and "ssh" not in argv and "add-metadata" not in argv
+        assert "import-ssh-public-key" not in argv
+        if "get-value" in argv:
+            return b"(unset)\n"
+        if "list" in argv:
+            assert not any(x.startswith("--account") for x in argv)
+            return (
+                b"foreign@example.invalid\n"
+                if fault == "account"
+                else (route.ADMIN + "\n").encode()
+            )
+        assert "--account=" + route.ADMIN in argv
+        if "describe-profile" in argv:
+            return route.canonical({"foreign": True} if fault == "profile" else pins["profile"])
+        assert argv[1:4] == ["compute", "instances", "describe"]
+        return route.canonical(
+            {
+                "id": "999" if fault == "vm-id" else "1234",
+                "name": route.VM,
+                "status": "RUNNING",
+                "metadata": {
+                    "items": [
+                        {
+                            "key": "enable-oslogin",
+                            "value": "FALSE" if fault == "oslogin" else "TRUE",
+                        }
+                    ]
+                },
+                "serviceAccounts": [{"email": "foreign" if fault == "vm-sa" else route.WORKER}],
+            }
+        )
+
+    monkeypatch.setattr(route, "command", command)
+    if fault:
+        with pytest.raises(ValueError):
+            route.preflight(pins, {})
+    else:
+        route.preflight(pins, {})
+        assert len(calls) == 9
+
+
+def test_route_stop_reaps_only_its_created_process_group_even_if_parent_exited(monkeypatch):
+    events = []
+
+    class Process:
+        pid = 777
+        returncode = None
+
+        def wait(self, timeout):
+            events.append(("wait", timeout))
+            self.returncode = 0
+            return 0
+
+    monkeypatch.setattr(route.os, "killpg", lambda pid, sig: events.append(("kill", pid, sig)))
+    monkeypatch.setattr(route, "unreaped_child_exited", lambda p: True)
+    route.stop_process(Process())
+    assert [x[1] for x in events if x[0] == "kill"] == [777, 777]
+    assert [x[2] for x in events if x[0] == "kill"] == [route.signal.SIGTERM, route.signal.SIGKILL]
+
+
+def test_route_ready_receipt_failure_never_leaves_owned_ssh_running(monkeypatch, tmp_path):
+    events = route_run_fixture(monkeypatch, tmp_path)
+    original = route.store
+
+    def store(root, name, value):
+        if name == "READY.private.json":
+            raise OSError("simulated fsync failure")
+        return original(root, name, value)
+
+    monkeypatch.setattr(route, "store", store)
+    with pytest.raises(OSError):
+        route.run_route()
+    assert events[-1] == ("reaped", 440)
+    assert list(tmp_path.glob("*/STOP.private.json"))
+    assert not list(tmp_path.glob("*/READY.private.json"))
+
+
+def test_route_source_bytes_changed_before_auth_stops(monkeypatch):
+    monkeypatch.setattr(route, "fixed_file", lambda *a, **k: b"local changed bytes")
+
+    def command(argv, env, **kwargs):
+        if "status" in argv:
+            return b""
+        if "rev-parse" in argv:
+            return b"f" * 40 + b"\n"
+        assert "show" in argv
+        return b"reviewed bytes"
+
+    monkeypatch.setattr(route, "command", command)
+    with pytest.raises(ValueError, match="ROUTE_SOURCE_BYTES"):
+        route.source_identity({})
+
+
+def test_reaped_child_never_receives_any_group_signal(monkeypatch):
+    process = SimpleNamespace(pid=777, returncode=0)
+    monkeypatch.setattr(route.os, "killpg", lambda *args: pytest.fail("NO_SIGNAL_AFTER_REAP"))
+    with pytest.raises(ValueError, match="ROUTE_CHILD_ALREADY_REAPED"):
+        route.stop_process(process)
+
+
+@pytest.mark.parametrize("adapter", ["route", "native"])
+def test_unreaped_anchor_survives_both_signals_and_owned_term_resistant_child_is_cleaned(
+    monkeypatch,
+    adapter,
+):
+    import time
+
+    exited = route.unreaped_child_exited if adapter == "route" else native._native_unreaped_exit
+    cleanup = route.stop_process if adapter == "route" else native._native_failure_cleanup
+
+    code = """
+import os, signal, time
+read_ready, write_ready = os.pipe()
+child = os.fork()
+if child == 0:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    os.write(write_ready, b"R")
+    time.sleep(30)
+else:
+    os.read(read_ready, 1)
+    print(child, flush=True)
+    time.sleep(0.05)
+"""
+    process = subprocess.Popen(
+        [sys.executable, "-I", "-S", "-c", code],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    initial_group = os.getpgid(process.pid)
+    child_pid = int(process.stdout.readline())
+    deadline = time.monotonic() + 3
+    try:
+        while not exited(process):
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        assert process.returncode is None  # Exited leader is retained, not poll/wait reaped.
+        real_kill = route.os.killpg
+        signals = []
+
+        def kill_owned(pgid, signum):
+            assert process.returncode is None
+            assert initial_group == process.pid == pgid
+            assert exited(process)
+            signals.append(signum)
+            real_kill(pgid, signum)
+
+        monkeypatch.setattr(route.os, "killpg", kill_owned)
+        cleanup(process)
+        assert signals == [route.signal.SIGTERM, route.signal.SIGKILL]
+        assert process.returncode == 0
+        state = subprocess.run(
+            ["/bin/ps", "-p", str(child_pid), "-o", "stat="],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        assert state.returncode == 1 or state.stdout.strip().startswith("Z")
+    finally:
+        if process.returncode is None:
+            cleanup(process)
+        process.stdout.close()
+
+
+def test_fixed_tls_rejects_unreviewed_paths_before_creating_or_authenticating_socket(monkeypatch):
+    calls, _ = fake_bridge(monkeypatch)
+    with b.CaptureBridge() as api:
+        count = len(calls)
+        for path, params in (
+            ("https://foreign.invalid/api/health", {}),
+            ("/api/unreviewed", {}),
+            (a.ROUTES[0], {"redirect": "foreign"}),
+        ):
+            with pytest.raises(ValueError):
+                api.get(path, params, max_bytes=2_000_000, timeout=30)
+        assert len(calls) == count
+
+
+def test_private_tls_exception_has_no_token_bearing_context(monkeypatch):
+    fake_bridge(monkeypatch, "private-exception")
+    with pytest.raises(ValueError) as caught:
+        with b.CaptureBridge():
+            pytest.fail("private failure must stop")
+    assert caught.value.__context__ is None
+    assert "header.e30.signature" not in str(caught.value)
+
+
+@pytest.mark.parametrize("fault", ["proxy/type", "api_endpoint_overrides/run", "active-account"])
+def test_management_and_token_path_cannot_inherit_proxy_or_other_account(monkeypatch, fault):
+    def management(argv, cap):
+        if "get-value" in argv:
+            return b"foreign" if argv[-1] == fault else b"(unset)"
+        assert "list" in argv and not any(x.startswith("--account") for x in argv)
+        return b"foreign@example.invalid" if fault == "active-account" else b.ADMIN.encode()
+
+    monkeypatch.setattr(b, "management", management)
+    with pytest.raises(ValueError):
+        b.account()
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_darwin_signal_permission_denial_needs_positive_empty_group_proof(monkeypatch, live):
+    events = []
+
+    class Process:
+        pid = 888
+        returncode = None
+
+        def wait(self, timeout):
+            events.append("reap")
+            self.returncode = 0
+
+    def denied(*args):
+        events.append("signal-attempt")
+        raise PermissionError("zombie-only or denied group")
+
+    monkeypatch.setattr(route.os, "killpg", denied)
+    monkeypatch.setattr(route, "unreaped_child_exited", lambda p: True)
+    monkeypatch.setattr(route, "group_has_live_members", lambda pid: live)
+    if live:
+        with pytest.raises(ValueError, match="ROUTE_GROUP_SIGNAL_DENIED"):
+            route.stop_process(Process())
+        assert events == ["signal-attempt"]
+    else:
+        route.stop_process(Process())
+        assert events == ["signal-attempt", "signal-attempt", "reap"]
+
+
+def test_late_tls_body_read_uses_remaining_request_allowance(monkeypatch):
+    calls, sockets = fake_bridge(monkeypatch, "late-read")
+    with pytest.raises(ValueError):
+        with b.CaptureBridge():
+            pytest.fail("late read must stop")
+    allowances = [x[1] for x in calls if isinstance(x, tuple) and x[0] == "remaining-timeout"]
+    assert allowances[-1] <= 1 and allowances[0] == 30
+    assert all(x.left.fileno() == -1 for x in sockets)
+
+
+def test_native_sdk_runtime_is_explicit_pinned_and_has_no_proxy_or_site_hooks(monkeypatch):
+    for key in list(os.environ):
+        if key.startswith("CLOUDSDK_AUTH_") or key in {
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "GOOGLE_GHA_CREDS_PATH",
+        }:
+            monkeypatch.delenv(key)
+    env = route.child_environment()
+    assert env["CLOUDSDK_PYTHON"] == str(route.SDK_PYTHON)
+    assert str(route.SDK_PYTHON) in route.NATIVE_PINS
+    assert env["CLOUDSDK_PYTHON_ARGS"] == "-S"
+    assert not any(
+        "PROXY" in key or key in {"SSH_AUTH_SOCK", "PYTHONPATH", "VIRTUAL_ENV"} for key in env
+    )
+
+
+def test_native_cleanup_never_signals_reaped_or_unknown_child(monkeypatch):
+    monkeypatch.setattr(native.os, "killpg", lambda *args: pytest.fail("NO_SIGNAL_WITHOUT_ANCHOR"))
+    native._native_failure_cleanup(SimpleNamespace(pid=777, returncode=0))
+    monkeypatch.setattr(
+        native,
+        "_native_unreaped_exit",
+        lambda p: (_ for _ in ()).throw(ValueError("NATIVE_CHILD_OWNERSHIP_LOST")),
+    )
+    with pytest.raises(ValueError, match="NATIVE_CHILD_OWNERSHIP_LOST"):
+        native._native_failure_cleanup(SimpleNamespace(pid=777, returncode=None))
+
+
+def test_native_failure_signals_precede_single_final_reap(monkeypatch):
+    events = []
+
+    class Process:
+        pid = 888
+        returncode = None
+
+        def wait(self, timeout):
+            assert self.returncode is None
+            events.append("reap")
+            self.returncode = 0
+
+    process = Process()
+    monkeypatch.setattr(native, "_native_unreaped_exit", lambda p: True)
+
+    def signal_owned(pid, signum):
+        assert process.returncode is None and pid == process.pid
+        events.append(signum)
+
+    monkeypatch.setattr(native.os, "killpg", signal_owned)
+    native._native_failure_cleanup(process)
+    assert events == [route.signal.SIGTERM, route.signal.SIGKILL, "reap"]
+
+
+@pytest.mark.parametrize("adapter", ["route", "native"])
+def test_real_ownership_observer_distinguishes_running_zombie_and_external_reap(
+    monkeypatch, adapter
+):
+    import time
+
+    observe = route.unreaped_child_exited if adapter == "route" else native._native_unreaped_exit
+    cleanup = route.stop_process if adapter == "route" else native._native_failure_cleanup
+    process = subprocess.Popen(
+        [sys.executable, "-I", "-S", "-c", "import sys;sys.stdin.buffer.read(1)"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    status = None
+    try:
+        assert observe(process) is False and process.returncode is None
+        process.stdin.write(b"X")
+        process.stdin.close()
+        deadline = time.monotonic() + 3
+        while not observe(process):
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        assert process.returncode is None
+        pid, status = os.waitpid(process.pid, 0)  # Deliberately simulate an outside reaper.
+        assert pid == process.pid and process.returncode is None
+        monkeypatch.setattr(
+            os, "killpg", lambda *args: pytest.fail("NO_SIGNAL_AFTER_OWNERSHIP_LOSS")
+        )
+        with pytest.raises(ValueError, match="CHILD_OWNERSHIP_LOST"):
+            observe(process)
+        with pytest.raises(ValueError, match="CHILD_OWNERSHIP_LOST"):
+            cleanup(process)
+    finally:
+        if status is not None:
+            process.returncode = os.waitstatus_to_exitcode(status)
+        elif process.returncode is None:
+            cleanup(process)
+
+
+@pytest.mark.parametrize("adapter", ["route", "native"])
+@pytest.mark.parametrize("fault", ["pid", "signo", "errno", "code", "echild"])
+def test_darwin_waitid_event_is_bound_to_child_before_any_signal(monkeypatch, adapter, fault):
+    module = route if adapter == "route" else native
+    observe = route.unreaped_child_exited if adapter == "route" else native._native_unreaped_exit
+    cleanup = route.stop_process if adapter == "route" else native._native_failure_cleanup
+    ready = "_route_observer_ready" if adapter == "route" else "_native_observer_ready"
+    monkeypatch.setattr(module, ready, lambda: None)
+    monkeypatch.delattr(os, "waitid", raising=False)
+
+    class Waitid:
+        def __call__(self, kind, requested_pid, buffer, flags):
+            assert kind == os.P_PID and requested_pid == 777 and flags & os.WNOWAIT
+            if fault == "echild":
+                module.ctypes.set_errno(module.errno.ECHILD)
+                return -1
+            fields = module.ctypes.cast(buffer, module.ctypes.POINTER(module.ctypes.c_int))
+            values = [route.signal.SIGCHLD, 0, 1, 777]
+            values[{"signo": 0, "errno": 1, "code": 2, "pid": 3}[fault]] = 999
+            for index, value in enumerate(values):
+                fields[index] = value
+            return 0
+
+    monkeypatch.setattr(
+        module.ctypes, "CDLL", lambda *args, **kwargs: SimpleNamespace(waitid=Waitid())
+    )
+    monkeypatch.setattr(os, "killpg", lambda *args: pytest.fail("NO_SIGNAL_FOR_WRONG_EVENT"))
+    process = SimpleNamespace(pid=777, returncode=None)
+    with pytest.raises(ValueError, match="CHILD_(EVENT_BINDING|OWNERSHIP_LOST)"):
+        observe(process)
+    with pytest.raises(ValueError, match="CHILD_(EVENT_BINDING|OWNERSHIP_LOST)"):
+        cleanup(process)
+
+
+@pytest.mark.parametrize("adapter", ["route", "native"])
+def test_ownership_loss_after_term_prevents_second_group_signal(monkeypatch, adapter):
+    events = []
+    module = route if adapter == "route" else native
+    cleanup = route.stop_process if adapter == "route" else native._native_failure_cleanup
+    observer_name = "unreaped_child_exited" if adapter == "route" else "_native_unreaped_exit"
+
+    def observe(process):
+        if events:
+            raise ValueError("CHILD_OWNERSHIP_LOST")
+        return True
+
+    monkeypatch.setattr(module, observer_name, observe)
+    monkeypatch.setattr(os, "killpg", lambda pid, signum: events.append(signum))
+    with pytest.raises(ValueError, match="CHILD_OWNERSHIP_LOST"):
+        cleanup(SimpleNamespace(pid=777, returncode=None))
+    assert events == [route.signal.SIGTERM]

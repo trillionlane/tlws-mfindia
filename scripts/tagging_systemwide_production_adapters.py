@@ -1,6 +1,8 @@
 """Closed native adapters. No production capture/writer profile or live action enrolled."""
 
 from contextlib import contextmanager
+import errno
+import ctypes
 import hashlib
 import os
 import re
@@ -9,6 +11,7 @@ import signal
 from pathlib import Path
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.parse import quote, urlencode
@@ -32,6 +35,140 @@ API_ORIGIN = "https://tlws-mf-data-dev-kazxufb4wa-el.a.run.app"
 SERVICE = "tlws-mf-data-dev"
 
 
+def _native_observer_ready():
+    r.require(signal.getsignal(signal.SIGCHLD) == signal.SIG_DFL, "NATIVE_CHILD_REAPER_CONFIG")
+    if hasattr(os, "waitid"):
+        r.require(hasattr(os, "WNOWAIT"), "NATIVE_CHILD_OBSERVER_UNSUPPORTED")
+        return
+    # Verified against the installed Darwin SDK: siginfo_t104B, si_signo at0;
+    # first four ints at0/4/8/12 are read from a zeroed256B buffer.
+    r.require(
+        sys.platform == "darwin"
+        and os.uname().release == "25.5.0"
+        and ctypes.sizeof(ctypes.c_int) == 4
+        and ctypes.sizeof(ctypes.c_void_p) == 8
+        and (os.P_PID, os.WNOHANG, os.WEXITED, os.WNOWAIT, signal.SIGCHLD) == (1, 1, 4, 32, 20),
+        "NATIVE_CHILD_ABI_UNSUPPORTED",
+    )
+    r.require(hasattr(ctypes.CDLL(None), "waitid"), "NATIVE_CHILD_OBSERVER_UNSUPPORTED")
+
+
+def _native_unreaped_exit(process):
+    r.require(process.returncode is None, "NATIVE_CHILD_ALREADY_REAPED")
+    _native_observer_ready()
+    try:
+        if hasattr(os, "waitid"):
+            observed = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            if observed is None:
+                return False
+            r.require(
+                observed.si_pid == process.pid
+                and observed.si_signo == signal.SIGCHLD
+                and observed.si_code in {1, 2, 3},
+                "NATIVE_CHILD_EVENT_BINDING",
+            )
+            return True
+        info = ctypes.create_string_buffer(256)
+        waitid = ctypes.CDLL(None, use_errno=True).waitid
+        waitid.argtypes = [ctypes.c_int, ctypes.c_uint, ctypes.c_void_p, ctypes.c_int]
+        waitid.restype = ctypes.c_int
+        status = waitid(
+            os.P_PID, process.pid, ctypes.byref(info), os.WEXITED | os.WNOHANG | os.WNOWAIT
+        )
+        if status != 0:
+            r.require(ctypes.get_errno() != errno.ECHILD, "NATIVE_CHILD_OWNERSHIP_LOST")
+            raise ValueError("NATIVE_CHILD_OBSERVATION")
+        signo, event_errno, code, pid = (
+            ctypes.c_int.from_buffer(info, offset).value for offset in (0, 4, 8, 12)
+        )
+        if signo == 0:
+            r.require((event_errno, code, pid) == (0, 0, 0), "NATIVE_CHILD_EVENT_BINDING")
+            return False
+        r.require(
+            signo == signal.SIGCHLD
+            and event_errno == 0
+            and pid == process.pid
+            and code in {1, 2, 3},
+            "NATIVE_CHILD_EVENT_BINDING",
+        )
+        return True
+    except ChildProcessError:
+        raise ValueError("NATIVE_CHILD_OWNERSHIP_LOST") from None
+
+
+def _native_group_live(pgid):
+    # Fixed read-only metadata probe, independent of any capture route. It has
+    # no descendants; its own cleanup signals only its retained direct PID.
+    process = subprocess.Popen(
+        ["/bin/ps", "-axo", "pgid=,stat="],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        bufsize=0,
+        start_new_session=True,
+    )
+    raw, deadline = bytearray(), time.monotonic() + 5
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            r.require(remaining > 0, "NATIVE_GROUP_SNAPSHOT_TIMEOUT")
+            readable, _, _ = select.select([process.stdout], [], [], remaining)
+            r.require(readable, "NATIVE_GROUP_SNAPSHOT_TIMEOUT")
+            chunk = os.read(process.stdout.fileno(), min(65536, 1048577 - len(raw)))
+            raw.extend(chunk)
+            r.require(len(raw) <= 1048576, "NATIVE_GROUP_SNAPSHOT_BOUND")
+            if not chunk:
+                break
+        r.require(
+            process.wait(timeout=max(0.01, deadline - time.monotonic())) == 0,
+            "NATIVE_GROUP_SNAPSHOT_STOP",
+        )
+    finally:
+        try:
+            if process.returncode is None:
+                if not _native_unreaped_exit(process):
+                    os.kill(process.pid, signal.SIGKILL)
+                process.wait(timeout=2)
+        finally:
+            process.stdout.close()
+    live = False
+    for line in raw.decode().splitlines():
+        fields = line.split()
+        r.require(
+            len(fields) == 2
+            and fields[0].isdigit()
+            and re.fullmatch(r"[A-Za-z+<>0-9-]+", fields[1]),
+            "NATIVE_GROUP_SNAPSHOT_SHAPE",
+        )
+        if int(fields[0]) == pgid and not fields[1].startswith("Z"):
+            live = True
+    return live
+
+
+def _native_failure_cleanup(process):
+    if process.returncode is not None:
+        return  # A reaped child cannot anchor a numeric PGID; never signal it.
+    blocked = signal.pthread_sigmask(
+        signal.SIG_BLOCK, {signal.SIGALRM, signal.SIGTERM, signal.SIGINT}
+    )
+    try:
+        _native_unreaped_exit(process)  # ECHILD/unknown ownership stops before signalling.
+        for signum in (signal.SIGTERM, signal.SIGKILL):
+            _native_unreaped_exit(process)
+            try:
+                os.killpg(process.pid, signum)
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                r.require(not _native_group_live(process.pid), "NATIVE_GROUP_SIGNAL_DENIED")
+            if signum == signal.SIGTERM:
+                deadline = time.monotonic() + 0.2
+                while not _native_unreaped_exit(process) and time.monotonic() < deadline:
+                    time.sleep(0.01)
+        process.wait(timeout=2)  # Single final reap; no signal follows.
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
+
+
 def bounded_process(argv, cap, timeout):
     """Drain at most cap+1 bytes; never communicate()/buffer an unbounded child."""
     r.require(
@@ -41,6 +178,7 @@ def bounded_process(argv, cap, timeout):
         and 0 < timeout <= 30,
         "NATIVE_PROCESS_LIMIT",
     )
+    _native_observer_ready()
     process = subprocess.Popen(
         argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0, start_new_session=True
     )
@@ -69,20 +207,7 @@ def bounded_process(argv, cap, timeout):
     finally:
         try:
             if failed:
-                # The child owns a fresh process group; no unrelated process is signalled.
-                try:
-                    os.killpg(process.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                try:
-                    process.wait(timeout=0.2)
-                except subprocess.TimeoutExpired:
-                    pass
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                process.wait(timeout=2)
+                _native_failure_cleanup(process)
         finally:
             process.stdout.close()
 
