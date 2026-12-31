@@ -411,6 +411,7 @@ def command(argv, env, *, cap=65536, timeout=15, success=(0,), group_cleanup=Tru
         bufsize=0,
     )
     data, used, deadline = bytearray(), 0, time.monotonic() + timeout
+    stderr_seen = False
     try:
         with selectors.DefaultSelector() as poller:
             poller.register(process.stdout, selectors.EVENT_READ, True)
@@ -426,6 +427,8 @@ def command(argv, env, *, cap=65536, timeout=15, success=(0,), group_cleanup=Tru
                     require(used <= cap, "ROUTE_COMMAND_BOUND")
                     if selected.data:
                         data.extend(raw)
+                    else:
+                        stderr_seen = True
         wait_unreaped(process, deadline)
     finally:
         try:
@@ -436,6 +439,7 @@ def command(argv, env, *, cap=65536, timeout=15, success=(0,), group_cleanup=Tru
     require(process.returncode in success, "ROUTE_COMMAND_STOP")
     if process.returncode == 1:
         require(argv == listener_argv() and not data, "ROUTE_LISTENER_FAILURE_OUTPUT")
+        require(not stderr_seen, "ROUTE_LISTENER_DIAGNOSTIC")
     return bytes(data)
 
 

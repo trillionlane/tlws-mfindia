@@ -1547,8 +1547,11 @@ def test_pid_only_listener_protocol_is_complete_decimal_lf(monkeypatch, adapter,
         assert function() == expected
 
 
-@pytest.mark.parametrize("payload", [b"", b"439\n"])
-def test_listener_exit_one_is_only_no_listener_with_empty_stdout(monkeypatch, payload):
+@pytest.mark.parametrize(
+    "payload,diagnostic",
+    [(b"", b""), (b"439\n", b""), (b"", b"PRIVATE_SYNTHETIC_DIAGNOSTIC\n"), (b"", b"\n")],
+)
+def test_listener_exit_one_is_only_no_listener_with_empty_stdout(monkeypatch, payload, diagnostic):
     original = subprocess.Popen
     argv = route.listener_argv()
 
@@ -1562,15 +1565,23 @@ def test_listener_exit_one_is_only_no_listener_with_empty_stdout(monkeypatch, pa
                 "-I",
                 "-S",
                 "-c",
-                "import os;os.write(1," + repr(payload) + ");raise SystemExit(1)",
+                "import os;os.write(1,"
+                + repr(payload)
+                + ");os.write(2,"
+                + repr(diagnostic)
+                + ");raise SystemExit(1)",
             ],
             **kwargs,
         )
 
     monkeypatch.setattr(route.subprocess, "Popen", popen)
-    if payload:
-        with pytest.raises(ValueError, match="ROUTE_LISTENER_FAILURE_OUTPUT"):
+    if payload or diagnostic:
+        with pytest.raises(
+            ValueError, match="ROUTE_LISTENER_(FAILURE_OUTPUT|DIAGNOSTIC)"
+        ) as caught:
             route.command(argv, {"PATH": "/usr/bin:/bin"}, cap=16384, success=(0, 1))
+        assert "PRIVATE_SYNTHETIC_DIAGNOSTIC" not in str(caught.value)
+        assert caught.value.__context__ is None
     else:
         assert route.command(argv, {"PATH": "/usr/bin:/bin"}, cap=16384, success=(0, 1)) == b""
 
