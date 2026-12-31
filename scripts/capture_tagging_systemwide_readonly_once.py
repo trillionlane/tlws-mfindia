@@ -234,6 +234,7 @@ def capture(path):
     if not _CLI_READY:
         raise ValueError("CAPTURE_CLI_ENTRY_REQUIRED")
     context, started = {"stage": "source"}, time.monotonic()
+    api = None
     with dev.process_wall(WALL, context):
         source = source_binding()
         output_root(path)
@@ -253,7 +254,8 @@ def capture(path):
                 "CAPTURE_EXISTING_ENROLLMENT",
             )
             context["stage"] = "owned-bridge"
-            with bridge.CaptureBridge() as api:
+            api = bridge.CaptureBridge()
+            with api:
                 profile = {
                     "db_transport": {
                         "operator": native.ADMIN,
@@ -326,6 +328,12 @@ def capture(path):
                     {
                         "state": "INCOMPLETE_INSPECT_ONLY",
                         "stage": context["stage"],
+                        "bridge_substage": (
+                            api.substage
+                            if type(getattr(api, "substage", None)) is str
+                            and api.substage in bridge.BRIDGE_SUBSTAGES
+                            else "unknown"
+                        ),
                         "retry_permitted": False,
                         "paid_execution_authorized": False,
                     }

@@ -150,20 +150,46 @@ def serving():
         and re.fullmatch(re.escape(n.SERVICE) + r"-[a-z0-9-]{1,100}", revision),
         "CAPTURE_SERVING_IDENTITY",
     )
-    r.require(
-        type(traffic) is list
-        and len(traffic) == 1
-        and type(traffic[0]["percent"]) is int
-        and traffic[0]["percent"] == 100
-        and traffic[0]["revisionName"] == revision,
-        "CAPTURE_SERVING_SPLIT",
-    )
+    r.require(type(traffic) is list and 0 < len(traffic) <= 100, "CAPTURE_SERVING_SPLIT")
+    defaults, tags = 0, set()
+    for row in traffic:
+        r.require(type(row) is dict, "CAPTURE_SERVING_SPLIT")
+        if "tag" not in row:
+            defaults += 1
+            r.require(
+                set(row) <= {"percent", "revisionName", "latestRevision"}
+                and type(row.get("percent")) is int
+                and row["percent"] == 100
+                and row.get("revisionName") == revision
+                and ("latestRevision" not in row or row["latestRevision"] is True),
+                "CAPTURE_SERVING_SPLIT",
+            )
+        else:
+            tag, target, url = row.get("tag"), row.get("revisionName"), row.get("url")
+            r.require(
+                set(row) == {"tag", "revisionName", "url"}
+                and type(tag) is str
+                and re.fullmatch(r"[a-z][a-z0-9-]{0,62}", tag)
+                and tag not in tags
+                and type(target) is str
+                and re.fullmatch(re.escape(n.SERVICE) + r"-[a-z0-9-]{1,100}", target)
+                and type(url) is str
+                and url == "https://" + tag + "---" + n.API_ORIGIN.removeprefix("https://"),
+                "CAPTURE_SERVING_SPLIT",
+            )
+            tags.add(tag)
+    r.require(defaults == 1, "CAPTURE_SERVING_SPLIT")
     return {
         "service_uid": metadata["uid"],
         "origin": status["url"],
         "revision": revision,
         "traffic": traffic,
     }
+
+
+BRIDGE_SUBSTAGES = frozenset(
+    {"native-files", "route-proof", "account", "serving", "token", "tls-context", "controls"}
+)
 
 
 class CaptureBridge:
@@ -174,12 +200,17 @@ class CaptureBridge:
         self._token = None
         self._started = 0
         self.context = None
+        self.substage = "native-files"
 
     def __enter__(self):
         native_files()
+        self.substage = "route-proof"
         self.route = route_proof()
+        self.substage = "account"
         account()
+        self.substage = "serving"
         self.serving = serving()
+        self.substage = "token"
         raw = management(
             [
                 str(n.SDK / "gcloud"),
@@ -200,11 +231,13 @@ class CaptureBridge:
             )
             self._token = token
             self._started = time.monotonic()
+            self.substage = "tls-context"
             self.context = ssl.create_default_context()
             r.require(
                 self.context.check_hostname and self.context.verify_mode == ssl.CERT_REQUIRED,
                 "CAPTURE_TLS_CONTEXT",
             )
+            self.substage = "controls"
             self.controls = self.control_checks()
             return self
         except BaseException:
