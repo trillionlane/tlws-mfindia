@@ -16,7 +16,7 @@ from mfdataindia.tagging import run_authority as a
 from mfdataindia.tagging import systemwide_runtime as r
 
 ROUTE_HELPER = Path(__file__).with_name("tagging_systemwide_iap_route_once.py")
-ROUTE_HELPER_SHA = "d04ef0e88d360bf6e49eb572653ce785bdb28753f62e423ea0296593752943b0"
+ROUTE_HELPER_SHA = "d00b72cbc60042ea8461c84f7e1b1d21a51b4b781dfc114499cdc012230ad003"
 API_PORT = 18085
 SOCKS_PORT = 1085
 SDK_PINS = {
@@ -61,7 +61,8 @@ def route_proof():
     for _ in range(16):
         raw = (
             n.command(
-                ["/bin/ps", "-p", str(pid), "-o", "uid=", "-o", "ppid=", "-o", "command="], 4096
+                ["/bin/ps", "-ww", "-p", str(pid), "-o", "uid=", "-o", "ppid=", "-o", "command="],
+                4096,
             )
             .decode()
             .strip()

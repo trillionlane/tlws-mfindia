@@ -468,6 +468,10 @@ def run_route():
         )
         raise
     finally:
+        if __name__ == "__main__":
+            signal.setitimer(
+                signal.ITIMER_REAL, 0
+            )  # Do not interrupt owned cleanup with our timer.
         if process is not None:
             stop_process(process)
         store(

@@ -364,8 +364,8 @@ def test_existing_route_is_discovered_from_fixed_source_not_caller_pid(
 
     def command(argv, cap):
         calls.append(argv)
-        assert argv[0:2] == ["/bin/ps", "-p"] and cap == 4096
-        pid = argv[2]
+        assert argv[0:3] == ["/bin/ps", "-ww", "-p"] and cap == 4096
+        pid = argv[3]
         uid = os.getuid() + 1 if fault == "uid" else os.getuid()
         if pid == "20":
             extra = " -o ProxyCommand=foreign" if fault == "duplicate-proxy" else ""
