@@ -1,4 +1,4 @@
-"""Fixed existing-key DEV SOCKS route only; default no-call, no compute ssh."""
+"""Fixed existing-key DEV single-destination TLS forward; default no-call."""
 
 import sys
 
@@ -6,8 +6,11 @@ if __name__ == "__main__" and not (sys.flags.isolated and sys.flags.no_site):
     raise SystemExit("STOP_ROUTE_ISOLATED_REQUIRED")
 
 import argparse  # noqa: E402
+from contextlib import closing  # noqa: E402
 import base64  # noqa: E402
 import hashlib  # noqa: E402
+import errno  # noqa: E402
+import select  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
 from pathlib import Path  # noqa: E402
@@ -34,7 +37,8 @@ EVIDENCE = Path(
 )
 ARTIFACTS = Path("/Users/deviojha/projects/codex/artifacts")
 LIFETIME = 1800
-PORT = 1085
+PORT = 1086
+API_HOST = "tlws-mf-data-dev-kazxufb4wa-el.a.run.app"
 PYTHON_SHA = "55ac11267b0d0add99bc7618c16cc9a4670c5e08355d4e6507205846029ee22c"
 NATIVE_PINS = {
     str(SSH): "470f812f6e71ee4ca1b49c79f9c2982c054493e22502d4648bd010feb4b2a9b2",
@@ -204,7 +208,7 @@ def ssh_argv(pins):
     argv = [str(SSH), "-F", "/dev/null", "-T", "-N", "-i", str(KEY), "-l", pins["username"]]
     for option in options:
         argv.extend(["-o", option])
-    return argv + ["-D", "127.0.0.1:1085", pins["host_alias"]]
+    return argv + ["-L", "127.0.0.1:1086:" + API_HOST + ":443", pins["host_alias"]]
 
 
 def expected_ssh_command():
@@ -230,22 +234,110 @@ def child_environment():
     }
 
 
-def stop_process(process):
-    # This PGID is created exclusively by our start_new_session Popen.
-    for signum in (signal.SIGTERM, signal.SIGKILL):
+def unreaped_child_exited(process):
+    require(process.returncode is None, "ROUTE_CHILD_ALREADY_REAPED")
+    require(signal.getsignal(signal.SIGCHLD) == signal.SIG_DFL, "ROUTE_CHILD_REAPER_CONFIG")
+    if hasattr(select, "kqueue"):
+        # Darwin: NOTE_EXIT observes without waitpid/reaping our direct child.
+        with closing(select.kqueue()) as queue:
+            event = select.kevent(
+                process.pid,
+                filter=select.KQ_FILTER_PROC,
+                flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                fflags=select.KQ_NOTE_EXIT,
+            )
+            try:
+                events = queue.control([event], 1, 0)
+            except ProcessLookupError:
+                return True  # Unreaped direct child exited before registration.
+        for event in events:
+            if event.flags & select.KQ_EV_ERROR:
+                require(event.data == errno.ESRCH, "ROUTE_CHILD_OBSERVATION")
+                return True
+            if event.fflags & select.KQ_NOTE_EXIT:
+                return True
+        return False
+    require(hasattr(os, "waitid") and hasattr(os, "WNOWAIT"), "ROUTE_CHILD_OBSERVER_UNSUPPORTED")
+    try:
+        observed = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    except ChildProcessError:
+        raise ValueError("ROUTE_CHILD_OWNERSHIP_LOST") from None
+    return observed is not None
+
+
+def wait_unreaped(process, deadline):
+    while not unreaped_child_exited(process):
+        require(time.monotonic() < deadline, "ROUTE_COMMAND_TIMEOUT")
+        time.sleep(0.01)
+
+
+def group_has_live_members(pgid):
+    # Darwin reports EPERM for an exited, zombie-only group. Prove that case
+    # using a fixed bounded process-state snapshot, not an unverified ignore.
+    raw = command(
+        ["/bin/ps", "-axo", "pgid=,stat="],
+        child_environment(),
+        cap=1048576,
+        timeout=5,
+        group_cleanup=False,
+    )
+    live = False
+    for line in raw.decode().splitlines():
+        fields = line.split()
+        require(
+            len(fields) == 2
+            and fields[0].isdigit()
+            and re.fullmatch(r"[A-Za-z+<>NsIlLsW0-9-]+", fields[1]),
+            "ROUTE_GROUP_SNAPSHOT",
+        )
+        if int(fields[0]) == pgid and not fields[1].startswith("Z"):
+            live = True
+    return live
+
+
+def stop_direct_probe(process):
+    require(process.returncode is None, "ROUTE_CHILD_ALREADY_REAPED")
+    if not unreaped_child_exited(process):
         try:
-            os.killpg(process.pid, signum)
+            os.kill(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-        if signum == signal.SIGTERM:
-            try:
-                process.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                pass
     process.wait(timeout=3)
 
 
-def command(argv, env, *, cap=65536, timeout=15, success=(0,)):
+def stop_process(process):
+    # Retain the unreaped leader until BOTH group signals have finished. Its
+    # reserved PID prevents this owned PGID being reassigned to an ambient group.
+    require(process.returncode is None, "ROUTE_CHILD_ALREADY_REAPED")
+    require(signal.getsignal(signal.SIGCHLD) == signal.SIG_DFL, "ROUTE_CHILD_REAPER_CONFIG")
+    blocked = signal.pthread_sigmask(
+        signal.SIG_BLOCK, {signal.SIGALRM, signal.SIGTERM, signal.SIGINT}
+    )
+    try:
+        unreaped_child_exited(process)  # Prove supported non-reaping observation before signalling.
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            require(not group_has_live_members(process.pid), "ROUTE_GROUP_SIGNAL_DENIED")
+        deadline = time.monotonic() + 2
+        while not unreaped_child_exited(process) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            require(not group_has_live_members(process.pid), "ROUTE_GROUP_SIGNAL_DENIED")
+        # This is the only reap. No kill/killpg may follow it.
+        process.wait(timeout=3)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
+
+
+def command(argv, env, *, cap=65536, timeout=15, success=(0,), group_cleanup=True):
+    require(group_cleanup or argv == ["/bin/ps", "-axo", "pgid=,stat="], "ROUTE_PROBE_SCOPE")
     process = subprocess.Popen(
         argv,
         env=env,
@@ -270,20 +362,20 @@ def command(argv, env, *, cap=65536, timeout=15, success=(0,)):
                     require(used <= cap, "ROUTE_COMMAND_BOUND")
                     if selected.data:
                         data.extend(raw)
-        require(
-            process.wait(timeout=max(0.01, deadline - time.monotonic())) in success,
-            "ROUTE_COMMAND_STOP",
-        )
-        return bytes(data)
+        wait_unreaped(process, deadline)
     finally:
-        stop_process(process)
-        process.stdout.close()
-        process.stderr.close()
+        try:
+            (stop_process if group_cleanup else stop_direct_probe)(process)
+        finally:
+            process.stdout.close()
+            process.stderr.close()
+    require(process.returncode in success, "ROUTE_COMMAND_STOP")
+    return bytes(data)
 
 
 def listener():
     raw = command(
-        ["/usr/sbin/lsof", "-nP", "-iTCP:1085", "-sTCP:LISTEN", "-Fp"],
+        ["/usr/sbin/lsof", "-nP", "-iTCP:1086", "-sTCP:LISTEN", "-Fp"],
         child_environment(),
         cap=16384,
         success=(0, 1),
@@ -301,6 +393,9 @@ def preflight(pins, env):
         "auth/impersonate_service_account",
         "auth/credential_file_override",
         "auth/access_token_file",
+        "proxy/type",
+        "proxy/address",
+        "proxy/port",
     ):
         raw = (
             command([str(SDK / "bin/gcloud"), "config", "get-value", setting], env, cap=1024)
@@ -404,7 +499,7 @@ def run_route():
             root,
             "INTENT.private.json",
             {
-                "scope": "ONE_READ_ONLY_SOCKS_ROUTE",
+                "scope": "ONE_READ_ONLY_FIXED_TLS_FORWARD",
                 "attempt": 1,
                 "source": source,
                 "pins_sha256": sha(canonical(pins)),
@@ -430,7 +525,10 @@ def run_route():
         )
         deadline = min(began + LIFETIME, time.monotonic() + 45)
         while True:
-            require(process.poll() is None and time.monotonic() < deadline, "ROUTE_START_STOP")
+            require(
+                not unreaped_child_exited(process) and time.monotonic() < deadline,
+                "ROUTE_START_STOP",
+            )
             owners = listener()
             if owners:
                 require(owners == {process.pid}, "ROUTE_FOREIGN_LISTENER")
@@ -451,7 +549,10 @@ def run_route():
         print("PRIVATE_READ_ONLY_ROUTE_READY", flush=True)
         stage = "route-lifetime"
         while time.monotonic() - began < LIFETIME:
-            require(process.poll() is None and listener() == {process.pid}, "ROUTE_DISCONNECTED")
+            require(
+                not unreaped_child_exited(process) and listener() == {process.pid},
+                "ROUTE_DISCONNECTED",
+            )
             time.sleep(1)
     except BaseException as error:
         reason = str(error)
@@ -499,6 +600,7 @@ def main(argv=None):
     if __name__ != "__main__" or not (sys.flags.isolated and sys.flags.no_site):
         print("STOP_ROUTE_EXECUTABLE_ENTRY_REQUIRED")
         return 1
+    require(signal.getsignal(signal.SIGCHLD) == signal.SIG_DFL, "ROUTE_CHILD_REAPER_CONFIG")
     _CLI_ACTIVE = True
 
     def interrupt(*_):
