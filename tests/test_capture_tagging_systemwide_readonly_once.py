@@ -1967,6 +1967,7 @@ def test_catalogue_read_bound_conversion_and_unknown_preserve_stop(fault):
     [
         ("execute", "undefined-column"),
         ("fetch", "query-cancelled"),
+        ("fetch", "transaction-timeout"),
         ("bound", "unknown"),
         ("convert", "unknown"),
         ("PRIVATE_PHASE_SENTINEL", "PRIVATE_STATE_SENTINEL"),
@@ -2246,7 +2247,7 @@ def test_native_stream_query_keeps_all_rows_visible_and_closes(monkeypatch, faul
 
     assert (
         "WHERE" not in status.TAG_SQL
-        and "CASE WHEN octet_length(document::text)<=4096" in status.TAG_SQL
+        and "CASE WHEN octet_length(document::text)<=1024" in status.TAG_SQL
     )
     assert "LIMIT 292221" in status.TAG_SQL
     _, _, db, _, _ = status_fixture()
@@ -2254,7 +2255,7 @@ def test_native_stream_query_keeps_all_rows_visible_and_closes(monkeypatch, faul
     events = []
     owner = SimpleNamespace(substage="", read_phase="", sql_category="unknown")
     if fault == "oversized":
-        rows[0].update(document_bytes=4097, document=None)
+        rows[0].update(document_bytes=1025, document=None)
     if fault == "null":
         rows[0].update(document_bytes=None, document=None)
     if fault == "extra-oversized":
@@ -2276,7 +2277,7 @@ def test_native_stream_query_keeps_all_rows_visible_and_closes(monkeypatch, faul
                 raise native.psycopg.errors.InsufficientPrivilege("PRIVATE_SQL_SENTINEL")
 
         def fetchmany(self, size):
-            assert size == 512
+            assert size == 2048
             events.append("fetch")
             if fault == "timeout":
                 raise native.psycopg.errors.QueryCanceled("PRIVATE_SQL_SENTINEL")
@@ -2429,3 +2430,102 @@ def test_status_nav_envelope_is_typed_not_a_blanket_ignored_field(key, value):
             context={},
         )
     assert db.connections == 0
+
+
+@pytest.mark.parametrize("cleanup", ["error", "suppress", "normal"])
+def test_tag_transaction_timeout_primary_survives_cursor_cleanup(cleanup):
+    error = native.psycopg.errors.TransactionTimeout("PRIVATE_SQL_SENTINEL")
+    owner = SimpleNamespace(substage="", read_phase="", sql_category="unknown")
+    events = []
+
+    class Cursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            events.append("close")
+            if cleanup == "error":
+                raise native.psycopg.errors.OperationalError("PRIVATE_CLEANUP_SENTINEL")
+            return cleanup == "suppress"
+
+        def execute(self, sql):
+            pass
+
+        def fetchmany(self, size):
+            assert size == 2048
+            raise error
+
+    connection = native.ReaderConnection(SimpleNamespace(cursor=lambda **kw: Cursor()), owner)
+    with pytest.raises(native.psycopg.errors.TransactionTimeout) as caught:
+        with connection.tag_projection() as stream:
+            list(stream)
+    assert caught.value is error and events == ["close"]
+    assert owner.read_phase == "fetch" and owner.sql_category == "transaction-timeout"
+    assert error.sqlstate == "25P04"
+
+
+@pytest.mark.parametrize("fault", [None, "document", "canonical-row"])
+def test_tag_fixed_2048_transport_and_stricter_caps(monkeypatch, fault):
+    from mfdataindia.tagging import current_status as status
+
+    assert (status.TAG_FETCH, status.TAG_DOCUMENT_CAP, status.TAG_ROW_CAP) == (2048, 1024, 1024)
+    assert (status.TAG_BATCH_CAP, status.TAG_CAP) == (4194304, 192 * 1024 * 1024)
+    assert "<=1024 THEN document ELSE NULL" in status.TAG_SQL and "WHERE" not in status.TAG_SQL
+    monkeypatch.setattr(status, "TAG_ROWS", 4097)
+    value = {"code": 1, "dimension": "amc", "document_bytes": 10, "document": {"a": "b"}}
+    if fault == "document":
+        value.update(document_bytes=1025, document=None)
+    elif fault == "canonical-row":
+        value.update(code="x" * 1024)
+    rows = [dict(value) for _ in range(4097)]
+    calls = []
+
+    class Cursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            calls.append("close")
+
+        def execute(self, sql):
+            assert sql == status.TAG_SQL
+
+        def fetchmany(self, size):
+            assert size == 2048
+            batch = rows[:size]
+            del rows[:size]
+            calls.append(len(batch))
+            return batch
+
+    conn = native.ReaderConnection(SimpleNamespace(cursor=lambda **kw: Cursor()))
+    if fault:
+        with pytest.raises(ValueError, match="STATUS_TAG_ROW|STATUS_TAG_BOUND"):
+            with conn.tag_projection() as stream:
+                list(stream)
+        assert calls == [2048, "close"]
+    else:
+        with conn.tag_projection() as stream:
+            assert len(list(stream)) == 4097
+        assert calls == [2048, 2048, 1, 0, "close"]
+
+
+@pytest.mark.parametrize("primary_active", [True, False])
+def test_tag_timeout_primary_survives_failed_rollback(primary_active):
+    timeout = native.psycopg.errors.TransactionTimeout("PRIVATE_SQL_SENTINEL")
+    cleanup = native.psycopg.errors.OperationalError("PRIVATE_CLEANUP_SENTINEL")
+    owner = SimpleNamespace(
+        substage="tag-continuity-query", read_phase="fetch", sql_category="transaction-timeout"
+    )
+
+    def fail():
+        raise cleanup
+
+    conn = native.ReaderConnection(SimpleNamespace(rollback=fail), owner)
+    with pytest.raises(native.psycopg.Error) as caught:
+        try:
+            if primary_active:
+                raise timeout
+        finally:
+            conn.rollback()
+    assert caught.value is (timeout if primary_active else cleanup)
+    assert owner.sql_category == "transaction-timeout"

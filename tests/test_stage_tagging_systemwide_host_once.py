@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 import io
 import os
 import subprocess
@@ -404,11 +405,17 @@ def bootstrap_fixture(monkeypatch, tmp_path):
     (root / "scripts" / "safe_entry.py").write_text("VALUE = 2\n")
     (dep / "safe_dependency.py").write_text("VALUE = 3\n")
     monkeypatch.setattr(host, "_REPO", root)
+    # This pure fingerprint fixture owns its path/mode; a hosted runner's actual
+    # interpreter is not implicitly a production-trusted host installation.
+    interpreter = tmp_path / "synthetic-python"
+    interpreter.write_bytes(b"SYNTHETIC_FINGERPRINT_ONLY_NOT_EXECUTED")
+    interpreter.chmod(0o500)
+    monkeypatch.setattr(
+        host, "sys", SimpleNamespace(executable=str(interpreter), base_prefix=sys.base_prefix)
+    )
     profile = {
-        "interpreter": str(Path(sys.executable).resolve()),
-        "interpreter_sha256": hashlib.sha256(
-            Path(sys.executable).resolve().read_bytes()
-        ).hexdigest(),
+        "interpreter": str(interpreter),
+        "interpreter_sha256": hashlib.sha256(interpreter.read_bytes()).hexdigest(),
         "source_root": str(root),
         "source_tree_sha256": host._tree_digest(
             (("src", root / "src"), ("scripts", root / "scripts"))
@@ -424,6 +431,7 @@ def bootstrap_fixture(monkeypatch, tmp_path):
     [
         None,
         "interpreter",
+        "interpreter-group-writable",
         "source",
         "dependency",
         "symlink",
@@ -439,6 +447,8 @@ def test_bootstrap_verifies_owned_fixed_roots_before_product_import(monkeypatch,
     monkeypatch.setattr(host, "_CLI_READY", False)
     if fault == "interpreter":
         p["interpreter_sha256"] = "0" * 64
+    elif fault == "interpreter-group-writable":
+        Path(p["interpreter"]).chmod(0o770)
     elif fault == "source":
         (root / "scripts" / "requests.py").write_text('raise RuntimeError("MUST_NOT_IMPORT")')
     elif fault == "dependency":
