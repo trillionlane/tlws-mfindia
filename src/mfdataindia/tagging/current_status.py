@@ -14,16 +14,16 @@ STATUS_SQL = (
     "ORDER BY amfi_scheme_code LIMIT 50001"
 )
 TAG_ROWS = 292220
-TAG_FETCH = 512
-TAG_DOCUMENT_CAP = 4096
-TAG_ROW_CAP = 8192
+TAG_FETCH = 2048
+TAG_DOCUMENT_CAP = 1024
+TAG_ROW_CAP = 1024
 TAG_BATCH_CAP = 4194304
 TAG_CAP = 192 * 1024 * 1024
 # No WHERE: oversized keys/documents remain visible and force a stop, including the sentinel.
 TAG_SQL = (
     "SELECT code,CASE WHEN octet_length(dimension)<=64 THEN dimension ELSE NULL END AS dimension,"
     "octet_length(document::text) AS document_bytes,"
-    "CASE WHEN octet_length(document::text)<=4096 THEN document ELSE NULL END AS document "
+    "CASE WHEN octet_length(document::text)<=1024 THEN document ELSE NULL END AS document "
     'FROM mf_tagging.current ORDER BY code,mf_tagging.current.dimension COLLATE "C" LIMIT 292221'
 )
 V5_ROOT = Path("/Users/deviojha/projects/codex/artifacts/mfdata-t8-current-capture-20261231-v5")
