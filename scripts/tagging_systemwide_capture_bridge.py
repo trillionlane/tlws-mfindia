@@ -11,9 +11,12 @@ import time
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 import tagging_systemwide_production_adapters as n
+import tagging_systemwide_iap_route_once as route
 from mfdataindia.tagging import run_authority as a
 from mfdataindia.tagging import systemwide_runtime as r
 
+ROUTE_HELPER = Path(__file__).with_name("tagging_systemwide_iap_route_once.py")
+ROUTE_HELPER_SHA = "d04ef0e88d360bf6e49eb572653ce785bdb28753f62e423ea0296593752943b0"
 API_PORT = 18085
 SOCKS_PORT = 1085
 SDK_PINS = {
@@ -33,7 +36,7 @@ PYTHON_HASHES = {
 def native_files():
     for relative, digest in SDK_PINS.items():
         n.pinned(n.SDK.parent / relative, digest)
-    n.pinned(n.HELPER, n.HELPER_SHA)
+    n.pinned(ROUTE_HELPER, ROUTE_HELPER_SHA)
     n.pinned(Path("/usr/bin/curl"), CURL_SHA)
 
 
@@ -52,6 +55,8 @@ def route_proof():
     """Discover existing fixed native IAP provenance, never accept a supplied PID."""
     owners = listener(SOCKS_PORT)
     r.require(len(owners) == 1, "CAPTURE_EXISTING_IAP_UNPROVED")
+    n.pinned(ROUTE_HELPER, ROUTE_HELPER_SHA)
+    expected_ssh = route.expected_ssh_command()
     leaf = pid = next(iter(owners))
     for _ in range(16):
         raw = (
@@ -66,8 +71,15 @@ def route_proof():
             len(fields) == 3 and fields[0] == str(os.getuid()) and fields[1].isdigit(),
             "CAPTURE_IAP_OWNER",
         )
+        if pid == leaf:
+            r.require(fields[2] == expected_ssh, "CAPTURE_SSH_COMMAND")
         argv = shlex.split(fields[2])
-        if len(argv) == 2 and argv[1] == str(n.HELPER):
+        if len(argv) == 5 and argv[1:] == [
+            "-I",
+            "-S",
+            str(ROUTE_HELPER),
+            "--start-read-only-route",
+        ]:
             executable = Path(argv[0])
             r.require(
                 executable.is_absolute()
@@ -79,7 +91,8 @@ def route_proof():
                 "root_pid": pid,
                 "socket_pid": leaf,
                 "uid": os.getuid(),
-                "source_sha256": n.HELPER_SHA,
+                "source_sha256": ROUTE_HELPER_SHA,
+                "ssh_command_sha256": r.sha(expected_ssh.encode()),
                 "command_sha256": r.sha(fields[2].encode()),
             }
         pid = int(fields[1])

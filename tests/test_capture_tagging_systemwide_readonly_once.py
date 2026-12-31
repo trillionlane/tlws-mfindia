@@ -10,6 +10,7 @@ import sys
 import pytest
 import capture_tagging_systemwide_readonly_once as entry
 
+import tagging_systemwide_iap_route_once as route
 import tagging_systemwide_capture_bridge as b
 import tagging_systemwide_production_adapters as native
 from mfdataindia.enrichment import factsheet_vertex_dev as dev
@@ -348,7 +349,7 @@ def test_fresh_serving_scope_is_closed(monkeypatch, fault):
         b.serving()
 
 
-@pytest.mark.parametrize("fault", [None, "uid", "helper", "python"])
+@pytest.mark.parametrize("fault", [None, "uid", "helper", "python", "duplicate-proxy"])
 def test_existing_route_is_discovered_from_fixed_source_not_caller_pid(
     monkeypatch, tmp_path, fault
 ):
@@ -358,6 +359,7 @@ def test_existing_route_is_discovered_from_fixed_source_not_caller_pid(
     monkeypatch.setattr(
         b, "listener", lambda port: {20} if port == 1085 else pytest.fail("wrong port")
     )
+    monkeypatch.setattr(route, "expected_ssh_command", lambda: "/usr/bin/ssh reviewed-fixed-argv")
     calls = []
 
     def command(argv, cap):
@@ -366,10 +368,11 @@ def test_existing_route_is_discovered_from_fixed_source_not_caller_pid(
         pid = argv[2]
         uid = os.getuid() + 1 if fault == "uid" else os.getuid()
         if pid == "20":
-            return f"{uid} 10 /usr/bin/ssh\n".encode()
-        helper = "/wrong-helper.py" if fault == "helper" else str(b.n.HELPER)
+            extra = " -o ProxyCommand=foreign" if fault == "duplicate-proxy" else ""
+            return f"{uid} 10 /usr/bin/ssh reviewed-fixed-argv{extra}\n".encode()
+        helper = "/wrong-helper.py" if fault == "helper" else str(b.ROUTE_HELPER)
         path = executable if fault != "python" else tmp_path / "missing-python"
-        return f"{uid} 1 {path} {helper}\n".encode()
+        return f"{uid} 1 {path} -I -S {helper} --start-read-only-route\n".encode()
 
     monkeypatch.setattr(b.n, "command", command)
     if fault:
@@ -380,7 +383,7 @@ def test_existing_route_is_discovered_from_fixed_source_not_caller_pid(
         assert (
             proof["root_pid"] == 10
             and proof["socket_pid"] == 20
-            and proof["source_sha256"] == b.n.HELPER_SHA
+            and proof["source_sha256"] == b.ROUTE_HELPER_SHA
         )
     assert all("84386" not in argv for argv in calls)
 
@@ -660,3 +663,391 @@ def test_imported_main_cannot_enroll_even_with_injected_test_adapters(monkeypatc
         lambda: (_ for _ in ()).throw(AssertionError("MUST_NOT_ENROLL")),
     )
     assert entry.main(["--capture-read-only"]) == 1
+
+
+def route_local_fixture(monkeypatch, tmp_path):
+    import base64
+    import hashlib
+
+    key = tmp_path / "google_compute_engine"
+    key.write_bytes(b"private bytes must never be copied")
+    key.chmod(0o600)
+    public = base64.b64encode(b"synthetic public key").decode()
+    key.with_suffix(".pub").write_text("ssh-ed25519 " + public + " test\n")
+    server = base64.b64encode(b"synthetic server public key").decode()
+    known = tmp_path / "google_compute_known_hosts"
+    known.write_text("compute.1234 ssh-ed25519 " + server + "\n")
+    profile = {
+        "posixAccounts": [
+            {"primary": True, "operatingSystemType": "LINUX", "username": "admin_fixed"}
+        ],
+        "sshPublicKeys": {"registered": {"key": "ssh-ed25519 " + public + " test"}},
+    }
+    host = {
+        "key_type": "ssh-ed25519",
+        "matching_key_count": 1,
+        "host_key_alias": "compute.1234",
+        "vm_instance_id": "1234",
+        "known_hosts_path": str(known),
+        "known_hosts_sha256": route.sha(known.read_bytes()),
+        "fingerprint_sha256": "SHA256:"
+        + base64.b64encode(hashlib.sha256(b"synthetic server public key").digest())
+        .decode()
+        .rstrip("="),
+    }
+    values = {name: {} for name in route.RECEIPTS}
+    values.update({"OSLOGIN.private.json": profile, "HOST_KEY_PIN.private.json": host})
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    pins = {}
+    for name, value in values.items():
+        raw = route.canonical(value)
+        (evidence / name).write_bytes(raw)
+        (evidence / name).chmod(0o600)
+        pins[name] = route.sha(raw)
+    monkeypatch.setattr(route, "KEY", key)
+    monkeypatch.setattr(route, "EVIDENCE", evidence)
+    monkeypatch.setattr(route, "RECEIPTS", pins)
+    return key, known, profile
+
+
+def test_fixed_route_local_identity_host_and_key_witness_no_private_key_read(monkeypatch, tmp_path):
+    key, known, profile = route_local_fixture(monkeypatch, tmp_path)
+    original = Path.open
+
+    def no_key_read(path, *args, **kwargs):
+        assert path != key, "private key must remain with native SSH"
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", no_key_read)
+    pins = route.local_pins()
+    assert pins["username"] == "admin_fixed" and pins["host_alias"] == "compute.1234"
+    assert pins["profile"] == profile and pins["known_hosts"] == str(known)
+
+
+@pytest.mark.parametrize("fault", ["key-mode", "pubkey", "certificate", "host", "profile"])
+def test_fixed_route_local_pin_drift_stops_before_native_auth(monkeypatch, tmp_path, fault):
+    key, known, _ = route_local_fixture(monkeypatch, tmp_path)
+    if fault == "key-mode":
+        key.chmod(0o644)
+    elif fault == "pubkey":
+        key.with_suffix(".pub").write_text("ssh-ed25519 Zm9yZWlnbg== other\n")
+    elif fault == "certificate":
+        key.with_name(key.name + "-cert.pub").write_text("foreign certificate")
+    elif fault == "host":
+        known.write_text("compute.1234 ssh-ed25519 Zm9yZWlnbg==\n")
+    else:
+        (route.EVIDENCE / "OSLOGIN.private.json").write_bytes(b"{}")
+    monkeypatch.setattr(route, "command", lambda *a, **k: pytest.fail("no native auth"))
+    with pytest.raises(ValueError):
+        route.local_pins()
+
+
+def test_native_ssh_has_one_explicit_iap_proxy_and_no_agent_key_mutation_or_remote_command(
+    monkeypatch, tmp_path
+):
+    route_local_fixture(monkeypatch, tmp_path)
+    argv = route.ssh_argv(route.local_pins())
+    proxies = [x for x in argv if x.startswith("ProxyCommand=")]
+    assert len(proxies) == 1
+    assert "compute start-iap-tunnel tl-dev-tlapi-test-host 22 --listen-on-stdin" in proxies[0]
+    assert "--iap-tunnel-disable-connection-check" in proxies[0]
+    assert "compute ssh" not in proxies[0] and "--dry-run" not in argv
+    assert argv[-3:] == ["-D", "127.0.0.1:1085", "compute.1234"]
+    for exact in (
+        "IdentityAgent=none",
+        "ForwardAgent=no",
+        "AddKeysToAgent=no",
+        "UpdateHostKeys=no",
+        "StrictHostKeyChecking=yes",
+        "BatchMode=yes",
+        "CertificateFile=none",
+        "ConnectionAttempts=1",
+    ):
+        assert exact in argv
+    assert "-F" in argv and "-N" in argv and "-T" in argv
+    assert "-A" not in argv and "-R" not in argv and "-L" not in argv
+
+
+def route_run_fixture(monkeypatch, tmp_path, fault=None):
+    monkeypatch.setattr(route, "ARTIFACTS", tmp_path)
+    monkeypatch.setattr(route, "_CLI_ACTIVE", True)
+    monkeypatch.setattr(route, "LIFETIME", 60)
+    clock = [0.0]
+    monkeypatch.setattr(route.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        route.time,
+        "sleep",
+        lambda seconds: clock.__setitem__(0, clock[0] + (15 if fault == "startup-timeout" else 30)),
+    )
+    pins = {
+        "username": "admin_fixed",
+        "host_alias": "compute.1234",
+        "known_hosts": "/fixed/known",
+        "instance_id": "1234",
+        "profile": {},
+        "receipt_hashes": {},
+    }
+    count = [0]
+
+    def local():
+        count[0] += 1
+        return dict(pins, username="changed") if fault == "pin-drift" and count[0] > 1 else pins
+
+    monkeypatch.setattr(route, "local_pins", local)
+    monkeypatch.setattr(route, "child_environment", lambda: {"FIXED": "environment"})
+    monkeypatch.setattr(
+        route, "source_identity", lambda env: {"head": "f" * 40, "helper_sha256": "a" * 64}
+    )
+    events = []
+
+    def preflight(pins, env):
+        events.append("preflight")
+        assert list(tmp_path.glob("*/INTENT.private.json"))
+        if fault == "identity":
+            raise ValueError("ROUTE_ACTIVE_ACCOUNT")
+        if fault == "preflight-expired":
+            clock[0] = 30
+
+    monkeypatch.setattr(route, "preflight", preflight)
+
+    class Socket:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def bind(self, address):
+            assert address == ("127.0.0.1", 1085)
+            if fault == "occupied":
+                raise OSError("foreign listener")
+
+    monkeypatch.setattr(route.socket, "socket", Socket)
+
+    class Process:
+        pid = 440
+
+        def poll(self):
+            return 1 if fault == "disconnect" else None
+
+    def popen(argv, **kwargs):
+        events.append("ssh-start")
+        assert argv == route.ssh_argv(pins)
+        assert kwargs == {
+            "env": {"FIXED": "environment"},
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+            "start_new_session": True,
+        }
+        if fault == "unknown-start":
+            raise OSError("unknown process start")
+        return Process()
+
+    monkeypatch.setattr(route.subprocess, "Popen", popen)
+    monkeypatch.setattr(route, "stop_process", lambda p: events.append(("reaped", p.pid)))
+    monkeypatch.setattr(
+        route,
+        "listener",
+        lambda: set() if fault == "startup-timeout" else {999} if fault == "foreign" else {440},
+    )
+    return events
+
+
+def test_fixed_route_owned_lifetime_is_finite_and_redacted(monkeypatch, tmp_path):
+    events = route_run_fixture(monkeypatch, tmp_path)
+    root = route.run_route()
+    assert events == ["preflight", "ssh-start", ("reaped", 440)]
+    closed = route.json.loads((root / "CLOSED.private.json").read_bytes())
+    assert closed["ready_observed"] and closed["owned_child_reaped"]
+    assert not closed["retry_permitted"] and not closed["capture_authorized"]
+    assert all(x.stat().st_mode & 0o777 == 0o600 for x in root.iterdir())
+    assert b"admin_fixed" not in b"".join(x.read_bytes() for x in root.iterdir())
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "identity",
+        "occupied",
+        "pin-drift",
+        "preflight-expired",
+        "startup-timeout",
+        "foreign",
+        "disconnect",
+        "unknown-start",
+    ],
+)
+def test_fixed_route_uncertainty_stops_once_and_reaps_only_owned_child(
+    monkeypatch, tmp_path, fault
+):
+    events = route_run_fixture(monkeypatch, tmp_path, fault)
+    with pytest.raises((ValueError, OSError)):
+        route.run_route()
+    roots = list(tmp_path.iterdir())
+    assert len(roots) == 1
+    assert (roots[0] / "STOP.private.json").exists()
+    assert not (roots[0] / "READY.private.json").exists()
+    assert events.count("ssh-start") <= 1
+    if "ssh-start" in events and fault != "unknown-start":
+        assert events[-1] == ("reaped", 440)
+    else:
+        assert not any(isinstance(x, tuple) for x in events)
+
+
+def test_route_explicit_start_is_not_available_through_import(monkeypatch, tmp_path):
+    monkeypatch.setattr(route, "run_route", lambda: pytest.fail("no imported activation"))
+    assert route.main(["--start-read-only-route"]) == 1
+    argv = [sys.executable, "-I", "-S", route.__file__]
+    result = subprocess.run(argv, capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0 and result.stdout == "ROUTE_DEFAULT_NO_CALL\n"
+    for extra in (["--host", "other"], ["--key", "other"], ["--port", "22"]):
+        assert subprocess.run(argv + extra, capture_output=True, timeout=15).returncode == 2
+
+
+def test_route_command_caps_while_reading_and_reaps_local_child(monkeypatch):
+    original = route.stop_process
+    reaped = []
+
+    def stop(process):
+        original(process)
+        reaped.append(process.poll())
+
+    monkeypatch.setattr(route, "stop_process", stop)
+    with pytest.raises(ValueError, match="ROUTE_COMMAND_BOUND"):
+        route.command([sys.executable, "-c", "print('x'*10000)"], dict(os.environ), cap=128)
+    assert reaped and reaped[-1] is not None
+    with pytest.raises(ValueError, match="ROUTE_COMMAND_TIMEOUT"):
+        route.command(
+            [sys.executable, "-c", "import time; time.sleep(30)"], dict(os.environ), timeout=0.05
+        )
+    assert len(reaped) == 2 and reaped[-1] is not None
+
+
+def test_fixed_route_and_bridge_import_on_hosted_without_mac_pins(tmp_path):
+    probe = """
+import importlib.util, pathlib, subprocess, sys
+root = pathlib.Path(sys.argv[1])
+sys.path[:0] = [str(root / "scripts"), str(root / "src")]
+subprocess.run = subprocess.check_output = subprocess.Popen = lambda *a, **k: (_ for _ in ()).throw(AssertionError("NATIVE_CALL_ON_IMPORT"))
+original = pathlib.Path.lstat
+def no_mac_probe(path, *args, **kwargs):
+    if str(path).startswith(("/Users/deviojha/.ssh", "/Users/deviojha/google-cloud-sdk", "/usr/bin/ssh")):
+        raise AssertionError("MAC_PIN_ON_IMPORT")
+    return original(path, *args, **kwargs)
+pathlib.Path.lstat = no_mac_probe
+import tagging_systemwide_iap_route_once as route
+import tagging_systemwide_capture_bridge
+import capture_tagging_systemwide_readonly_once as capture
+assert not route._CLI_ACTIVE and capture.native is None
+print("ALL_THREE_IMPORTS_INERT")
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", probe, str(Path(entry.__file__).resolve().parents[1])],
+        env=dict(os.environ, CI="true"),
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "ALL_THREE_IMPORTS_INERT" in result.stdout
+
+
+@pytest.mark.parametrize("fault", [None, "account", "profile", "vm-id", "vm-sa", "oslogin"])
+def test_route_native_preflight_is_readonly_and_binds_fresh_profile_and_vm(monkeypatch, fault):
+    pins = {"profile": {"one": "fixed profile"}, "instance_id": "1234"}
+    monkeypatch.setattr(route, "fixed_file", lambda *args, **kwargs: b"pinned native bytes")
+    monkeypatch.setattr(route, "PYTHON_SHA", route.sha(Path(sys.executable).resolve().read_bytes()))
+    calls = []
+
+    def command(argv, env, **kwargs):
+        calls.append(argv)
+        assert "set-iam-policy" not in argv and "ssh" not in argv and "add-metadata" not in argv
+        assert "import-ssh-public-key" not in argv
+        if "get-value" in argv:
+            return b"(unset)\n"
+        if "list" in argv:
+            assert not any(x.startswith("--account") for x in argv)
+            return (
+                b"foreign@example.invalid\n"
+                if fault == "account"
+                else (route.ADMIN + "\n").encode()
+            )
+        assert "--account=" + route.ADMIN in argv
+        if "describe-profile" in argv:
+            return route.canonical({"foreign": True} if fault == "profile" else pins["profile"])
+        assert argv[1:4] == ["compute", "instances", "describe"]
+        return route.canonical(
+            {
+                "id": "999" if fault == "vm-id" else "1234",
+                "name": route.VM,
+                "status": "RUNNING",
+                "metadata": {
+                    "items": [
+                        {
+                            "key": "enable-oslogin",
+                            "value": "FALSE" if fault == "oslogin" else "TRUE",
+                        }
+                    ]
+                },
+                "serviceAccounts": [{"email": "foreign" if fault == "vm-sa" else route.WORKER}],
+            }
+        )
+
+    monkeypatch.setattr(route, "command", command)
+    if fault:
+        with pytest.raises(ValueError):
+            route.preflight(pins, {})
+    else:
+        route.preflight(pins, {})
+        assert len(calls) == 6
+
+
+def test_route_stop_reaps_only_its_created_process_group_even_if_parent_exited(monkeypatch):
+    events = []
+
+    class Process:
+        pid = 777
+
+        def wait(self, timeout):
+            events.append(("wait", timeout))
+            return 0
+
+    monkeypatch.setattr(route.os, "killpg", lambda pid, sig: events.append(("kill", pid, sig)))
+    route.stop_process(Process())
+    assert [x[1] for x in events if x[0] == "kill"] == [777, 777]
+    assert [x[2] for x in events if x[0] == "kill"] == [route.signal.SIGTERM, route.signal.SIGKILL]
+
+
+def test_route_ready_receipt_failure_never_leaves_owned_ssh_running(monkeypatch, tmp_path):
+    events = route_run_fixture(monkeypatch, tmp_path)
+    original = route.store
+
+    def store(root, name, value):
+        if name == "READY.private.json":
+            raise OSError("simulated fsync failure")
+        return original(root, name, value)
+
+    monkeypatch.setattr(route, "store", store)
+    with pytest.raises(OSError):
+        route.run_route()
+    assert events[-1] == ("reaped", 440)
+    assert list(tmp_path.glob("*/STOP.private.json"))
+    assert not list(tmp_path.glob("*/READY.private.json"))
+
+
+def test_route_source_bytes_changed_before_auth_stops(monkeypatch):
+    monkeypatch.setattr(route, "fixed_file", lambda *a, **k: b"local changed bytes")
+
+    def command(argv, env, **kwargs):
+        if "status" in argv:
+            return b""
+        if "rev-parse" in argv:
+            return b"f" * 40 + b"\n"
+        assert "show" in argv
+        return b"reviewed bytes"
+
+    monkeypatch.setattr(route, "command", command)
+    with pytest.raises(ValueError, match="ROUTE_SOURCE_BYTES"):
+        route.source_identity({})
