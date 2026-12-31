@@ -2,15 +2,16 @@
 
 import sys
 
-if __name__ == "__main__" and not sys.flags.isolated:
+if __name__ == "__main__" and not (sys.flags.isolated and sys.flags.no_site):
     raise SystemExit("STOP_CAPTURE_ISOLATED_REQUIRED")
 
 # Only interpreter stdlib roots are available while validating checkout imports.
-_INITIAL_PATH = tuple(sys.path)
-sys.path[:] = [path for path in sys.path if path.startswith(sys.base_prefix + "/lib/")]
+_STDLIB_PATH = tuple(path for path in sys.path if path.startswith(sys.base_prefix + "/lib/"))
+sys.path[:] = list(_STDLIB_PATH)
 
 import argparse  # noqa: E402
 from datetime import datetime, timezone  # noqa: E402
+import hashlib  # noqa: E402
 import os  # noqa: E402
 from pathlib import Path  # noqa: E402
 import re  # noqa: E402
@@ -21,6 +22,41 @@ import time  # noqa: E402
 
 # Validate repository import roots using stdlib only, before capture dependencies.
 _REPO = Path(__file__).resolve().parents[1]
+DEPENDENCY_ROOT = Path(
+    "/Users/deviojha/projects/codex/worktrees/mfdata-pypdf-ci-gate-20261226/.venv/lib/python3.12/site-packages"
+)
+DEPENDENCY_SHA = "c9089e46890cb4dc9e83663a74c832f8dd2acbc7da2ee52028938c0a66c709c4"
+
+
+def verified_dependencies():
+    # Direct path enrollment never invokes site/addsitedir or processes .pth.
+    if DEPENDENCY_ROOT.is_symlink() or DEPENDENCY_ROOT.resolve() != DEPENDENCY_ROOT:
+        raise ValueError("dependency-root")
+    digest, count, size = hashlib.sha256(), 0, 0
+    for path in sorted(DEPENDENCY_ROOT.rglob("*")):
+        if path.is_symlink():
+            raise ValueError("dependency-symlink")
+        if (
+            path.is_file()
+            and "__pycache__" not in path.parts
+            and path.suffix not in {".pyc", ".pth"}
+        ):
+            info = path.stat()
+            if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022:
+                raise ValueError("dependency-mode")
+            count, size = count + 1, size + info.st_size
+            if count > 4000 or size > 80_000_000:
+                raise ValueError("dependency-cap")
+            file_digest = hashlib.sha256()
+            with path.open("rb") as stream:
+                while chunk := stream.read(262144):
+                    file_digest.update(chunk)
+            digest.update(
+                str(path.relative_to(DEPENDENCY_ROOT)).encode() + b"\0" + file_digest.digest()
+            )
+    if digest.hexdigest() != DEPENDENCY_SHA:
+        raise ValueError("dependency-digest")
+    return str(DEPENDENCY_ROOT)
 
 
 def trusted_import_roots():
@@ -50,6 +86,7 @@ def trusted_import_roots():
                     and str(path.relative_to(_REPO)) not in tracked
                 ):
                     raise ValueError("shadow")
+        dependency_root = verified_dependencies()
         for name, module in tuple(sys.modules.items()):
             if name == "mfdataindia" or name.startswith("mfdataindia."):
                 origin = getattr(module, "__file__", None)
@@ -60,7 +97,7 @@ def trusted_import_roots():
     # The package root precedes scripts; no ambient/editable root can shadow it.
     sys.dont_write_bytecode = True
     sys.pycache_prefix = "/dev/null"  # Never load repository bytecode caches.
-    sys.path[:] = [str(root) for root in roots] + list(_INITIAL_PATH)
+    sys.path[:] = [str(root) for root in roots] + list(_STDLIB_PATH) + [dependency_root]
 
 
 trusted_import_roots()

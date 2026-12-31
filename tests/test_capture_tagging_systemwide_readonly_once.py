@@ -9,10 +9,12 @@ import subprocess
 import sys
 import pytest
 import capture_tagging_systemwide_readonly_once as entry
-import tagging_systemwide_capture_bridge as b
-from mfdataindia.tagging import run_authority as a
-from mfdataindia.tagging import systemwide_runtime as r
-from test_tagging_run_authority import DB, API
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import tagging_systemwide_capture_bridge as b  # noqa: E402
+from mfdataindia.tagging import run_authority as a  # noqa: E402
+from mfdataindia.tagging import systemwide_runtime as r  # noqa: E402
+from test_tagging_run_authority import DB, API  # noqa: E402
 
 
 def fixture(monkeypatch, tmp_path, fault=None):
@@ -137,7 +139,12 @@ def test_source_failure_before_any_native_calls_or_output(monkeypatch, tmp_path)
 
 def test_default_cli_no_call_and_no_caller_route_authority(tmp_path):
     repo = Path(__file__).resolve().parents[1]
-    argv = [sys.executable, "-I", str(repo / "scripts/capture_tagging_systemwide_readonly_once.py")]
+    argv = [
+        sys.executable,
+        "-I",
+        "-S",
+        str(repo / "scripts/capture_tagging_systemwide_readonly_once.py"),
+    ]
     env = dict(
         os.environ, PYTHONDONTWRITEBYTECODE="1", CAPTURE_PROFILE="forged", APPROVED_SHA256="f" * 64
     )
@@ -456,7 +463,7 @@ def test_shadow_import_stops_before_dependency_side_effect_or_auth(tmp_path, sha
     evil.parent.mkdir(parents=True, exist_ok=True)
     evil.write_text(f"from pathlib import Path\nPath({str(sentinel)!r}).touch()\n")
     result = subprocess.run(
-        [sys.executable, "-I", str(launcher), "--capture-read-only"],
+        [sys.executable, "-I", "-S", str(launcher), "--capture-read-only"],
         cwd=tmp_path,
         capture_output=True,
         text=True,
@@ -504,7 +511,7 @@ def test_tracked_dependency_edit_stops_before_import(tmp_path):
     )
     dependency.write_text("raise RuntimeError('MODIFIED_EXECUTED')\n")
     result = subprocess.run(
-        [sys.executable, "-I", str(launcher)], capture_output=True, text=True, timeout=15
+        [sys.executable, "-I", "-S", str(launcher)], capture_output=True, text=True, timeout=15
     )
     assert result.returncode != 0
     assert result.stderr.strip() == "STOP_CAPTURE_UNTRUSTED_IMPORT_ROOT"
@@ -521,3 +528,37 @@ def test_cli_requires_isolated_interpreter_before_any_capture_import(tmp_path):
     assert result.returncode != 0
     assert result.stderr.strip() == "STOP_CAPTURE_ISOLATED_REQUIRED"
     assert not list(tmp_path.iterdir())
+
+
+def test_real_pth_startup_hook_is_not_processed_by_isolated_no_site_entry(tmp_path):
+    venv = tmp_path / "venv"
+    subprocess.run(
+        [sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True, timeout=30
+    )
+    python = venv / "bin/python"
+    site = next((venv / "lib").glob("python*/site-packages"))
+    marker = tmp_path / "PTH_EXECUTED"
+    (site / "harmless_marker.pth").write_text(
+        f"import pathlib; pathlib.Path({str(marker)!r}).touch()\n"
+    )
+    # Positive control proves this is a real Python startup hook.
+    subprocess.run([str(python), "-I", "-c", "pass"], check=True, timeout=15)
+    assert marker.exists()
+    marker.unlink()
+    result = subprocess.run(
+        [str(python), "-I", "-S", entry.__file__],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "CAPTURE_DEFAULT_NO_CALL\n"
+    assert not marker.exists()
+    assert not (tmp_path / "AUTH_EXECUTED").exists()
+
+
+def test_dependency_root_digest_rejects_changed_importable_bytes(monkeypatch, tmp_path):
+    (tmp_path / "forged.py").write_text("raise RuntimeError('NO_IMPORT')\n")
+    monkeypatch.setattr(entry, "DEPENDENCY_ROOT", tmp_path)
+    with pytest.raises(ValueError, match="dependency-digest"):
+        entry.verified_dependencies()
