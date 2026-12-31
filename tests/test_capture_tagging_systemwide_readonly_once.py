@@ -1748,3 +1748,125 @@ def test_actual_bridge_enter_records_subgate_before_failure(monkeypatch, gate):
         api.__enter__()
     assert api.substage == gate
     assert api._token is None
+
+
+@pytest.mark.parametrize(
+    "fault", [None, "mode", "owner", "long-instance", "wrong-parent", "symlink"]
+)
+def test_reader_short_private_directory_before_secret_or_proxy(monkeypatch, tmp_path, fault):
+    profile = {"db_transport": {"fixed": True}}
+    monkeypatch.setattr(native, "CAPTURE_PROFILE", profile)
+    db = native.LocalDB(profile)
+    monkeypatch.setattr(db, "attest", lambda: profile["db_transport"])
+    original = native.tempfile.TemporaryDirectory
+    seen = []
+
+    @contextmanager
+    def directory(*, prefix, dir):
+        assert prefix == "t8-private-reader-" and dir == "/private/tmp"
+        with original(prefix=prefix, dir=dir if fault != "wrong-parent" else str(tmp_path)) as d:
+            if fault == "mode":
+                os.chmod(d, 0o755)
+            if fault == "symlink":
+                link = Path(d + "-link")
+                link.symlink_to(d, target_is_directory=True)
+                try:
+                    yield str(link)
+                finally:
+                    link.unlink()
+            else:
+                yield d
+
+    monkeypatch.setattr(native.tempfile, "TemporaryDirectory", directory)
+    monkeypatch.setenv("TMPDIR", str(tmp_path / ("long" * 40)))
+    if fault == "long-instance":
+        monkeypatch.setattr(native, "INSTANCE", "x" * 120)
+    if fault == "owner":
+        monkeypatch.setattr(native.os, "getuid", lambda: -1)
+
+    def secret(*args):
+        seen.append("secret")
+        assert db.substage == "reader-config"
+        raise ValueError("SYNTHETIC_SECRET_STOP")
+
+    monkeypatch.setattr(native, "command", secret)
+    monkeypatch.setattr(native.subprocess, "Popen", lambda *args, **kw: pytest.fail("no proxy"))
+    with pytest.raises(
+        ValueError, match="SYNTHETIC_SECRET_STOP" if fault is None else "PRIVATE_READER_DIRECTORY"
+    ):
+        with db.connection():
+            pytest.fail("no connection")
+    assert seen == (["secret"] if fault is None else [])
+    assert db.substage == ("reader-config" if fault is None else "directory")
+
+
+@pytest.mark.parametrize("substage", sorted(native.DB_SUBSTAGES) + ["PRIVATE_PASSWORD_SENTINEL"])
+def test_private_db_substage_receipt_is_fixed(monkeypatch, tmp_path, substage):
+    output, *_ = fixture(monkeypatch, tmp_path)
+    db = SimpleNamespace(substage=substage)
+    monkeypatch.setattr(native, "LocalDB", lambda *args: db)
+
+    def fail(*args):
+        raise ValueError("PRIVATE_SQL_CREDENTIAL_SENTINEL")
+
+    monkeypatch.setattr(a, "capture", fail)
+    with pytest.raises(ValueError):
+        entry.capture(output)
+    raw = (output / "CAPTURE_STOP.json").read_bytes()
+    assert r.decode(raw)["db_substage"] == (
+        substage if substage in native.DB_SUBSTAGES else "unknown"
+    )
+    assert b"PRIVATE_" not in raw
+
+
+def test_reader_query_markers_preserve_closed_sql(monkeypatch):
+    owner = SimpleNamespace(substage="db-verification")
+
+    class Conn:
+        def execute(self, sql):
+            return self
+
+        def fetchmany(self, bound):
+            return []
+
+        def rollback(self):
+            pass
+
+    conn = native.ReaderConnection(Conn(), owner)
+    conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    assert owner.substage == "begin"
+    for sql, stage in [
+        (a.IDENTITY_SQL, "identity-query"),
+        (a.REVISION_SQL, "revision-query"),
+        (a.source_evidence.CATALOGUE_SQL, "catalogue-query"),
+        (a.source_evidence.FAMILY_SQL, "family-query"),
+    ]:
+        conn.read(sql, 2)
+        assert owner.substage == stage
+    with pytest.raises(ValueError):
+        conn.read("SELECT secret", 2)
+    conn.rollback()
+    assert owner.substage == "snapshot-validation"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="exact installed Mac socket-path regression")
+def test_installed_default_socket_path_fails_fixed_private_path_binds():
+    import socket
+    import tempfile
+
+    for root, expected in [(None, False), ("/private/tmp", True)]:
+        with tempfile.TemporaryDirectory(prefix="t8-private-reader-", dir=root) as directory:
+            target = Path(directory) / native.INSTANCE
+            target.mkdir(mode=0o700)
+            path = target / ".s.PGSQL.5432"
+            sock = socket.socket(socket.AF_UNIX)
+            try:
+                if expected:
+                    assert len(os.fsencode(path)) <= 103
+                    sock.bind(str(path))
+                else:
+                    assert len(os.fsencode(path)) > 103
+                    with pytest.raises(OSError, match="too long"):
+                        sock.bind(str(path))
+            finally:
+                sock.close()

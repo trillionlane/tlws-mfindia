@@ -282,12 +282,34 @@ def pinned(path, digest):
     )
 
 
+DB_SUBSTAGES = frozenset(
+    {
+        "constructed",
+        "attest",
+        "directory",
+        "reader-config",
+        "proxy-start",
+        "proxy-socket",
+        "connect",
+        "db-verification",
+        "begin",
+        "identity-query",
+        "revision-query",
+        "catalogue-query",
+        "family-query",
+        "snapshot-validation",
+    }
+)
+
+
 class ReaderConnection:
-    def __init__(self, conn):
-        self.conn = conn
+    def __init__(self, conn, owner=None):
+        self.conn, self.owner = conn, owner
 
     def execute(self, sql):
         r.require(sql == "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY", "READ_ONLY_BEGIN")
+        if self.owner is not None:
+            self.owner.substage = "begin"
         self.conn.execute(sql)
 
     def read(self, sql, bound):
@@ -303,6 +325,13 @@ class ReaderConnection:
             and 0 < bound <= a.policy.MAX_FUNDS + 1,
             "CLOSED_SQL",
         )
+        if self.owner is not None:
+            self.owner.substage = {
+                a.IDENTITY_SQL: "identity-query",
+                a.REVISION_SQL: "revision-query",
+                a.source_evidence.CATALOGUE_SQL: "catalogue-query",
+                a.source_evidence.FAMILY_SQL: "family-query",
+            }[sql]
         rows = self.conn.execute(sql).fetchmany(bound + 1)
         r.require(len(rows) <= bound, "SQL_ROW_BOUND")
         # psycopg UUIDs are normalized only in the two declared identity columns.
@@ -315,6 +344,8 @@ class ReaderConnection:
         ]
 
     def rollback(self):
+        if self.owner is not None and sys.exc_info()[0] is None:
+            self.owner.substage = "snapshot-validation"
         self.conn.rollback()
 
 
@@ -322,8 +353,10 @@ class LocalDB:
     def __init__(self, profile):
         r.require(profile is CAPTURE_PROFILE and type(profile) is dict, "CAPTURE_UNARMED")
         self.profile = profile
+        self.substage = "constructed"
 
     def attest(self):
+        self.substage = "attest"
         account(ADMIN)
         pinned(SDK / "cloud-sql-proxy", PROXY_SHA)
         return self.profile["db_transport"]
@@ -331,33 +364,48 @@ class LocalDB:
     @contextmanager
     def connection(self):
         self.attest()
-        raw = command(
-            [
-                str(SDK / "gcloud"),
-                "secrets",
-                "versions",
-                "access",
-                "1",
-                "--secret=tlws-mf-review-read-dsn-dev",
-                "--account=" + ADMIN,
-                "--project=trillionlane-dev",
-            ],
-            8192,
-        )
-        dsn = conninfo_to_dict(raw.decode())
-        del raw
-        r.require(
-            set(dsn) <= {"host", "port", "dbname", "user", "password", "sslmode"}
-            and dsn.get("host") == "/cloudsql/" + INSTANCE
-            and dsn.get("dbname") == "mfdataindia"
-            and dsn.get("user") == "mfdata_verified_reader"
-            and dsn.get("password")
-            and dsn.get("port", "5432") == "5432"
-            and dsn.get("sslmode", "disable") == "disable",
-            "PRIVATE_READER_DSN",
-        )
-        with tempfile.TemporaryDirectory(prefix="t8-private-reader-") as directory:
-            os.chmod(directory, 0o700)
+        self.substage = "directory"
+        with tempfile.TemporaryDirectory(
+            prefix="t8-private-reader-", dir="/private/tmp"
+        ) as directory:
+            info = Path(directory).lstat()
+            socket = Path(directory) / INSTANCE / ".s.PGSQL.5432"
+            r.require(
+                Path(directory).parent == Path("/private/tmp")
+                and stat.S_ISDIR(info.st_mode)
+                and not Path(directory).is_symlink()
+                and info.st_uid == os.getuid()
+                and stat.S_IMODE(info.st_mode) == 0o700
+                and len(os.fsencode(socket)) <= 103,
+                "PRIVATE_READER_DIRECTORY",
+            )
+            self.substage = "reader-config"
+            raw = command(
+                [
+                    str(SDK / "gcloud"),
+                    "secrets",
+                    "versions",
+                    "access",
+                    "1",
+                    "--secret=tlws-mf-review-read-dsn-dev",
+                    "--account=" + ADMIN,
+                    "--project=trillionlane-dev",
+                ],
+                8192,
+            )
+            dsn = conninfo_to_dict(raw.decode())
+            del raw
+            r.require(
+                set(dsn) <= {"host", "port", "dbname", "user", "password", "sslmode"}
+                and dsn.get("host") == "/cloudsql/" + INSTANCE
+                and dsn.get("dbname") == "mfdataindia"
+                and dsn.get("user") == "mfdata_verified_reader"
+                and dsn.get("password")
+                and dsn.get("port", "5432") == "5432"
+                and dsn.get("sslmode", "disable") == "disable",
+                "PRIVATE_READER_DSN",
+            )
+            self.substage = "proxy-start"
             process = subprocess.Popen(
                 [
                     str(SDK / "cloud-sql-proxy"),
@@ -370,7 +418,7 @@ class LocalDB:
                 stderr=subprocess.DEVNULL,
             )
             try:
-                socket = Path(directory) / INSTANCE / ".s.PGSQL.5432"
+                self.substage = "proxy-socket"
                 deadline = time.monotonic() + 20
                 while not socket.exists():
                     r.require(
@@ -382,15 +430,17 @@ class LocalDB:
                     connect_timeout="8",
                     options="-c default_transaction_read_only=on -c statement_timeout=30000 -c lock_timeout=1000 -c transaction_timeout=120000",
                 )
+                self.substage = "connect"
                 with psycopg.connect(**dsn, autocommit=True, row_factory=dict_row) as conn:
                     dsn.clear()
+                    self.substage = "db-verification"
                     r.require(
                         conn.info.user == "mfdata_verified_reader"
                         and conn.info.dbname == "mfdataindia"
                         and conn.info.host == str(socket.parent),
                         "PRIVATE_READER_TARGET",
                     )
-                    yield ReaderConnection(conn)
+                    yield ReaderConnection(conn, self)
             finally:
                 dsn.clear()
                 process.terminate()
