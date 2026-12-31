@@ -1654,6 +1654,7 @@ def serving_fixture():
         "unknown",
         "bad-url",
         "bad-revision",
+        "current-revision-tag",
         "missing-tag",
     ],
 )
@@ -1674,6 +1675,8 @@ def test_serving_default_and_tagged_history_closed(monkeypatch, fault):
         rows[1]["url"] = "https://outside.invalid"
     elif fault == "bad-revision":
         rows[1]["revisionName"] = "other-service-old"
+    elif fault == "current-revision-tag":
+        rows[1]["revisionName"] = value["status"]["latestReadyRevisionName"]
     elif fault == "missing-tag":
         del rows[1]["tag"]
     monkeypatch.setattr(b, "management", lambda *args: r.canonical(value))

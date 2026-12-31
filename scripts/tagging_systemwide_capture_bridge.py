@@ -172,6 +172,7 @@ def serving():
                 and re.fullmatch(r"[a-z][a-z0-9-]{0,62}", tag)
                 and tag not in tags
                 and type(target) is str
+                and target != revision
                 and re.fullmatch(re.escape(n.SERVICE) + r"-[a-z0-9-]{1,100}", target)
                 and type(url) is str
                 and url == "https://" + tag + "---" + n.API_ORIGIN.removeprefix("https://"),
