@@ -498,3 +498,16 @@ def test_tracked_dependency_edit_stops_before_import(tmp_path):
     )
     assert result.returncode != 0
     assert result.stderr.strip() == "STOP_CAPTURE_UNTRUSTED_IMPORT_ROOT"
+
+
+def test_cli_requires_isolated_interpreter_before_any_capture_import(tmp_path):
+    result = subprocess.run(
+        [sys.executable, entry.__file__, "--capture-read-only"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode != 0
+    assert result.stderr.strip() == "STOP_CAPTURE_ISOLATED_REQUIRED"
+    assert not list(tmp_path.iterdir())
