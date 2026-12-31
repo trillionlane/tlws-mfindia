@@ -624,6 +624,33 @@ print("HOSTED_IMPORT_INERT_LIVE_ENTRY_DENIED")
     assert result.returncode == 0, result.stderr
     assert "HOSTED_IMPORT_INERT_LIVE_ENTRY_DENIED" in result.stdout
     assert not sentinel.exists() and not (tmp_path / "output").exists()
+    collection = checkout / "test_hosted_collection.py"
+    collection.write_text(
+        f"import sys\nsys.path.insert(0, {str(scripts)!r})\n"
+        "import capture_tagging_systemwide_readonly_once as entry\n"
+        "assert entry.native is None and not entry._CLI_READY\n"
+        "def test_collection_only(): pass\n"
+    )
+    collected = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "--collect-only",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            str(collection),
+        ],
+        cwd=checkout,
+        env=dict(os.environ, CI="true", GITHUB_WORKSPACE=str(checkout)),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert collected.returncode == 0, collected.stdout + collected.stderr
+    assert "1 test collected" in collected.stdout
+    assert not sentinel.exists()
 
 
 def test_imported_main_cannot_enroll_even_with_injected_test_adapters(monkeypatch):
