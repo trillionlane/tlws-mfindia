@@ -1418,6 +1418,12 @@ def test_ownership_loss_after_term_prevents_second_group_signal(monkeypatch, ada
     "raw,expected",
     [
         (b"888 ?\n777 Z\n", False),
+        (b"888 R\r777 Z\n", "SEPARATOR"),
+        (b"888 R\v777 Z\n", "SEPARATOR"),
+        (b"888 R\f777 Z\n", "SEPARATOR"),
+        (b"888 R\x85777 Z\n", "SEPARATOR"),
+        (b"888 R\xe2\x80\xa8777 Z\n", "SEPARATOR"),
+        (b"888 R\xe2\x80\xa9777 Z\n", "SEPARATOR"),
         (b"888\n777 Z\n", False),
         (b"888 R extra transient columns\n777 Z+\n", False),
         (b"888 \xff\n777 Z\n", False),

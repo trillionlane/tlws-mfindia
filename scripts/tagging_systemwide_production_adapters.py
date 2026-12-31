@@ -135,8 +135,25 @@ def _native_group_live(pgid):
         isinstance(raw, (bytes, bytearray)) and raw and raw.endswith(b"\n"),
         "NATIVE_GROUP_SNAPSHOT_INCOMPLETE",
     )
+    r.require(
+        not any(
+            separator in raw
+            for separator in (
+                b"\r",
+                b"\v",
+                b"\f",
+                b"\x1c",
+                b"\x1d",
+                b"\x1e",
+                b"\x85",
+                b"\xe2\x80\xa8",
+                b"\xe2\x80\xa9",
+            )
+        ),
+        "NATIVE_GROUP_SNAPSHOT_SEPARATOR",
+    )
     live = False
-    for line in raw.splitlines():
+    for line in raw[:-1].split(b"\n"):
         fields = line.split()
         # Only a complete ASCII decimal PGID can prove a row unrelated.
         r.require(fields and re.fullmatch(rb"[0-9]{1,10}", fields[0]), "NATIVE_GROUP_SNAPSHOT_PGID")
