@@ -20,6 +20,7 @@ import psycopg
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 import requests
+from mfdataindia.tagging import current_status as status
 from mfdataindia.tagging import run_authority as a
 from mfdataindia.tagging import systemwide_runtime as r
 
@@ -299,6 +300,8 @@ DB_SUBSTAGES = frozenset(
         "catalogue-query",
         "family-query",
         "snapshot-validation",
+        "status-query",
+        "tag-continuity-query",
     }
 )
 
@@ -340,6 +343,7 @@ class ReaderConnection:
                 a.REVISION_SQL,
                 a.source_evidence.CATALOGUE_SQL,
                 a.source_evidence.FAMILY_SQL,
+                status.STATUS_SQL,
             }
             and type(bound) is int
             and 0 < bound <= a.policy.MAX_FUNDS + 1,
@@ -351,6 +355,7 @@ class ReaderConnection:
                 a.REVISION_SQL: "revision-query",
                 a.source_evidence.CATALOGUE_SQL: "catalogue-query",
                 a.source_evidence.FAMILY_SQL: "family-query",
+                status.STATUS_SQL: "status-query",
             }[sql]
         if self.owner is not None:
             self.owner.read_phase, self.owner.sql_category = "execute", "unknown"
@@ -382,6 +387,76 @@ class ReaderConnection:
                     category = (
                         DB_SQLSTATE_CATEGORIES.get(state, "unknown")
                         if type(state) is str
+                        else "unknown"
+                    )
+                except Exception:
+                    category = "unknown"
+                self.owner.sql_category = category
+            raise
+
+    @contextmanager
+    def tag_projection(self):
+        """One fixed bounded server cursor; rows are never filtered out by size."""
+        if self.owner is not None:
+            self.owner.substage = "tag-continuity-query"
+            self.owner.read_phase, self.owner.sql_category = "execute", "unknown"
+        try:
+            with self.conn.cursor(
+                name="mfdata_t8_status_tags", row_factory=dict_row, withhold=False
+            ) as cursor:
+                cursor.execute(status.TAG_SQL)
+
+                def rows():
+                    count = total = 0
+                    while True:
+                        if self.owner is not None:
+                            self.owner.read_phase = "fetch"
+                        batch = cursor.fetchmany(status.TAG_FETCH)
+                        r.require(
+                            type(batch) is list and len(batch) <= status.TAG_FETCH,
+                            "STATUS_TAG_BATCH",
+                        )
+                        if not batch:
+                            break
+                        batch_size = 0
+                        for value in batch:
+                            if self.owner is not None:
+                                self.owner.read_phase = "bound"
+                            count += 1
+                            r.require(count <= status.TAG_ROWS, "STATUS_TAG_BOUND")
+                            row = dict(value)
+                            r.require(
+                                set(row) == {"code", "dimension", "document_bytes", "document"}
+                                and type(row["document_bytes"]) is int
+                                and 0 < row["document_bytes"] <= status.TAG_DOCUMENT_CAP
+                                and type(row["dimension"]) is str
+                                and len(row["dimension"].encode()) <= 64
+                                and type(row["document"]) is dict,
+                                "STATUS_TAG_ROW",
+                            )
+                            if self.owner is not None:
+                                self.owner.read_phase = "convert"
+                            clean = {k: row[k] for k in ("code", "dimension", "document")}
+                            raw_size = len(r.canonical(clean)) + 1
+                            batch_size, total = batch_size + raw_size, total + raw_size
+                            r.require(
+                                raw_size <= status.TAG_ROW_CAP
+                                and batch_size <= status.TAG_BATCH_CAP
+                                and total <= status.TAG_CAP,
+                                "STATUS_TAG_BOUND",
+                            )
+                            yield clean
+                    if self.owner is not None:
+                        self.owner.read_phase = "complete"
+
+                yield rows()
+        except Exception as error:
+            if self.owner is not None and isinstance(error, psycopg.Error):
+                try:
+                    code = error.sqlstate
+                    category = (
+                        DB_SQLSTATE_CATEGORIES.get(code, "unknown")
+                        if type(code) is str
                         else "unknown"
                     )
                 except Exception:
