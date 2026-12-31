@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 import io
 import os
 import subprocess
@@ -10,6 +11,27 @@ import sys
 import pytest
 import stage_tagging_systemwide_host_once as host
 from mfdataindia.tagging import systemwide_runtime as r
+import requests
+import stage_tagging_systemwide_private_dev as stage_protocol
+from mfdataindia.enrichment import factsheet_tagging_batch_worker as worker_module
+from mfdataindia.enrichment import factsheet_vertex_dev as dev_module
+from mfdataindia.tagging import run_authority as authority_module
+
+
+@pytest.fixture(autouse=True)
+def provider_free_product_injection(monkeypatch):
+    # Pure local transport tests only. An imported production entry cannot activate.
+    for name, module in (
+        ("requests", requests),
+        ("stage", stage_protocol),
+        ("worker", worker_module),
+        ("dev", dev_module),
+        ("a", authority_module),
+        ("r", r),
+    ):
+        monkeypatch.setattr(host, name, module)
+    monkeypatch.setattr(host, "_CLI_READY", True)
+
 
 NOW = datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc)
 
@@ -294,6 +316,8 @@ def test_real_host_cli_unarmed_and_no_caller_self_enrollment(tmp_path):
     result = subprocess.run(
         [
             sys.executable,
+            "-I",
+            "-S",
             str(repo / "scripts/stage_tagging_systemwide_host_once.py"),
             "--pack",
             str(tmp_path / "missing"),
@@ -367,3 +391,169 @@ def test_path_replaced_after_remote_readback_is_never_unlinked(monkeypatch, tmp_
     assert (output / "HOST_STAGE_RECEIPT.json").exists()
     assert not (output / "HOST_COMPLETED.json").exists()
     assert len([x for x in http.calls if x[0] == "POST"]) == 1
+
+
+def bootstrap_fixture(monkeypatch, tmp_path):
+    import hashlib
+
+    root, dep = tmp_path / "source", tmp_path / "dependencies"
+    root.mkdir(mode=0o700)
+    dep.mkdir(mode=0o700)
+    (root / "src").mkdir(mode=0o700)
+    (root / "scripts").mkdir(mode=0o700)
+    (root / "src" / "safe.py").write_text("VALUE = 1\n")
+    (root / "scripts" / "safe_entry.py").write_text("VALUE = 2\n")
+    (dep / "safe_dependency.py").write_text("VALUE = 3\n")
+    monkeypatch.setattr(host, "_REPO", root)
+    # This pure fingerprint fixture owns its path/mode; a hosted runner's actual
+    # interpreter is not implicitly a production-trusted host installation.
+    interpreter = tmp_path / "synthetic-python"
+    interpreter.write_bytes(b"SYNTHETIC_FINGERPRINT_ONLY_NOT_EXECUTED")
+    interpreter.chmod(0o500)
+    monkeypatch.setattr(
+        host, "sys", SimpleNamespace(executable=str(interpreter), base_prefix=sys.base_prefix)
+    )
+    profile = {
+        "interpreter": str(interpreter),
+        "interpreter_sha256": hashlib.sha256(interpreter.read_bytes()).hexdigest(),
+        "source_root": str(root),
+        "source_tree_sha256": host._tree_digest(
+            (("src", root / "src"), ("scripts", root / "scripts"))
+        ),
+        "dependency_root": str(dep),
+        "dependency_tree_sha256": host._tree_digest((("dependencies", dep),)),
+    }
+    return profile, root, dep
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "interpreter",
+        "interpreter-group-writable",
+        "source",
+        "dependency",
+        "symlink",
+        "mode",
+        "bytecode",
+        "root",
+        "missing",
+        "unknown-key",
+    ],
+)
+def test_bootstrap_verifies_owned_fixed_roots_before_product_import(monkeypatch, tmp_path, fault):
+    p, root, dep = bootstrap_fixture(monkeypatch, tmp_path)
+    monkeypatch.setattr(host, "_CLI_READY", False)
+    if fault == "interpreter":
+        p["interpreter_sha256"] = "0" * 64
+    elif fault == "interpreter-group-writable":
+        Path(p["interpreter"]).chmod(0o770)
+    elif fault == "source":
+        (root / "scripts" / "requests.py").write_text('raise RuntimeError("MUST_NOT_IMPORT")')
+    elif fault == "dependency":
+        (dep / "safe_dependency.py").write_text('raise RuntimeError("MUST_NOT_IMPORT")')
+    elif fault == "symlink":
+        (dep / "link.py").symlink_to(root / "src" / "safe.py")
+    elif fault == "mode":
+        (dep / "safe_dependency.py").chmod(0o666)
+    elif fault == "bytecode":
+        (dep / "shadow.pyc").write_bytes(b"not runnable bytecode")
+    elif fault == "root":
+        p["source_root"] = str(dep)
+    elif fault == "missing":
+        p = None
+    elif fault == "unknown-key":
+        p["caller_can_arm"] = True
+    if fault:
+        with pytest.raises(ValueError):
+            host._verified_bootstrap(p)
+    else:
+        assert host._verified_bootstrap(p) == (root, dep)
+    assert not host._CLI_READY
+
+
+@pytest.mark.parametrize("shadow", ["requests", "argparse", "pathlib"])
+def test_real_normal_host_entry_stops_before_shadow_module(monkeypatch, tmp_path, shadow):
+    marker = tmp_path / "marker"
+    (tmp_path / (shadow + ".py")).write_text(
+        "open(" + repr(str(marker)) + ',"x").write("SHADOW")\nraise SystemExit("PRIVATE_SHADOW")\n'
+    )
+    target = Path(__file__).resolve().parents[1] / "scripts/stage_tagging_systemwide_host_once.py"
+    result = subprocess.run(
+        [sys.executable, str(target), "--help"],
+        cwd=tmp_path,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "PYTHONPATH": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 1 and result.stderr.strip() == "STOP_HOST_STAGE_ISOLATED_REQUIRED"
+    assert not marker.exists()
+
+
+def test_isolated_no_site_host_entry_never_processes_pth_startup(tmp_path):
+
+    venv = tmp_path / "venv"
+    subprocess.run(
+        [sys.executable, "-I", "-S", "-m", "venv", "--without-pip", str(venv)],
+        check=True,
+        capture_output=True,
+        timeout=20,
+    )
+    python = venv / "bin" / "python"
+    sites = list((venv / "lib").glob("python*/site-packages"))
+    assert len(sites) == 1
+    marker = tmp_path / "pth-marker"
+    (sites[0] / "harmless.pth").write_text(
+        "import pathlib; pathlib.Path(" + repr(str(marker)) + ').write_text("PTH_STARTUP")\n'
+    )
+    target = Path(__file__).resolve().parents[1] / "scripts/stage_tagging_systemwide_host_once.py"
+    args = [str(target), "--pack", str(tmp_path / "missing"), "--output", str(tmp_path / "output")]
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}
+    # -I alone still runs site hooks BEFORE the script's guard; do not claim otherwise.
+    wrong = subprocess.run(
+        [str(python), "-I", *args], env=env, capture_output=True, text=True, timeout=10
+    )
+    assert marker.exists() and wrong.stderr.strip() == "STOP_HOST_STAGE_ISOLATED_REQUIRED"
+    marker.unlink()
+    correct = subprocess.run(
+        [str(python), "-I", "-S", *args], env=env, capture_output=True, text=True, timeout=10
+    )
+    assert correct.stdout.strip() == "STOP_HOST_STAGE_UNARMED" and correct.returncode == 1
+    assert not marker.exists() and not (tmp_path / "output").exists()
+
+
+def test_real_isolated_import_is_inert_without_dependencies_or_host_pins(tmp_path):
+    target = Path(__file__).resolve().parents[1] / "scripts"
+    code = (
+        "import sys; sys.path.insert(0,"
+        + repr(str(target))
+        + "); import stage_tagging_systemwide_host_once as h; assert h.requests is h.stage is h.worker is h.dev is h.a is h.r is None; assert h.ENROLLED_HOST_PROFILE is h.ENROLLED_HOST_BOOTSTRAP is None; assert not h._CLI_READY"
+    )
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", code],
+        cwd=tmp_path,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0 and result.stdout == "" and result.stderr == ""
+
+
+def test_imported_main_and_run_cannot_enroll_or_reach_auth(monkeypatch, tmp_path):
+    monkeypatch.setattr(host, "ENROLLED_HOST_PROFILE", {})
+    monkeypatch.setattr(host, "ENROLLED_HOST_BOOTSTRAP", {})
+    monkeypatch.setattr(
+        host, "run", lambda *args, **kw: pytest.fail("importedmain may not reach stage")
+    )
+    assert host.main(["--pack", str(tmp_path / "missing"), "--output", str(tmp_path)]) == 1
+    assert not list(tmp_path.iterdir())
+
+
+def test_imported_run_refuses_before_local_file_or_auth(monkeypatch, tmp_path):
+    monkeypatch.setattr(host, "_CLI_READY", False)
+    with pytest.raises(ValueError, match="HOST_CLI_ENTRY_REQUIRED"):
+        host.run(tmp_path / "missing", tmp_path, {})
+    assert not list(tmp_path.iterdir())

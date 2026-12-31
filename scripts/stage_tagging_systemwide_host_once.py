@@ -1,19 +1,176 @@
 """Dormant one-use private host pack stage. No transfer, IAM or model interface."""
 
-import argparse
-from datetime import datetime, timedelta, timezone
-import os
-from pathlib import Path
-import re
-import stat
-import time
-from urllib.parse import quote
-import requests
-import stage_tagging_systemwide_private_dev as stage
-from mfdataindia.enrichment import factsheet_tagging_batch_worker as worker
-from mfdataindia.enrichment import factsheet_vertex_dev as dev
-from mfdataindia.tagging import run_authority as a
-from mfdataindia.tagging import systemwide_runtime as r
+import sys
+
+# This guard cannot undo interpreter startup hooks. The operator must independently
+# pin the absolute interpreter and -I -S invocation in a trusted environment.
+if __name__ == "__main__" and not (sys.flags.isolated and sys.flags.no_site):
+    raise SystemExit("STOP_HOST_STAGE_ISOLATED_REQUIRED")
+_STDLIB_PATH = tuple(path for path in sys.path if path.startswith(sys.base_prefix + "/lib/"))
+if __name__ == "__main__":
+    sys.path[:] = list(_STDLIB_PATH)
+
+import argparse  # noqa: E402
+from datetime import datetime, timedelta, timezone  # noqa: E402
+import hashlib  # noqa: E402
+import os  # noqa: E402
+from pathlib import Path  # noqa: E402
+import re  # noqa: E402
+import stat  # noqa: E402
+import time  # noqa: E402
+from urllib.parse import quote  # noqa: E402
+
+# No product import, host path inspection or activation at module import time.
+requests = stage = worker = dev = a = r = None
+ENROLLED_HOST_BOOTSTRAP = None
+_CLI_READY = False
+_REPO = Path(__file__).resolve().parents[1]
+
+
+def _fixed_error(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def _file_digest(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while chunk := source.read(262144):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _private_code_path(path, directory):
+    info = path.lstat()
+    _fixed_error(
+        path.is_absolute()
+        and path.resolve() == path
+        and not path.is_symlink()
+        and (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode))
+        and info.st_uid in {0, os.getuid()}
+        and not info.st_mode & 0o022,
+        "HOST_BOOTSTRAP_PATH",
+    )
+
+
+def _tree_digest(roots):
+    digest, count, size = hashlib.sha256(), 0, 0
+    for label, root in roots:
+        _private_code_path(root, True)
+        for path in sorted(root.rglob("*")):
+            _fixed_error(not path.is_symlink(), "HOST_BOOTSTRAP_SYMLINK")
+            if "__pycache__" in path.relative_to(root).parts:
+                continue  # Bytecode resolution is disabled before product imports.
+            _fixed_error(path.suffix != ".pyc", "HOST_BOOTSTRAP_BYTECODE")
+            _private_code_path(path, path.is_dir())
+            if path.is_file():
+                count, size = count + 1, size + path.stat().st_size
+                _fixed_error(count <= 6000 and size <= 134217728, "HOST_BOOTSTRAP_BOUND")
+                digest.update(
+                    (label + "/" + str(path.relative_to(root))).encode()
+                    + b"\0"
+                    + bytes.fromhex(_file_digest(path))
+                )
+    return digest.hexdigest()
+
+
+def _verified_bootstrap(profile):
+    # Only a later independently reviewed SOURCE enrollment may set this profile.
+    # There is no CLI/environment/pack mechanism to supply its paths or hashes.
+    _fixed_error(
+        type(profile) is dict
+        and set(profile)
+        == {
+            "interpreter",
+            "interpreter_sha256",
+            "source_root",
+            "source_tree_sha256",
+            "dependency_root",
+            "dependency_tree_sha256",
+        },
+        "HOST_BOOTSTRAP_UNARMED",
+    )
+    for key in ("interpreter_sha256", "source_tree_sha256", "dependency_tree_sha256"):
+        _fixed_error(
+            type(profile[key]) is str and re.fullmatch(r"[0-9a-f]{64}", profile[key]),
+            "HOST_BOOTSTRAP_DIGEST",
+        )
+    interpreter = Path(profile["interpreter"])
+    _private_code_path(interpreter, False)
+    _fixed_error(
+        interpreter == Path(sys.executable).resolve()
+        and _file_digest(interpreter) == profile["interpreter_sha256"],
+        "HOST_BOOTSTRAP_INTERPRETER",
+    )
+    root, dependency = Path(profile["source_root"]), Path(profile["dependency_root"])
+    _private_code_path(root, True)
+    _fixed_error(
+        root == _REPO
+        and not dependency.is_relative_to(root)
+        and dependency != Path(sys.base_prefix) / "lib",
+        "HOST_BOOTSTRAP_ROOT",
+    )
+    roots = (("src", root / "src"), ("scripts", root / "scripts"))
+    _fixed_error(_tree_digest(roots) == profile["source_tree_sha256"], "HOST_BOOTSTRAP_SOURCE")
+    _fixed_error(
+        _tree_digest((("dependencies", dependency),)) == profile["dependency_tree_sha256"],
+        "HOST_BOOTSTRAP_DEPENDENCIES",
+    )
+    return root, dependency
+
+
+def _activate_cli():
+    global requests, stage, worker, dev, a, r, _CLI_READY
+    _fixed_error(
+        __name__ == "__main__" and sys.flags.isolated and sys.flags.no_site,
+        "HOST_CLI_ENTRY_REQUIRED",
+    )
+    _fixed_error(
+        not any(
+            os.environ.get(k)
+            for k in (
+                "PYTHONPATH",
+                "PYTHONHOME",
+                "PYTHONSTARTUP",
+                "PYTHONINSPECT",
+                "LD_PRELOAD",
+                "LD_LIBRARY_PATH",
+                "DYLD_INSERT_LIBRARIES",
+                "DYLD_LIBRARY_PATH",
+            )
+        ),
+        "HOST_BOOTSTRAP_ENVIRONMENT",
+    )
+    root, dependency = _verified_bootstrap(ENROLLED_HOST_BOOTSTRAP)
+    allowed = (root / "src", root / "scripts", dependency)
+    for name, module in tuple(sys.modules.items()):
+        if (
+            name == "requests"
+            or name.startswith("requests.")
+            or name == "mfdataindia"
+            or name.startswith("mfdataindia.")
+            or name.startswith("stage_tagging_systemwide")
+        ):
+            origin = getattr(module, "__file__", None)
+            _fixed_error(
+                origin is not None
+                and any(Path(origin).resolve().is_relative_to(p) for p in allowed),
+                "HOST_BOOTSTRAP_PRELOADED",
+            )
+    sys.dont_write_bytecode, sys.pycache_prefix = True, "/dev/null"
+    sys.path[:] = [str(root / "src"), *_STDLIB_PATH, str(root / "scripts"), str(dependency)]
+    import requests
+    import stage_tagging_systemwide_private_dev as stage
+    from mfdataindia.enrichment import factsheet_tagging_batch_worker as worker
+    from mfdataindia.enrichment import factsheet_vertex_dev as dev
+    from mfdataindia.tagging import run_authority as a
+    from mfdataindia.tagging import systemwide_runtime as r
+
+    for module in (requests, stage, worker, dev, a, r):
+        origin = Path(module.__file__).resolve()
+        _fixed_error(any(origin.is_relative_to(p) for p in allowed), "HOST_BOOTSTRAP_PRODUCT_ROOT")
+    _CLI_READY = True
+
 
 ENROLLED_HOST_PROFILE = None
 HOST = "tl-dev-tlapi-test-host"
@@ -276,6 +433,7 @@ class HostAccess:
 
 
 def run(pack, output, env, now=None, monotonic=None):
+    _fixed_error(_CLI_READY, "HOST_CLI_ENTRY_REQUIRED")
     now = now or (lambda: datetime.now(timezone.utc))
     monotonic = monotonic or time.monotonic
     context, started = {"stage": "local-preflight"}, monotonic()
@@ -332,10 +490,11 @@ def main(argv=None):
     parser.add_argument("--pack", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
-    if ENROLLED_HOST_PROFILE is None:
+    if ENROLLED_HOST_PROFILE is None or ENROLLED_HOST_BOOTSTRAP is None:
         print("STOP_HOST_STAGE_UNARMED")
         return 1
     try:
+        _activate_cli()
         run(args.pack, args.output, dict(os.environ))
         print("HOST_STAGE_RECEIPT_RETAINED")
         return 0
