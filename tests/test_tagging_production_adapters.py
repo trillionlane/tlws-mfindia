@@ -129,12 +129,12 @@ def test_owned_iap_requires_pid_listener_lineage_not_ambient_port(monkeypatch):
 
     monkeypatch.setattr(p, "command", command)
     monkeypatch.setattr(
-        p.subprocess, "run", lambda *args, **kw: SimpleNamespace(returncode=0, stdout=b"p999\n")
+        p, "bounded_process", lambda *args, **kw: SimpleNamespace(returncode=0, stdout=b"p999\n")
     )
     with pytest.raises(ValueError, match="AMBIENT_PORT_NOT_AUTHORITY"):
         p.OwnedIAPAPI(profile).__enter__()
     monkeypatch.setattr(
-        p.subprocess, "run", lambda *args, **kw: SimpleNamespace(returncode=0, stdout=b"p102\n")
+        p, "bounded_process", lambda *args, **kw: SimpleNamespace(returncode=0, stdout=b"p102\n")
     )
     with p.OwnedIAPAPI(profile) as api:
         assert api.attest() == profile["api_transport"]
@@ -244,9 +244,9 @@ def test_native_sql_real_argv_bounded_snapshot_and_cleanup(monkeypatch):
     monkeypatch.setattr(p, "CAPTURE_PROFILE", profile)
     calls, events = [], []
 
-    def run(argv, **kwargs):
+    def run(argv, cap, timeout):
         calls.append(argv)
-        assert kwargs["stderr"] is p.subprocess.DEVNULL
+        assert timeout == 30 and 0 < cap <= 4194304
         if "get-value" in argv:
             raw = b"(unset)"
         elif "list" in argv:
@@ -270,7 +270,7 @@ def test_native_sql_real_argv_bounded_snapshot_and_cleanup(monkeypatch):
             ).encode()
         return SimpleNamespace(returncode=0, stdout=raw)
 
-    monkeypatch.setattr(p.subprocess, "run", run)
+    monkeypatch.setattr(p, "bounded_process", run)
     monkeypatch.setattr(p, "pinned", lambda path, sha: events.append(("PIN", str(path), sha)))
 
     class Process:
@@ -379,3 +379,73 @@ def test_private_native_transport_cannot_delete_or_update(monkeypatch):
     for method in ("DELETE", "PATCH", "PUT"):
         with pytest.raises(ValueError, match="PRIVATE_METHOD"):
             access._call(method, "https://storage.googleapis.com/ignored", {})
+
+
+@pytest.mark.parametrize("path", ["command", "listener"])
+def test_streaming_caps_stop_and_reap_real_overflow_child(monkeypatch, path):
+    import os
+    import sys
+    import time
+
+    real_popen = p.subprocess.Popen
+    children = []
+    script = "import os,time;os.write(1,b'x'*65536);time.sleep(60)"
+
+    def popen(argv, **kwargs):
+        assert kwargs == dict(
+            stdout=p.subprocess.PIPE, stderr=p.subprocess.DEVNULL, bufsize=0, start_new_session=True
+        )
+        if path == "listener":
+            assert argv == ["/usr/sbin/lsof", "-nP", "-iTCP:8085", "-sTCP:LISTEN", "-Fp"]
+            argv = [sys.executable, "-c", script]
+        child = real_popen(argv, **kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(p.subprocess, "Popen", popen)
+    started = time.monotonic()
+    if path == "command":
+        with pytest.raises(ValueError, match="NATIVE_PROCESS_BOUND"):
+            p.command([sys.executable, "-c", script], cap=1024)
+    else:
+        profile = api_profile(monkeypatch)
+        api = p.OwnedIAPAPI(profile)
+        api.pid = 100
+        monkeypatch.setattr(p, "command", lambda *args: b"100 1\n101 100\n")
+        with pytest.raises(ValueError, match="NATIVE_PROCESS_BOUND"):
+            api._owned()
+    assert time.monotonic() - started < 5  # child would otherwise sleep60s
+    assert len(children) == 1 and children[0].poll() is not None
+    assert children[0].stdout.closed
+    with pytest.raises(ChildProcessError):
+        os.waitpid(children[0].pid, os.WNOHANG)
+
+
+def test_streaming_timeout_terminates_and_reaps_child(monkeypatch):
+    import os
+    import sys
+
+    real_popen, children = p.subprocess.Popen, []
+
+    def popen(argv, **kwargs):
+        child = real_popen(argv, **kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(p.subprocess, "Popen", popen)
+    with pytest.raises(ValueError, match="NATIVE_PROCESS_TIMEOUT"):
+        p.bounded_process([sys.executable, "-c", "import time;time.sleep(60)"], 1024, 0.05)
+    assert children[0].poll() is not None and children[0].stdout.closed
+    with pytest.raises(ChildProcessError):
+        os.waitpid(children[0].pid, os.WNOHANG)
+
+
+def test_streaming_exact_cap_and_nonzero_exit_semantics():
+    import sys
+
+    assert (
+        p.command([sys.executable, "-c", "import os;os.write(1,b'x'*1024)"], cap=1024)
+        == b"x" * 1024
+    )
+    with pytest.raises(ValueError, match="NATIVE_COMMAND_STOP"):
+        p.command([sys.executable, "-c", "raise SystemExit(1)"], cap=1024)

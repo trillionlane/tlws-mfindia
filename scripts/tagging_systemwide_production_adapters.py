@@ -4,6 +4,8 @@ from contextlib import contextmanager
 import hashlib
 import os
 import re
+import select
+import signal
 from pathlib import Path
 import stat
 import subprocess
@@ -30,10 +32,65 @@ API_ORIGIN = "https://tlws-mf-data-dev-kazxufb4wa-el.a.run.app"
 SERVICE = "tlws-mf-data-dev"
 
 
+def bounded_process(argv, cap, timeout):
+    """Drain at most cap+1 bytes; never communicate()/buffer an unbounded child."""
+    r.require(
+        type(cap) is int
+        and 0 < cap <= 4194304
+        and type(timeout) in (int, float)
+        and 0 < timeout <= 30,
+        "NATIVE_PROCESS_LIMIT",
+    )
+    process = subprocess.Popen(
+        argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0, start_new_session=True
+    )
+    deadline = time.monotonic() + timeout
+    chunks, size, failed = [], 0, True
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            r.require(remaining > 0, "NATIVE_PROCESS_TIMEOUT")
+            readable, _, _ = select.select([process.stdout], [], [], remaining)
+            r.require(bool(readable), "NATIVE_PROCESS_TIMEOUT")
+            chunk = os.read(process.stdout.fileno(), min(65536, cap - size + 1))
+            if not chunk:
+                break
+            size += len(chunk)
+            r.require(size <= cap, "NATIVE_PROCESS_BOUND")
+            chunks.append(chunk)
+        remaining = deadline - time.monotonic()
+        r.require(remaining > 0, "NATIVE_PROCESS_TIMEOUT")
+        try:
+            status = process.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            raise ValueError("NATIVE_PROCESS_TIMEOUT") from None
+        failed = False
+        return subprocess.CompletedProcess(argv, status, b"".join(chunks))
+    finally:
+        try:
+            if failed:
+                # The child owns a fresh process group; no unrelated process is signalled.
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    process.wait(timeout=0.2)
+                except subprocess.TimeoutExpired:
+                    pass
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait(timeout=2)
+        finally:
+            process.stdout.close()
+
+
 def command(argv, cap=4194304):
     # argv is formed solely by fixed call sites below; never a user/dispatch command.
-    value = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
-    r.require(value.returncode == 0 and len(value.stdout) <= cap, "NATIVE_COMMAND_STOP")
+    value = bounded_process(argv, cap, 30)
+    r.require(value.returncode == 0, "NATIVE_COMMAND_STOP")
     return value.stdout
 
 
@@ -247,13 +304,11 @@ class OwnedIAPAPI:
             if expanded == descendants:
                 break
             descendants = expanded
-        result = subprocess.run(
+        result = bounded_process(
             ["/usr/sbin/lsof", "-nP", "-iTCP:8085", "-sTCP:LISTEN", "-Fp"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=5,
+            16384,
+            5,
         )
-        r.require(len(result.stdout) <= 16384, "LISTENER_BOUND")
         r.require(result.returncode in (0, 1), "LISTENER_INCONCLUSIVE")
         owners = {
             int(line[1:])
