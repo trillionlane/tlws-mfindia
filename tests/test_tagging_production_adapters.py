@@ -235,6 +235,7 @@ def test_actual_native_storage_fixed_url_and_exact_multipart(monkeypatch):
 
 
 def test_native_sql_real_argv_bounded_snapshot_and_cleanup(monkeypatch):
+    monkeypatch.setattr(p, "READER_TEMP_ROOT", Path("/tmp"))
     from test_tagging_run_authority import DB
 
     monkeypatch.setattr(p.os, "environ", {})

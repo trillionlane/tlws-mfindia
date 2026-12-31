@@ -125,7 +125,7 @@ ARTIFACTS = Path("/Users/deviojha/projects/codex/artifacts")
 WALL = 1800
 INTERPRETER_SHA = "55ac11267b0d0add99bc7618c16cc9a4670c5e08355d4e6507205846029ee22c"
 LIBRARIES = {
-    "scripts/tagging_systemwide_production_adapters.py": "b043025afacf0424284b620a5d2ccc39591abe424c485846031450809d08c582",
+    "scripts/tagging_systemwide_production_adapters.py": "8a058c44473fe60f32647f3a7f368aaf93e6315eec0f815b4532aec34c9bf1e6",
     "src/mfdataindia/tagging/run_authority.py": "bc762ce3d7617bd70baead911c2d3102e5b308ec21e44ba25336c77f32c7082c",
     "src/mfdataindia/tagging/policy.py": "f75a60e998c7e85a29eb4d3961cba304d99c4ba4b6f85d5ca3bdceafeaca0c94",
     "src/mfdataindia/tagging/source_evidence.py": "709e0f79d20fd3f7db22e7eb0acf97a40a588949a4ee9aa8ba913c516b0b2df7",
@@ -234,7 +234,7 @@ def capture(path):
     if not _CLI_READY:
         raise ValueError("CAPTURE_CLI_ENTRY_REQUIRED")
     context, started = {"stage": "source"}, time.monotonic()
-    api = None
+    api = db = None
     with dev.process_wall(WALL, context):
         source = source_binding()
         output_root(path)
@@ -270,8 +270,10 @@ def capture(path):
                     "api_transport": profile["api_transport"],
                 }
                 try:
+                    context["stage"] = "local-db-construction"
+                    db = native.LocalDB(profile)
                     context["stage"] = "complete-census-tags"
-                    receipt = a.capture(native.LocalDB(profile), api, observed)
+                    receipt = a.capture(db, api, observed)
                     context["stage"] = "final-controls"
                     r.require(
                         api.control_checks() == api.controls
@@ -328,6 +330,12 @@ def capture(path):
                     {
                         "state": "INCOMPLETE_INSPECT_ONLY",
                         "stage": context["stage"],
+                        "db_substage": (
+                            db.substage
+                            if type(getattr(db, "substage", None)) is str
+                            and db.substage in native.DB_SUBSTAGES
+                            else "unknown"
+                        ),
                         "bridge_substage": (
                             api.substage
                             if type(getattr(api, "substage", None)) is str
