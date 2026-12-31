@@ -1509,3 +1509,111 @@ def test_failed_group_snapshot_producer_is_never_empty_group_proof(monkeypatch, 
         function = native._native_group_live
     with pytest.raises(ValueError, match="(COMMAND|SNAPSHOT)_STOP"):
         function(777)
+
+
+@pytest.mark.parametrize("adapter", ["route", "bridge"])
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        (b"439\n", {439}),
+        (b"439\n440\n", {439, 440}),
+        (b"", set()),
+        (b"p439\nf3\n", None),
+        (b"439", None),
+        (b"439\r\n", None),
+        (b"439\n\n", None),
+        (b" 439\n", None),
+        (b"0439\n", None),
+        (b"0\n", None),
+        (b"-439\n", None),
+        (b"439 3\n", None),
+        (b"439\n439\n", None),
+        (b"2147483648\n", None),
+        (b"439\r440\n", None),
+    ],
+)
+def test_pid_only_listener_protocol_is_complete_decimal_lf(monkeypatch, adapter, raw, expected):
+    def command(argv, env, **kwargs):
+        assert argv == [str(route.LSOF), "-nP", "-iTCP:1086", "-sTCP:LISTEN", "-t"]
+        assert kwargs == {"cap": 16384, "timeout": 5, "success": (0, 1)}
+        return raw
+
+    monkeypatch.setattr(route, "command", command)
+    function = route.listener if adapter == "route" else lambda: b.listener(1086)
+    if expected is None:
+        with pytest.raises(ValueError, match="LISTENER_SHAPE"):
+            function()
+    else:
+        assert function() == expected
+
+
+@pytest.mark.parametrize(
+    "payload,diagnostic",
+    [(b"", b""), (b"439\n", b""), (b"", b"PRIVATE_SYNTHETIC_DIAGNOSTIC\n"), (b"", b"\n")],
+)
+def test_listener_exit_one_is_only_no_listener_with_empty_stdout(monkeypatch, payload, diagnostic):
+    original = subprocess.Popen
+    argv = route.listener_argv()
+
+    def popen(actual, **kwargs):
+        if actual == ["/bin/ps", "-axo", "pgid=,stat="]:
+            return original(actual, **kwargs)
+        assert actual == argv
+        return original(
+            [
+                sys.executable,
+                "-I",
+                "-S",
+                "-c",
+                "import os;os.write(1,"
+                + repr(payload)
+                + ");os.write(2,"
+                + repr(diagnostic)
+                + ");raise SystemExit(1)",
+            ],
+            **kwargs,
+        )
+
+    monkeypatch.setattr(route.subprocess, "Popen", popen)
+    if payload or diagnostic:
+        with pytest.raises(
+            ValueError, match="ROUTE_LISTENER_(FAILURE_OUTPUT|DIAGNOSTIC)"
+        ) as caught:
+            route.command(argv, {"PATH": "/usr/bin:/bin"}, cap=16384, success=(0, 1))
+        assert "PRIVATE_SYNTHETIC_DIAGNOSTIC" not in str(caught.value)
+        assert caught.value.__context__ is None
+    else:
+        assert route.command(argv, {"PATH": "/usr/bin:/bin"}, cap=16384, success=(0, 1)) == b""
+
+
+def test_installed_pid_only_lsof_observes_one_owned_loopback_socket(monkeypatch):
+    import shutil
+
+    executable = (
+        route.LSOF if route.LSOF.is_file() else Path(shutil.which("lsof") or "/missing-lsof")
+    )
+    if not executable.is_file():
+        pytest.skip("target lsof unavailable on this test platform")
+    with b.socket.socket() as owned:
+        owned.bind(("127.0.0.1", 0))
+        owned.listen(1)
+        port = owned.getsockname()[1]
+        assert port not in {1085, 1086, 18085}
+        monkeypatch.setattr(route, "LSOF", executable)
+        monkeypatch.setattr(route, "PORT", port)
+        monkeypatch.setattr(b, "FORWARD_PORT", port)
+        assert route.listener() == {os.getpid()}
+        assert b.listener(port) == {os.getpid()}
+    assert route.listener() == set()
+
+
+def test_multiple_listener_owners_cannot_claim_route_ready(monkeypatch, tmp_path):
+    events = route_run_fixture(monkeypatch, tmp_path)
+    monkeypatch.setattr(route, "listener", lambda: {440, 999})
+    with pytest.raises(ValueError, match="ROUTE_FOREIGN_LISTENER"):
+        route.run_route()
+    assert events[-1] == ("reaped", 440)
+    assert not list(tmp_path.glob("*/READY.private.json"))
+    monkeypatch.setattr(b, "listener", lambda port: {440, 999})
+    with pytest.raises(ValueError, match="CAPTURE_EXISTING_IAP_UNPROVED"):
+        b.route_proof()
