@@ -18,6 +18,7 @@ from mfdataindia.enrichment import factsheet_vertex_dev as dev
 from mfdataindia.enrichment import factsheet_vertex_run as runner
 from mfdataindia.tagging import systemwide_runtime as runtime
 from mfdataindia.tagging import run_authority as authority
+from mfdataindia.tagging import approval_storage
 
 # No env, CLI boolean, self-hash, old pilot profile or key can enroll this.
 # Real integration/READY approval-channel enrollment requires separate exact review.
@@ -56,9 +57,17 @@ def preauth(generation, size, digest, env):
     p = ENROLLED_PROFILE
     runtime.require(type(p) is dict, "UNARMED")
     runtime.require(
-        authority.ENROLLED_APPROVAL_AUTHORITY is not None
+        (
+            authority.ENROLLED_APPROVAL_AUTHORITY is not None
+            or approval_storage.ENROLLED_AUTHORITY_PROFILE is not None
+        )
         and runtime.sha(Path(authority.__file__).read_bytes()) == p.get("authority_source_sha256"),
         "APPROVAL_UNARMED",
+    )
+    runtime.require(
+        runtime.sha(Path(approval_storage.__file__).read_bytes())
+        == p.get("approval_storage_source_sha256"),
+        "APPROVAL_STORAGE_SOURCE",
     )
     runtime.require(
         type(generation) is str
@@ -267,9 +276,19 @@ class Vertex:
         return status, body
 
 
-def bootstrap(generation, size, digest, env):
+def bootstrap(
+    generation,
+    size,
+    digest,
+    env,
+    *,
+    approval_generation=None,
+    approval_size=None,
+    approval_digest=None,
+):
     context = {"stage": "preauth"}
     try:
+        selected = approval_storage.selectors(approval_generation, approval_size, approval_digest)
         profile = preauth(generation, size, digest, env)
     except BaseException:
         return {"state": "PREFLIGHT_REJECTED", "publication_permitted": False}
@@ -281,6 +300,15 @@ def bootstrap(generation, size, digest, env):
                 access = runner.attached_access(session=http)
                 runtime.require(access.email == profile["identity"], "IDENTITY")
                 cloud = Cloud(access, http, profile)
+                approval_reader = None
+                if authority.ENROLLED_APPROVAL_AUTHORITY is None:
+                    approval_reader = approval_storage.ApprovalReader(
+                        http,
+                        access,
+                        approval_storage.ENROLLED_AUTHORITY_PROFILE,
+                        selected,
+                        datetime.now(timezone.utc),
+                    )
                 with tempfile.TemporaryDirectory() as scratch:
                     context["stage"] = "binding-read"
                     with open(Path(scratch) / "binding", "w+b") as binding:
@@ -289,7 +317,11 @@ def bootstrap(generation, size, digest, env):
                             "binding/runtime.json", generation, size, digest, 32768, binding
                         )
                         ready = authority.approve(
-                            binding.read(), profile, datetime.now(timezone.utc)
+                            binding.read(),
+                            profile,
+                            datetime.now(timezone.utc),
+                            selected,
+                            authority_adapter=approval_reader,
                         )
                     package = Path(__file__).resolve().parents[1]
                     runtime.require(
@@ -339,9 +371,18 @@ def main(argv=None):
     p.add_argument("--binding-generation", required=True)
     p.add_argument("--binding-size", required=True, type=int)
     p.add_argument("--approved-binding-sha256", required=True)
+    p.add_argument("--approval-generation")
+    p.add_argument("--approval-size", type=int)
+    p.add_argument("--approved-approval-sha256")
     args = p.parse_args(argv)
     receipt = bootstrap(
-        args.binding_generation, args.binding_size, args.approved_binding_sha256, dict(os.environ)
+        args.binding_generation,
+        args.binding_size,
+        args.approved_binding_sha256,
+        dict(os.environ),
+        approval_generation=args.approval_generation,
+        approval_size=args.approval_size,
+        approval_digest=args.approved_approval_sha256,
     )
     print(json.dumps(receipt, sort_keys=True))
     return 0 if receipt["state"] == "COMPLETE_PRIVATE_DISPOSITIONS" else 1

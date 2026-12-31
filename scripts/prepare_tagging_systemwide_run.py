@@ -178,8 +178,14 @@ def _main(argv=None):
         )
         return 0
     if ENROLLED_CAPTURE_ADAPTERS is None:
-        print("STOP_CAPTURE_UNARMED")
-        return 1
+        import tagging_systemwide_production_adapters as production
+
+        if production.CAPTURE_PROFILE is None:
+            print("STOP_CAPTURE_UNARMED")
+            return 1
+        with production.capture_adapters() as (db, api):
+            a.capture(db, api, args.output)
+        return 0
     db, api = ENROLLED_CAPTURE_ADAPTERS
     a.capture(db, api, args.output)
     return 0

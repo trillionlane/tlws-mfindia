@@ -177,6 +177,21 @@ def _main(argv=None):
     parser.add_argument("--pack", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
+    global ENROLLED_AUTHENTICATE
+    if ENROLLED_AUTHENTICATE is None:
+        import tagging_systemwide_production_adapters as production
+
+        if production.PRIVATE_WRITER_PROFILE is not None:
+            r.require(
+                type(ENROLLED_STAGE) is dict
+                and ENROLLED_STAGE["identity"] == production.PRIVATE_WRITER_PROFILE["email"]
+                and all(
+                    ENROLLED_STAGE[k] == production.PRIVATE_WRITER_PROFILE[k]
+                    for k in ("bucket", "name", "size", "sha256", "transport")
+                ),
+                "PRIVATE_WRITER_CONTEXT",
+            )
+            ENROLLED_AUTHENTICATE = production.private_writer
     if ENROLLED_STAGE is None or ENROLLED_AUTHENTICATE is None:
         print("STOP_STAGE_UNARMED")
         return 1

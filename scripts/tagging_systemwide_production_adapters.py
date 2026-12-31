@@ -1,0 +1,443 @@
+"""Closed native adapters. No production capture/writer profile or live action enrolled."""
+
+from contextlib import contextmanager
+import hashlib
+import os
+import re
+from pathlib import Path
+import stat
+import subprocess
+import tempfile
+import time
+from urllib.parse import quote, urlencode
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+import psycopg
+from psycopg.conninfo import conninfo_to_dict
+from psycopg.rows import dict_row
+import requests
+from mfdataindia.tagging import run_authority as a
+from mfdataindia.tagging import systemwide_runtime as r
+
+CAPTURE_PROFILE = None
+PRIVATE_WRITER_PROFILE = None
+SDK = Path("/Users/deviojha/google-cloud-sdk/bin")
+ADMIN = "admin@trillionlane.in"
+INSTANCE = "trillionlane-dev:asia-south1:tlws-mf-data-dev"
+HELPER = Path("/Users/deviojha/projects/codex/local-tools/mfdata-local-api.py")
+HELPER_SHA = "34aa7a949c3771951075aee1d1e4598db37f0d42e5195a7a096080fb46b99ef2"
+PROXY_SHA = "e02f9b62532e70dbb0045c6a8ee3bb7d725c666ddef5eb7b10ed9bf65701cd9c"
+API_ORIGIN = "https://tlws-mf-data-dev-kazxufb4wa-el.a.run.app"
+SERVICE = "tlws-mf-data-dev"
+
+
+def command(argv, cap=4194304):
+    # argv is formed solely by fixed call sites below; never a user/dispatch command.
+    value = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
+    r.require(value.returncode == 0 and len(value.stdout) <= cap, "NATIVE_COMMAND_STOP")
+    return value.stdout
+
+
+def account(email):
+    r.require(
+        not any(
+            k.startswith("CLOUDSDK_AUTH_")
+            or k in {"GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GHA_CREDS_PATH"}
+            for k in os.environ
+        ),
+        "NATIVE_AUTH_OVERRIDE",
+    )
+    for setting in (
+        "auth/impersonate_service_account",
+        "auth/credential_file_override",
+        "auth/access_token_file",
+    ):
+        value = (
+            command([str(SDK / "gcloud"), "config", "get-value", setting], 1024).decode().strip()
+        )
+        r.require(value in {"", "(unset)"}, "NATIVE_AUTH_CONFIGURATION")
+    # No --account override on ACTIVE discovery.
+    raw = command(
+        [str(SDK / "gcloud"), "auth", "list", "--filter=status:ACTIVE", "--format=value(account)"],
+        1024,
+    )
+    r.require(raw.decode().strip() == email, "NATIVE_ACCOUNT")
+
+
+def pinned(path, digest):
+    info = path.lstat()
+    r.require(
+        not path.is_symlink()
+        and stat.S_ISREG(info.st_mode)
+        and not info.st_mode & 0o022
+        and hashlib.sha256(path.read_bytes()).hexdigest() == digest,
+        "NATIVE_SOURCE_PIN",
+    )
+
+
+class ReaderConnection:
+    def __init__(self, conn):
+        self.conn = conn
+
+    def execute(self, sql):
+        r.require(sql == "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY", "READ_ONLY_BEGIN")
+        self.conn.execute(sql)
+
+    def read(self, sql, bound):
+        r.require(
+            sql
+            in {
+                a.IDENTITY_SQL,
+                a.REVISION_SQL,
+                a.source_evidence.CATALOGUE_SQL,
+                a.source_evidence.FAMILY_SQL,
+            }
+            and type(bound) is int
+            and 0 < bound <= a.policy.MAX_FUNDS + 1,
+            "CLOSED_SQL",
+        )
+        rows = self.conn.execute(sql).fetchmany(bound + 1)
+        r.require(len(rows) <= bound, "SQL_ROW_BOUND")
+        # psycopg UUIDs are normalized only in the two declared identity columns.
+        return [
+            {
+                k: str(v) if k in {"family_id", "durable_family_id"} and v is not None else v
+                for k, v in dict(row).items()
+            }
+            for row in rows
+        ]
+
+    def rollback(self):
+        self.conn.rollback()
+
+
+class LocalDB:
+    def __init__(self, profile):
+        r.require(profile is CAPTURE_PROFILE and type(profile) is dict, "CAPTURE_UNARMED")
+        self.profile = profile
+
+    def attest(self):
+        account(ADMIN)
+        pinned(SDK / "cloud-sql-proxy", PROXY_SHA)
+        return self.profile["db_transport"]
+
+    @contextmanager
+    def connection(self):
+        self.attest()
+        raw = command(
+            [
+                str(SDK / "gcloud"),
+                "secrets",
+                "versions",
+                "access",
+                "1",
+                "--secret=tlws-mf-review-read-dsn-dev",
+                "--account=" + ADMIN,
+                "--project=trillionlane-dev",
+            ],
+            8192,
+        )
+        dsn = conninfo_to_dict(raw.decode())
+        del raw
+        r.require(
+            set(dsn) <= {"host", "port", "dbname", "user", "password", "sslmode"}
+            and dsn.get("host") == "/cloudsql/" + INSTANCE
+            and dsn.get("dbname") == "mfdataindia"
+            and dsn.get("user") == "mfdata_verified_reader"
+            and dsn.get("password")
+            and dsn.get("port", "5432") == "5432"
+            and dsn.get("sslmode", "disable") == "disable",
+            "PRIVATE_READER_DSN",
+        )
+        with tempfile.TemporaryDirectory(prefix="t8-private-reader-") as directory:
+            os.chmod(directory, 0o700)
+            process = subprocess.Popen(
+                [
+                    str(SDK / "cloud-sql-proxy"),
+                    "--gcloud-auth",
+                    "--unix-socket",
+                    directory,
+                    INSTANCE,
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                socket = Path(directory) / INSTANCE / ".s.PGSQL.5432"
+                deadline = time.monotonic() + 20
+                while not socket.exists():
+                    r.require(
+                        process.poll() is None and time.monotonic() < deadline, "PRIVATE_PROXY_STOP"
+                    )
+                    time.sleep(0.1)
+                dsn.update(
+                    host=str(socket.parent),
+                    connect_timeout="8",
+                    options="-c default_transaction_read_only=on -c statement_timeout=30000 -c lock_timeout=1000 -c transaction_timeout=120000",
+                )
+                with psycopg.connect(**dsn, autocommit=True, row_factory=dict_row) as conn:
+                    dsn.clear()
+                    r.require(
+                        conn.info.user == "mfdata_verified_reader"
+                        and conn.info.dbname == "mfdataindia"
+                        and conn.info.host == str(socket.parent),
+                        "PRIVATE_READER_TARGET",
+                    )
+                    yield ReaderConnection(conn)
+            finally:
+                dsn.clear()
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+class OwnedIAPAPI:
+    """Own the retained native bridge; an ambient loopback listener never suffices."""
+
+    def __init__(self, profile):
+        r.require(
+            profile is CAPTURE_PROFILE
+            and type(profile) is dict
+            and type(profile.get("serving_proof")) is dict
+            and profile["serving_proof"],
+            "API_PROFILE_UNARMED",
+        )
+        self.profile, self.pid = profile, None
+        self.opener = build_opener(ProxyHandler({}), NoRedirect())
+
+    def __enter__(self):
+        # Reuse an independently verified ALREADY RUNNING private bridge. Never
+        # start gcloud compute ssh here: it can provision SSH metadata/keys.
+        account(ADMIN)
+        pinned(HELPER, HELPER_SHA)
+        pinned(SDK / "cloud-run-proxy", self.profile["cloud_run_proxy_sha256"])
+        pid = self.profile.get("existing_bridge_pid")
+        r.require(type(pid) is int and pid > 0, "EXISTING_BRIDGE_REQUIRED")
+        self.pid = pid
+        owner = command(["/bin/ps", "-p", str(pid), "-o", "uid="], 1024).decode().strip()
+        argv = command(["/bin/ps", "-p", str(pid), "-o", "command="], 4096).strip()
+        r.require(
+            owner == str(os.getuid()) and r.sha(argv) == self.profile["bridge_command_sha256"],
+            "BRIDGE_SOURCE_IDENTITY",
+        )
+        self._serving()
+        r.require(self._owned(), "AMBIENT_PORT_NOT_AUTHORITY")
+        return self
+
+    def __exit__(self, *_):
+        # The existing route's owner retains lifecycle; do not kill unrelated services.
+        self.pid = None
+
+    def _owned(self):
+        if self.pid is None:
+            return False
+        # No child argv/token is read. Only PID/PPID and listener owner are inspected.
+        edges = command(["/bin/ps", "-axo", "pid=,ppid="], 1048576).decode().splitlines()
+        descendants = {self.pid}
+        pairs = [tuple(map(int, line.split())) for line in edges if len(line.split()) == 2]
+        for _ in range(16):
+            expanded = descendants | {pid for pid, parent in pairs if parent in descendants}
+            if expanded == descendants:
+                break
+            descendants = expanded
+        result = subprocess.run(
+            ["/usr/sbin/lsof", "-nP", "-iTCP:8085", "-sTCP:LISTEN", "-Fp"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+        r.require(len(result.stdout) <= 16384, "LISTENER_BOUND")
+        r.require(result.returncode in (0, 1), "LISTENER_INCONCLUSIVE")
+        owners = {
+            int(line[1:])
+            for line in result.stdout.decode().splitlines()
+            if line.startswith("p") and line[1:].isdigit()
+        }
+        return result.returncode == 0 and bool(owners) and owners <= descendants
+
+    def _serving(self):
+        raw = command(
+            [
+                str(SDK / "gcloud"),
+                "run",
+                "services",
+                "describe",
+                SERVICE,
+                "--region=asia-south1",
+                "--project=trillionlane-dev",
+                "--account=" + ADMIN,
+                "--format=json",
+            ]
+        )
+        value = r.decode(raw)
+        proof = {
+            "uid": value["metadata"]["uid"],
+            "origin": value["status"]["url"],
+            "traffic": value["status"]["traffic"],
+            "ready_revision": value["status"]["latestReadyRevisionName"],
+        }
+        r.require(
+            proof == self.profile["serving_proof"] and proof["origin"] == API_ORIGIN,
+            "API_SERVING_DRIFT",
+        )
+
+    def attest(self):
+        r.require(self._owned(), "AMBIENT_PORT_NOT_AUTHORITY")
+        pinned(HELPER, HELPER_SHA)
+        self._serving()
+        return self.profile["api_transport"]
+
+    def get(self, path, params, *, max_bytes, timeout):
+        r.require(
+            self._owned() and path in a.ROUTES and max_bytes == 2_000_000 and timeout == 30,
+            "PRIVATE_API_SCOPE",
+        )
+        r.require(
+            (path != a.ROUTES[2] and params == {})
+            or (
+                params.get("limit") == 50
+                and set(params) <= {"limit", "cursor"}
+                and (
+                    "cursor" not in params
+                    or type(params["cursor"]) is str
+                    and 0 < len(params["cursor"]) <= 4096
+                )
+            ),
+            "PRIVATE_API_QUERY",
+        )
+        url = "http://127.0.0.1:8085" + path + ("?" + urlencode(params) if params else "")
+        with self.opener.open(
+            Request(url, headers={"Accept": "application/json"}, method="GET"), timeout=timeout
+        ) as response:
+            r.require(response.status == 200 and response.url == url, "PRIVATE_API_RESPONSE")
+            raw = response.read(max_bytes + 1)
+        r.require(len(raw) <= max_bytes, "PRIVATE_API_BOUND")
+        return raw
+
+
+@contextmanager
+def capture_adapters():
+    p = CAPTURE_PROFILE
+    r.require(type(p) is dict, "CAPTURE_UNARMED")
+    with OwnedIAPAPI(p) as api:
+        yield LocalDB(p), api
+
+
+class NativePrivateWriter:
+    """Only a separately nominated native private principal, never admin fallback."""
+
+    def __init__(self, profile):
+        r.require(
+            profile is PRIVATE_WRITER_PROFILE
+            and type(profile) is dict
+            and type(profile.get("email")) is str
+            and re.fullmatch(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+", profile["email"])
+            and profile["email"] != ADMIN
+            and not profile["email"].endswith("gserviceaccount.com"),
+            "PRIVATE_WRITER_UNARMED",
+        )
+        self.profile, self.identity, self.http = profile, profile["email"], None
+        self.token = None
+
+    def __enter__(self):
+        account(self.identity)
+        raw = command(
+            [
+                str(SDK / "gcloud"),
+                "auth",
+                "print-access-token",
+                "--account=" + self.identity,
+                "--project=trillionlane-dev",
+                "--quiet",
+            ],
+            16384,
+        )
+        self.token = raw.decode().strip()
+        r.require(re.fullmatch(r"[A-Za-z0-9._~+/=-]{1,16384}", self.token), "PRIVATE_TOKEN_SHAPE")
+        self.http = requests.Session()
+        self.http.trust_env = False
+        self.http.mount("https://", requests.adapters.HTTPAdapter(max_retries=0))
+        return self
+
+    def __exit__(self, *_):
+        self.token = None
+        if self.http is not None:
+            self.http.close()
+
+    def attest(self):
+        return self.profile["transport"]
+
+    def _call(self, method, url, params, **kwargs):
+        r.require(method in {"GET", "POST"}, "PRIVATE_METHOD")
+        p = self.profile
+        object_url = (
+            "https://storage.googleapis.com/storage/v1/b/"
+            + p["bucket"]
+            + "/o/"
+            + quote(p["name"], safe="")
+        )
+        upload_url = "https://storage.googleapis.com/upload/storage/v1/b/" + p["bucket"] + "/o"
+        if method == "POST":
+            r.require(
+                url == upload_url
+                and params == {"uploadType": "multipart", "ifGenerationMatch": "0"},
+                "PRIVATE_UPLOAD_SCOPE",
+            )
+            boundary = b"t8_closed_pack_boundary"
+            body = kwargs.get("data")
+            r.require(
+                type(body) is bytes
+                and kwargs.get("content_type")
+                == "multipart/related; boundary=t8_closed_pack_boundary",
+                "PRIVATE_MULTIPART",
+            )
+            prefix = (
+                b"--"
+                + boundary
+                + b"\r\nContent-Type: application/json\r\n\r\n"
+                + r.canonical({"name": p["name"], "temporaryHold": True})
+                + b"\r\n--"
+                + boundary
+                + b"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            )
+            suffix = b"\r\n--" + boundary + b"--\r\n"
+            r.require(body.startswith(prefix) and body.endswith(suffix), "PRIVATE_OBJECT_NAME")
+            raw = body[len(prefix) : -len(suffix)]
+            r.require(
+                len(raw) == p["size"] and r.sha(raw) == p["sha256"] and boundary not in raw,
+                "PRIVATE_PACK_PIN",
+            )
+        else:
+            r.require(
+                url == object_url
+                and set(params) in ({"generation"}, {"generation", "alt"})
+                and type(params["generation"]) is str
+                and params["generation"].isascii()
+                and params["generation"].isdigit()
+                and int(params["generation"]) > 0
+                and params.get("alt", "media") == "media",
+                "PRIVATE_GET_SCOPE",
+            )
+        r.require(kwargs.get("allow_redirects") is False, "PRIVATE_REDIRECT")
+        content_type = kwargs.pop("content_type", None)
+        headers = {"Authorization": "Bearer " + self.token}
+        if content_type:
+            headers["Content-Type"] = content_type
+        return self.http.request(method, url, params=params, headers=headers, stream=True, **kwargs)
+
+    def post(self, url, **kwargs):
+        return self._call("POST", url, **kwargs)
+
+    def get(self, url, **kwargs):
+        return self._call("GET", url, **kwargs)
+
+
+def private_writer():
+    return NativePrivateWriter(PRIVATE_WRITER_PROFILE)

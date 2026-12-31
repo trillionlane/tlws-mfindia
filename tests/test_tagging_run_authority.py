@@ -180,7 +180,7 @@ def approval(monkeypatch):
     ready, raw, profile, *_ = fixture()
     record = dict(
         format="mfdata-independent-ready-approval-v1",
-        writer="reviewer",
+        writer="admin@trillionlane.in",
         ready_sha256=r.sha(raw),
         operation_id=ready["operation_id"],
         job=ready["job"],
@@ -190,9 +190,12 @@ def approval(monkeypatch):
     encoded = r.canonical(record)
     profile.update(
         approval_authority={"source": "fixed-authority"},
-        approval_locator={"name": "fixed", "generation": "42"},
-        approval_proof={"generation": "42", "sha256": r.sha(encoded)},
-        approval_writer="reviewer",
+        approval_locator={"bucket": "synthetic-authority", "name": "fixed"},
+        approval_selectors={"generation": "42", "size": len(encoded), "sha256": r.sha(encoded)},
+        authority_policy_receipt_sha256="8" * 64,
+        policy_valid_until="2026-12-30T12:30:00Z",
+        pack_operator_identity="private-pack-writer",
+        approval_writer="admin@trillionlane.in",
         operator_identity="operator",
     )
 
@@ -202,7 +205,13 @@ def approval(monkeypatch):
 
         def read_immutable(self, locator, max_bytes):
             assert locator == profile["approval_locator"] and max_bytes == 32768
-            return encoded, dict(profile["approval_proof"])
+            return encoded, dict(
+                profile["approval_selectors"],
+                **profile["approval_locator"],
+                temporaryHold=True,
+                policy_receipt_sha256="8" * 64,
+                policy_valid_until="2026-12-30T12:30:00Z",
+            )
 
     adapter = Authority()
     monkeypatch.setattr(a, "ENROLLED_APPROVAL_AUTHORITY", adapter)
@@ -211,7 +220,7 @@ def approval(monkeypatch):
 
 def test_independent_approval(monkeypatch):
     ready, raw, profile, _ = approval(monkeypatch)
-    assert a.approve(raw, profile, NOW) == ready
+    assert a.approve(raw, profile, NOW, profile["approval_selectors"]) == ready
 
 
 @pytest.mark.parametrize(
@@ -233,10 +242,10 @@ def test_approval_fails_closed(monkeypatch, fault):
         from datetime import timedelta
 
         with pytest.raises(ValueError):
-            a.approve(raw, profile, NOW + timedelta(days=1))
+            a.approve(raw, profile, NOW + timedelta(days=1), profile["approval_selectors"])
         return
     with pytest.raises(ValueError):
-        a.approve(raw, profile, NOW)
+        a.approve(raw, profile, NOW, profile["approval_selectors"])
 
 
 def test_collision_and_fsync_failure_preserve_no_success(tmp_path, monkeypatch):
@@ -321,4 +330,40 @@ def test_non_date_nav_values_stop_without_authority_receipt(monkeypatch, tmp_pat
     with pytest.raises(ValueError, match="DB_NAV_DATE"):
         a.capture(db, api, tmp_path)
     assert db.rollbacks == 1 and not api.calls
+    assert not (tmp_path / "AUTHORITY.private.json").exists()
+
+
+def test_distinct_published_snapshot_preserves_original_records(monkeypatch, tmp_path):
+    db, api = DB(), API()
+    local = api.snapshot
+    api.snapshot = "b" * 64
+    for fund in api.funds:
+        for record in fund["assessments"]:
+            record["snapshot_id"] = api.snapshot
+    originals = deepcopy(api.funds)
+    enroll(monkeypatch, db, api)
+    receipt = a.capture(db, api, tmp_path)
+    assert receipt["snapshot_id"] == api.snapshot != receipt["local_policy_snapshot_id"] == local
+    captured = r.decode((tmp_path / "TAGS.private.json").read_bytes())
+    assert captured["funds"] == originals
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("evidence_hash", "b" * 64),
+        ("as_of", "2026-12-29"),
+        ("family_id", "22222222-2222-4222-8222-222222222222"),
+    ],
+)
+def test_distinct_snapshot_does_not_waive_other_semantic_drift(monkeypatch, tmp_path, field, value):
+    db, api = DB(), API()
+    api.snapshot = "b" * 64
+    for fund in api.funds:
+        for record in fund["assessments"]:
+            record["snapshot_id"] = api.snapshot
+    api.funds[0]["assessments"][0][field] = value
+    enroll(monkeypatch, db, api)
+    with pytest.raises(ValueError):
+        a.capture(db, api, tmp_path)
     assert not (tmp_path / "AUTHORITY.private.json").exists()
