@@ -137,7 +137,7 @@ def test_source_failure_before_any_native_calls_or_output(monkeypatch, tmp_path)
 
 def test_default_cli_no_call_and_no_caller_route_authority(tmp_path):
     repo = Path(__file__).resolve().parents[1]
-    argv = [sys.executable, str(repo / "scripts/capture_tagging_systemwide_readonly_once.py")]
+    argv = [sys.executable, "-I", str(repo / "scripts/capture_tagging_systemwide_readonly_once.py")]
     env = dict(
         os.environ, PYTHONDONTWRITEBYTECODE="1", CAPTURE_PROFILE="forged", APPROVED_SHA256="f" * 64
     )
@@ -456,7 +456,7 @@ def test_shadow_import_stops_before_dependency_side_effect_or_auth(tmp_path, sha
     evil.parent.mkdir(parents=True, exist_ok=True)
     evil.write_text(f"from pathlib import Path\nPath({str(sentinel)!r}).touch()\n")
     result = subprocess.run(
-        [sys.executable, str(launcher), "--capture-read-only"],
+        [sys.executable, "-I", str(launcher), "--capture-read-only"],
         cwd=tmp_path,
         capture_output=True,
         text=True,
@@ -494,7 +494,7 @@ def test_tracked_dependency_edit_stops_before_import(tmp_path):
     )
     dependency.write_text("raise RuntimeError('MODIFIED_EXECUTED')\n")
     result = subprocess.run(
-        [sys.executable, str(launcher)], capture_output=True, text=True, timeout=15
+        [sys.executable, "-I", str(launcher)], capture_output=True, text=True, timeout=15
     )
     assert result.returncode != 0
     assert result.stderr.strip() == "STOP_CAPTURE_UNTRUSTED_IMPORT_ROOT"

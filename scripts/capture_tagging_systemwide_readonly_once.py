@@ -2,6 +2,9 @@
 
 import sys
 
+if __name__ == "__main__" and not sys.flags.isolated:
+    raise SystemExit("STOP_CAPTURE_ISOLATED_REQUIRED")
+
 # Only interpreter stdlib roots are available while validating checkout imports.
 _INITIAL_PATH = tuple(sys.path)
 sys.path[:] = [path for path in sys.path if path.startswith(sys.base_prefix + "/lib/")]
