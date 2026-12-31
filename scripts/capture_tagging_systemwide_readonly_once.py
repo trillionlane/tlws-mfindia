@@ -7,7 +7,8 @@ if __name__ == "__main__" and not (sys.flags.isolated and sys.flags.no_site):
 
 # Only interpreter stdlib roots are available while validating checkout imports.
 _STDLIB_PATH = tuple(path for path in sys.path if path.startswith(sys.base_prefix + "/lib/"))
-sys.path[:] = list(_STDLIB_PATH)
+if __name__ == "__main__":
+    sys.path[:] = list(_STDLIB_PATH)
 
 import argparse  # noqa: E402
 from datetime import datetime, timezone  # noqa: E402
@@ -100,12 +101,24 @@ def trusted_import_roots():
     sys.path[:] = [str(root) for root in roots] + list(_STDLIB_PATH) + [dependency_root]
 
 
-trusted_import_roots()
-import tagging_systemwide_capture_bridge as bridge  # noqa: E402
-import tagging_systemwide_production_adapters as native  # noqa: E402
-from mfdataindia.enrichment import factsheet_vertex_dev as dev  # noqa: E402
-from mfdataindia.tagging import run_authority as a  # noqa: E402
-from mfdataindia.tagging import systemwide_runtime as r  # noqa: E402
+# Importing this module never enrolls local operator paths or capture adapters.
+bridge = native = dev = a = r = None
+_CLI_READY = False
+
+
+def _activate_cli():
+    global bridge, native, dev, a, r, _CLI_READY
+    if __name__ != "__main__" or not (sys.flags.isolated and sys.flags.no_site):
+        raise ValueError("CAPTURE_CLI_ENTRY_REQUIRED")
+    trusted_import_roots()
+    import tagging_systemwide_capture_bridge as bridge
+    import tagging_systemwide_production_adapters as native
+    from mfdataindia.enrichment import factsheet_vertex_dev as dev
+    from mfdataindia.tagging import run_authority as a
+    from mfdataindia.tagging import systemwide_runtime as r
+
+    _CLI_READY = True
+
 
 BASE = "de21ced1a3423621d63da71b63b1bdf4278af280"
 ARTIFACTS = Path("/Users/deviojha/projects/codex/artifacts")
@@ -218,6 +231,8 @@ def copy_private(source, target, name, cap, expected):
 
 
 def capture(path):
+    if not _CLI_READY:
+        raise ValueError("CAPTURE_CLI_ENTRY_REQUIRED")
     context, started = {"stage": "source"}, time.monotonic()
     with dev.process_wall(WALL, context):
         source = source_binding()
@@ -329,6 +344,7 @@ def main(argv=None):
         print("CAPTURE_DEFAULT_NO_CALL")
         return 0
     try:
+        _activate_cli()
         r.require(args.output is not None, "CAPTURE_OUTPUT_REQUIRED")
         capture(args.output)
         print("PRIVATE_READ_ONLY_CAPTURE_RETAINED_NO_PACK_OR_SPEND_AUTHORITY")

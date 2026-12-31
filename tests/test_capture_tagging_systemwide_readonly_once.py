@@ -10,11 +10,20 @@ import sys
 import pytest
 import capture_tagging_systemwide_readonly_once as entry
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import tagging_systemwide_capture_bridge as b  # noqa: E402
-from mfdataindia.tagging import run_authority as a  # noqa: E402
-from mfdataindia.tagging import systemwide_runtime as r  # noqa: E402
-from test_tagging_run_authority import DB, API  # noqa: E402
+import tagging_systemwide_capture_bridge as b
+import tagging_systemwide_production_adapters as native
+from mfdataindia.enrichment import factsheet_vertex_dev as dev
+from mfdataindia.tagging import run_authority as a
+from mfdataindia.tagging import systemwide_runtime as r
+from test_tagging_run_authority import DB, API
+
+
+@pytest.fixture(autouse=True)
+def provider_free_dependency_injection(monkeypatch):
+    # Test adapters only: this never invokes the production CLI activation gate.
+    for name, value in (("bridge", b), ("native", native), ("dev", dev), ("a", a), ("r", r)):
+        monkeypatch.setattr(entry, name, value)
+    monkeypatch.setattr(entry, "_CLI_READY", True)
 
 
 def fixture(monkeypatch, tmp_path, fault=None):
@@ -511,7 +520,10 @@ def test_tracked_dependency_edit_stops_before_import(tmp_path):
     )
     dependency.write_text("raise RuntimeError('MODIFIED_EXECUTED')\n")
     result = subprocess.run(
-        [sys.executable, "-I", "-S", str(launcher)], capture_output=True, text=True, timeout=15
+        [sys.executable, "-I", "-S", str(launcher), "--capture-read-only"],
+        capture_output=True,
+        text=True,
+        timeout=15,
     )
     assert result.returncode != 0
     assert result.stderr.strip() == "STOP_CAPTURE_UNTRUSTED_IMPORT_ROOT"
@@ -562,3 +574,62 @@ def test_dependency_root_digest_rejects_changed_importable_bytes(monkeypatch, tm
     monkeypatch.setattr(entry, "DEPENDENCY_ROOT", tmp_path)
     with pytest.raises(ValueError, match="dependency-digest"):
         entry.verified_dependencies()
+
+
+def test_hosted_like_checkout_import_is_inert_and_imported_entry_cannot_capture(tmp_path):
+    checkout = tmp_path / "home/runner/work/tlws-mfindia/tlws-mfindia"
+    scripts = checkout / "scripts"
+    scripts.mkdir(parents=True)
+    launcher = scripts / Path(entry.__file__).name
+    launcher.write_bytes(Path(entry.__file__).read_bytes())
+    sentinel = tmp_path / "CAPTURE_DEPENDENCY_IMPORTED"
+    (scripts / "tagging_systemwide_capture_bridge.py").write_text(
+        f"from pathlib import Path\nPath({str(sentinel)!r}).touch()\n"
+    )
+    probe = """
+import importlib.util, pathlib, subprocess, sys
+before = tuple(sys.path), sys.pycache_prefix, sys.dont_write_bytecode
+subprocess.run = subprocess.check_output = lambda *a, **k: (_ for _ in ()).throw(AssertionError("NATIVE_CALL"))
+spec = importlib.util.spec_from_file_location("hosted_capture", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+assert before == (tuple(sys.path), sys.pycache_prefix, sys.dont_write_bytecode)
+assert module.native is module.bridge is module.a is None
+assert not module._CLI_READY
+assert module.main([]) == 0
+assert module.main(["--capture-read-only"]) == 1
+try:
+    module.capture(pathlib.Path(sys.argv[2]))
+except ValueError as error:
+    assert str(error) == "CAPTURE_CLI_ENTRY_REQUIRED"
+else:
+    raise AssertionError("IMPORTED_CAPTURE_ALLOWED")
+module.DEPENDENCY_ROOT = pathlib.Path(sys.argv[2]) / "absent-Mac-site-packages"
+try:
+    module.verified_dependencies()
+except ValueError as error:
+    assert str(error) == "dependency-digest"
+else:
+    raise AssertionError("MISSING_ROOT_ACCEPTED")
+print("HOSTED_IMPORT_INERT_LIVE_ENTRY_DENIED")
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", probe, str(launcher), str(tmp_path / "output")],
+        env=dict(os.environ, CI="true", GITHUB_WORKSPACE=str(checkout)),
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "HOSTED_IMPORT_INERT_LIVE_ENTRY_DENIED" in result.stdout
+    assert not sentinel.exists() and not (tmp_path / "output").exists()
+
+
+def test_imported_main_cannot_enroll_even_with_injected_test_adapters(monkeypatch):
+    monkeypatch.setattr(
+        entry,
+        "trusted_import_roots",
+        lambda: (_ for _ in ()).throw(AssertionError("MUST_NOT_ENROLL")),
+    )
+    assert entry.main(["--capture-read-only"]) == 1
