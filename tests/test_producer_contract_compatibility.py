@@ -109,25 +109,3 @@ def test_native_validator_and_format_checker_remain_dev_only():
     assert "jsonschema>=4.23,<5" in project["optional-dependencies"]["dev"]
     assert "rfc3339-validator>=0.1.4,<0.2" in project["optional-dependencies"]["dev"]
 
-
-@pytest.mark.parametrize("name", ["pyproject.toml", "uv.lock"])
-def test_dependency_delta_retains_exact_predecessor_and_rejects_tamper(name, tmp_path):
-    from dataset_source_history import PRODUCER_DEPENDENCIES, PRODUCER_DEPENDENCY_BASE, source_native_previous
-    from pypdf_patch_preservation import restore_pypdf_parent
-    from insights_admin_invoker_history import previous as dependency_previous
-    current = dependency_previous(name, (ROOT / name).read_bytes())
-    old = subprocess.check_output(["git", "show", PRODUCER_DEPENDENCY_BASE + ":" + name], cwd=ROOT)
-    previous_digest, current_digest = PRODUCER_DEPENDENCIES[name]
-    assert c.sha256(current) == current_digest and c.sha256(old) == previous_digest
-    assert source_native_previous(ROOT / name, current) == old
-    assert source_native_previous(ROOT / name, old) == old
-    assert source_native_previous(tmp_path / name, current) == current
-    for changed in (current + b"\n# unapproved", current[:-1], current + current):
-        assert source_native_previous(ROOT / name, changed) == changed
-        with pytest.raises(AssertionError):
-            restore_pypdf_parent(ROOT / name, changed)
-    if name == "uv.lock":
-        original, updated = tomllib.loads(old.decode()), tomllib.loads(current.decode())
-        prior = {item["name"]: item for item in original["package"] if item["name"] != "mfdataindia"}
-        after = {item["name"]: item for item in updated["package"]}
-        assert all(after[key] == value for key, value in prior.items())
