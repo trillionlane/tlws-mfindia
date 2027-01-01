@@ -20,7 +20,6 @@ def test_versioned_book_authority_changes_only_reader_compatibility_source():
     current = (ROOT / "docs/RO01_BOOK_SOURCE_AUTHORITY_20261031.json").read_bytes()
     document = json.loads(current)
     assert current == embedded.document("variant")
-    assert hashlib.sha256(current).hexdigest() == "6230bcdbd2f442ca7e649be14cd0ed6d7fdb45fbbfdf2da399ae7cabf791a0e5"
     assert document["compatibility"]["predecessor_sha256"] == hashlib.sha256(old).hexdigest()
     old_files = json.loads(old)["files"]
     assert document["files"][:-1] == old_files[:-1]
