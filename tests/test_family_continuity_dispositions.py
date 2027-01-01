@@ -557,6 +557,82 @@ def test_record_dispositions_requires_the_owner_and_the_installed_schema(cli, mo
     assert foreign.inserts == absent.inserts == [] and absent.snapshots == []
 
 
+def recording(module, monkeypatch, capsys, argv):
+    """Run one recording command against a fresh committed catalogue."""
+    database = Database(committed_funds())
+    monkeypatch.setattr(module, "PostgresStore", lambda dsn, **options: database)
+    code = module.main(argv)
+    return code, json.loads(capsys.readouterr().out), database.inserts, database.snapshots
+
+
+def test_record_dispositions_json_records_what_the_file_form_records(cli, monkeypatch, tmp_path,
+                                                                     capsys):
+    module, _ = cli
+    mismatch = dispositions(147265, 154726, 154728)
+    mismatch[2]["old_option"] = "IDCW"  # the committed label is UNKNOWN, so this is not the hold
+    path = tmp_path / "dispositions.json"
+    outcomes = {}
+    for label, document in (("refused", mismatch), ("recorded", dispositions(147265, 154726,
+                                                                           154728))):
+        path.write_text(json.dumps(document))
+        from_file = recording(module, monkeypatch, capsys, ["--record-dispositions", str(path)])
+        inline = recording(module, monkeypatch, capsys,
+                           ["--record-dispositions-json", json.dumps(document)])
+        assert inline == from_file, label
+        outcomes[label] = inline
+    refused, recorded = outcomes["refused"], outcomes["recorded"]
+    assert refused[0] == 1 and refused[1]["state"] == "REJECTED" and refused[1]["recorded"] == []
+    assert refused[2] == [] and refused[3] == [psycopg.IsolationLevel.REPEATABLE_READ]
+    assert recorded[0] == 0
+    assert [row[:7] for row in recorded[2]] == [
+        (147265, "IDCW", None, "INF174KA1EB2", "IDCW", "INF174KA1EA4", "INF174KA1EB2"),
+        (154726, "IDCW", None, "INF680P01695", "IDCW", "INF680P01679", "INF680P01695"),
+        (154728, "UNKNOWN", None, "INF680P01703", "IDCW", "INF680P01687", "INF680P01703")]
+    assert recorded[1]["source_hash"] == HASH
+    assert recorded[1]["recorded"][0] == {
+        "amfi_scheme_code": 147265, "old_option": "IDCW", "new_option": "IDCW",
+        "old_isins": [None, "INF174KA1EB2"], "new_isins": ["INF174KA1EA4", "INF174KA1EB2"]}
+    assert recorded[3] == [psycopg.IsolationLevel.REPEATABLE_READ]
+
+
+def test_record_dispositions_json_is_exclusive_with_the_other_modes(cli):
+    module, _ = cli
+    for argv in (["--record-dispositions-json", "[]", "--record-dispositions", "x"],
+                 ["--record-dispositions-json", "[]", "--list-holds"],
+                 ["--record-dispositions-json", "[]", "--status"],
+                 ["--record-dispositions-json", "[]", "--install"]):
+        with pytest.raises(SystemExit) as stopped:
+            module.main(argv)
+        assert stopped.value.code == 2
+
+
+def test_record_dispositions_json_rejects_a_bad_document_before_any_connection(cli, monkeypatch,
+                                                                               capsys):
+    module, calls = cli
+
+    def unopened(*args, **options):
+        raise AssertionError("the store was opened")
+
+    monkeypatch.setattr(module, "PostgresStore", unopened)
+    for label, argument in {"empty": "", "blank": " ", "not JSON": "[{"}.items():
+        assert module.main(["--record-dispositions-json", argument]) == 1, label
+        rejected = json.loads(capsys.readouterr().out)
+        assert rejected == {"state": "REJECTED", "recorded": [],
+                            "reason": "the disposition argument is not valid JSON"}, label
+    # Valid JSON that is not a valid document takes the shared validation path.
+    lacking = {k: v for k, v in dispositions(154728)[0].items() if k != "evidence"}
+    for label, argument in {"not a list": "{}", "empty list": "[]",
+                            "missing field": json.dumps([lacking])}.items():
+        assert module.main(["--record-dispositions-json", argument]) == 1, label
+        rejected = json.loads(capsys.readouterr().out)
+        assert rejected["state"] == "REJECTED" and rejected["recorded"] == [], label
+    # An empty path is refused the same way instead of falling through to the daily refresh.
+    assert module.main(["--record-dispositions", ""]) == 1
+    refused = json.loads(capsys.readouterr().out)
+    assert refused["reason"] == "the disposition file could not be read"
+    assert calls == []  # no feed was fetched for any of them
+
+
 def test_install_applies_the_dispositions_migration_and_modes_are_exclusive(cli, monkeypatch,
                                                                           capsys):
     module, _ = cli
