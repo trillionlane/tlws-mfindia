@@ -61,11 +61,28 @@ confirms both pairs. Only those exact additions are allowed, with the existing
 code, family key, issuer, plan, option and payout ISIN preserved. A conflicting
 value, removed ISIN or unverified addition still holds the catalogue.
 
+## Label completions
+
+Not every identifier difference is a change. When AMFI later gives a scheme a
+plan or an option it had published without, and the code, the issuer and both
+ISIN slots are exactly what was committed, the identity continues and the code
+releases on the next refresh with no disposition. The option must have been
+unknown and must arrive as `GROWTH`, `IDCW`, `DIVIDEND` or `BONUS`. The plan
+may have been unknown and arrive as `REGULAR` or `DIRECT`; or it was already
+explicit, and then it must stay what it was, so only the option arrives. A
+different issuer, a filled or moved ISIN slot, an option that was already
+known, or a plan that changes or is lost is still a change and holds as
+before. A release by this rule is not listed in `dispositions_applied`, because
+it needed none. On 1 Jan 2027 the rule released 63 of the 69 holds the feed
+raised: 30 to `REGULAR`, which entered the served universe, and 33 to `DIRECT`,
+which stayed out.
+
 ## Governed catalogue dispositions
 
-An identifier change the hardcoded exceptions do not name is released by data,
-not by another code change. With the MFData owner connection, read the current
-holds against the live feed, review them, then record the approved transitions:
+An identifier change that neither the hardcoded exceptions nor the label
+completions above cover is released by data, not by another code change. With
+the MFData owner connection, read the current holds against the live feed,
+review them, then record the approved transitions:
 
     python scripts/refresh_daily_v2.py --list-holds
     python scripts/refresh_daily_v2.py --record-dispositions dispositions.json
@@ -129,14 +146,50 @@ catalogue and FULL snapshot ledger. It then validates and commits the
 catalogue and any newly verified scheme prices in a separate transaction.
 Recompute calculations invalidated by a catalogue-only identity revision before
 committing that catalogue.
-Both use the existing NAV operation lock. A catalogue hold is durably recorded
-and produces a failed job result even when verified prices committed.
+Both use the existing NAV operation lock. A hold is durably recorded, and the
+daily job still exits 1 while any hold stands, even when verified prices
+committed.
+
+A hold that names a scheme code (`IDENTIFIERS_CHANGED`, `MEMBERSHIP_UNRESOLVED`,
+`SOURCE_CODE_CONFLICT`) freezes that code alone and every other scheme
+publishes. A frozen code keeps its committed rows exactly: it is left out of
+the load, only its `last_seen_in_source` advances because the feed still lists
+it, and its open AMFI flags are kept. A digest of its rows taken before the
+first write and compared after the family rebuild rolls the whole publication
+back if anything else about it changed. Its verified prices stay withheld until
+a disposition releases it. A hold that names a family cannot be split this way
+and holds the whole catalogue, as does a feed with nothing but frozen codes.
+The receipt's `catalogue.state` is `CATALOGUE_PUBLISHED_WITH_HOLDS` for the
+first case and `CATALOGUE_HELD` for the second; the daily `status` is
+`DAILY_REFRESH_CATALOGUE_HELD` for both, and the receipt's `catalogue_state`,
+`hold_count` and `frozen_codes` tell them apart. A partial publication advances
+the catalogue snapshot date like any other.
+
+Two things follow from leaving frozen codes out of the load. The snapshot's
+`records_ok` is the publishable count, so the completeness guard measures the
+next whole feed against that count times 0.98: after a partial publication its
+floor is 2% below the publishable count instead of 2% below the whole feed.
+And an AMC every one of whose schemes is frozen is left out of that day's AMC
+load, which only ever inserts missing rows, so nothing about its row changes
+and it is counted again as soon as one of its schemes publishes.
+
+`mf_identity.catalogue_holds` is keyed by `(source_date, source_hash)` and a
+run inserts into it without overwriting, so it keeps the **first** roster
+observed for a feed on a day: first observation wins. If a disposition or the
+label-completion rule later releases a code and the same feed is rerun the same
+day, that table still shows the earlier roster. The roster a snapshot was
+actually published with is the `catalogue_holds` list in the fetch's `notes`
+(`mf.source_metadata`), beside `frozen_codes`. Read the notes to know what was
+published; read the table to know what was first seen.
 
 `scripts/refresh_daily_v2.py --status` reads NAV date and dataset version
 from the existing summary and the latest committed FULL catalogue date from
 its receipt ledger. `/api/stats` continues to serve the NAV date. The private
 hold records identify catalogue reviews. Replay of an already published
-snapshot with the same date and source hash preserves the receipt and version.
+snapshot with the same date and source hash preserves the receipt and version
+when the hold roster is the same; a roster that changed since, because a
+disposition or a rule released a code, publishes what it now may instead of
+reporting unchanged.
 
 Before completing the DEV cutover, verify that the 25 IDs and slugs match the
 baseline, the catalogue has zero orphan or missing families, older NAV rows
