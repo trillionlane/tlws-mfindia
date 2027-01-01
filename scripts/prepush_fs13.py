@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,6 +70,10 @@ def require_whole_verify(document, *, run_id, head_sha):
     policy = module_from_spec(spec)
     spec.loader.exec_module(policy)
     jobs = document.get("jobs")
+    # The sibling policy modules import by name; resolve them however this file is loaded.
+    scripts = str(Path(__file__).resolve().parent)
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
     from ci_standard_policy import CORE_JOBS as STANDARD_JOBS
     from ci_current_standard_admission import require_standard_jobs
     standard = isinstance(jobs,list) and any(j.get("name") == STANDARD_JOBS["tests"] for j in jobs)
