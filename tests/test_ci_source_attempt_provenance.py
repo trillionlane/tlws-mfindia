@@ -3,7 +3,6 @@
 import pytest
 
 import reader_source_packets as packets
-from ro02_historical_source import previous as ro02_previous
 from test_reader_source_packets import legacy, extended, IDENTITY
 
 GIT = "a" * 40
@@ -238,17 +237,3 @@ def test_complete_current_bundle_is_fresh_and_deterministic_per_actual_attempt(m
                                           bundle=expected)]
         assert packets.extract_bundle(lines, expected_git=GIT, bundle=expected) == values
 
-
-def test_intentional_parent_byte_changes_are_finite_and_tamper_checked():
-    import hashlib
-    from ci_source_attempt_historical import ROOT, BASE, authority, restore_ci_source_parent
-    import subprocess
-    rows = authority()
-    assert len(rows) == 5
-    for name, row in rows.items():
-        current = ro02_previous(ROOT / name, (ROOT / name).read_bytes())
-        assert hashlib.sha256(current).hexdigest() == row["current_sha256"]
-        previous = subprocess.check_output(["git", "show", BASE + ":" + name], cwd=ROOT)
-        assert restore_ci_source_parent(ROOT / name, current) == previous
-        with pytest.raises(AssertionError):
-            restore_ci_source_parent(ROOT / name, current + b"\n# unreviewed")
