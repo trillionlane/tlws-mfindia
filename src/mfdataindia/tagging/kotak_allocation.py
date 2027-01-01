@@ -1,4 +1,4 @@
-"""Two enrolled Kotak allocation pages; no generic issuer/layout enrollment."""
+"""Three enrolled Kotak allocation pages; no generic issuer/layout enrollment."""
 
 import hashlib
 import json
@@ -16,6 +16,11 @@ PROFILES = {
         "fc04bc274fb979a6255451bd254d6103b5dbd773262033fe131fb36216cce5b5",
         "0fad4dda07be202552a19276d212cab1c8ad42e80adaa1b8d058ac7f14c13397",
     ),
+    12: (
+        "589f02707b2a7615b36619962f5664c5a7f9dae9e498eeed572f9bde128fccdc",
+        "b9a195afeff2805ca39dfb7d63ca0560edce70079e5b830409236d43d3d6b5a9",
+        "03df04afa1d13dd04ededb7ef8a4b14ee1f1b9691e3f236be28cdab5d264a692",
+    ),
 }
 LABELS = ("Large Cap", "Mid Cap", "Small Cap", "Debt & Money Market")
 DATE_LINE = "Data as on 30th September, 2026 unless"
@@ -25,7 +30,7 @@ def _sha(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def _layout(text, heading):
+def _layout(text, heading, *, page12_date=False):
     """Pure layout primitive. Only verify() supplies enrollment authority."""
     lines = text.splitlines(keepends=True)
     left = [line[:68].strip() for line in lines]
@@ -43,9 +48,15 @@ def _layout(text, heading):
         or dates[0] <= ends[0]
     ):
         return []
-    following = [v for v in left[dates[0] + 1 : dates[0] + 5] if v]
-    if not following or following[0] != "otherwise specified.":
-        return []
+    if page12_date:
+        # Exact enrolled page12 spacing, never a general date-window extension.
+        suffixes = [i for i, value in enumerate(left) if value == "otherwise specified."]
+        if dates[0] != 126 or suffixes != [139] or any(left[127:139]):
+            return []
+    else:
+        following = [v for v in left[dates[0] + 1 : dates[0] + 5] if v]
+        if not following or following[0] != "otherwise specified.":
+            return []
     found = {}
     for i in range(starts[0] + 1, ends[0]):
         if not left[i]:
@@ -124,6 +135,6 @@ def verify(page):
             != identity_pin
         ):
             return []
-        return _layout(page["text"], page["scheme_label"])
+        return _layout(page["text"], page["scheme_label"], page12_date=page["page"] == 12)
     except (ValueError, KeyError, TypeError, UnicodeError):
         return []

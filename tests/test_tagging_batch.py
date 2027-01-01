@@ -927,3 +927,107 @@ def test_model_allocation_requires_complete_unique_witness_set(shape, monkeypatc
     assert result["benchmark_tiers"]["status"] == "candidate"
     reply["market_cap_mix"]["facts"] = list(reversed(facts))
     assert model.assess_fields(page, reply)["market_cap_mix"]["status"] == "candidate"
+
+
+def _synthetic_page12_allocation():
+    lines = _synthetic_kotak_allocation().splitlines()
+    before = lines[:-2]
+    return (
+        "\n".join(before + [""] * (126 - len(before)) + [lines[-2]] + [""] * 12 + [lines[-1]])
+        + "\n"
+    )
+
+
+def test_page12_exact_date_spacing_is_separate_from_legacy_layout():
+    from mfdataindia.tagging.kotak_allocation import _layout
+
+    text = _synthetic_page12_allocation()
+    assert len(_layout(text, "SYNTHETIC FUND", page12_date=True)) == 4
+    assert not _layout(text, "SYNTHETIC FUND")
+    assert len(_layout(_synthetic_kotak_allocation(), "SYNTHETIC FUND")) == 4
+    assert not _layout(_synthetic_kotak_allocation(), "SYNTHETIC FUND", page12_date=True)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        lambda s: s.replace("unless\n\n", "unless\n"),
+        lambda s: s.replace("unless\n\n", "unless\n\n\n"),
+        lambda s: s.replace("unless\n\n", "unless\nOther field exception\n"),
+        lambda s: s + "otherwise specified.\n",
+        lambda s: s.replace("30th September", "29th September"),
+        lambda s: s.replace("otherwise specified.", "otherwise specified. extra"),
+        lambda s: "\n" + s,
+        lambda s: s.replace("Large Cap 80.00%", " " * 70 + "Large Cap 80.00%"),
+        lambda s: s.replace("80.00%", "80.000%"),
+        lambda s: s.replace("Mid Cap 10.00%", "Large Cap 10.00%"),
+        lambda s: s.replace("Mid Cap 10.00%\n", ""),
+        lambda s: s.replace("*% of Net Asset", "*% of Benchmark"),
+    ],
+)
+def test_page12_rejects_gap_exception_date_column_and_components(mutation):
+    from mfdataindia.tagging.kotak_allocation import _layout
+
+    assert not _layout(mutation(_synthetic_page12_allocation()), "SYNTHETIC FUND", page12_date=True)
+
+
+def test_page12_enrollment_and_independent_field_hold(monkeypatch):
+    from mfdataindia.tagging import kotak_allocation as allocation
+    from mfdataindia.tagging import model_admission as model
+
+    text = _synthetic_page12_allocation()
+    identity = dict(
+        codes=[101, 102],
+        family_id="synthetic",
+        mapping_state="FAMILY_VERIFIED",
+        scheme_label="SYNTHETIC FUND",
+    )
+    page = dict(
+        identity,
+        page=12,
+        pdf_sha256=allocation.PDF_SHA,
+        edition="2026-10",
+        text=text,
+        text_sha256=batch.digest(text.encode()),
+        unresolved_fields=["market_cap_mix", "benchmark_tiers"],
+    )
+    # Only test-process pins; production profile retains exact reviewed private digests.
+    monkeypatch.setattr(
+        allocation,
+        "PROFILES",
+        {
+            12: (
+                batch.digest(text.encode()),
+                batch.digest(b"SYNTHETIC FUND"),
+                model.sha(model.canonical(identity)),
+            )
+        },
+    )
+    facts = allocation.verify(page)
+    assert len(facts) == 4
+    keys = ("dimension", "role", "value", "unit", "reporting_date", "quote")
+    reply = {
+        "market_cap_mix": {
+            "status": "supported",
+            "facts": [{k: f[k] for k in keys} for f in facts],
+        },
+        "benchmark_tiers": {"status": "held", "facts": []},
+    }
+    outcomes = model.assess_fields(page, reply)
+    assert outcomes["market_cap_mix"]["status"] == "candidate"
+    assert outcomes["benchmark_tiers"]["status"] == "held"
+    reply["market_cap_mix"]["facts"] = reply["market_cap_mix"]["facts"][:1]
+    assert model.assess_fields(page, reply)["market_cap_mix"]["status"] == "held"
+    for key, value in [
+        ("page", True),
+        ("page", 11),
+        ("pdf_sha256", "b" * 64),
+        ("text", text + "x"),
+        ("edition", None),
+        ("family_id", "other"),
+        ("codes", [101]),
+        ("codes", [True, 102]),
+        ("scheme_label", "OTHER"),
+        ("mapping_state", "FAMILY_MISSING"),
+    ]:
+        assert not allocation.verify(dict(page, **{key: value}))
