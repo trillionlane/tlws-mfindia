@@ -197,6 +197,9 @@ class Result:
     def fetchone(self):
         return self.rows[0]
 
+    def __iter__(self):
+        return iter(self.rows)
+
 
 def disposition(code, old_option, new_option, old, new):
     return {"amfi_scheme_code": code, "old_option": old_option, "new_option": new_option,
@@ -338,6 +341,8 @@ class Database:
         if "INSERT INTO mf_identity.catalogue_holds" in sql:
             self.hold_rows.append(params)
             return Result([])
+        if "FROM mf.nav_source_revisions" in sql:
+            return Result([])  # no calculation is stale in a fixture catalogue
         raise AssertionError(sql)
 
     def executemany(self, query, params):
@@ -370,7 +375,11 @@ class Store(Database):
         self.fetches.append(meta)
         return len(self.fetches)
 
-    def refresh_dataset_summary(self, name):
+    def record_snapshot_run(self, **fields):
+        self.snapshot_runs = getattr(self, "snapshot_runs", []) + [fields]
+        return {"snapshot_run_id": len(self.snapshot_runs), **fields}
+
+    def refresh_dataset_summary(self, name, **options):
         self.summaries = getattr(self, "summaries", []) + [name]
 
 
@@ -414,6 +423,7 @@ def test_list_holds_classifies_the_december_transitions_and_exits_zero(cli, monk
     assert database.inserts == []
     assert report["source_hash"] == HASH and date.fromisoformat(report["as_of"])
     assert report["other_holds"] == [["170000", "SOURCE_CODE_CONFLICT"]]
+    assert [h["releasable"] for h in report["holds"]] == [True] * 5
     assert [(h["code"], h["option_changed"], h["pattern"], h["disposition_exists"])
             for h in report["holds"]] == [(*entry, False) for entry in LISTING]
     regular = report["holds"][2]
@@ -474,6 +484,29 @@ def test_record_dispositions_rejects_a_file_that_misses_a_current_hold_and_write
     # Recording the same transitions again is refused, not silently repeated.
     assert module.main(["--record-dispositions", str(path)]) == 1
     assert "already has a disposition" in json.loads(capsys.readouterr().out)["reason"]
+
+
+def test_record_dispositions_refuses_a_row_the_resolver_could_never_release(cli, monkeypatch,
+                                                                           tmp_path, capsys):
+    module, _ = cli
+    funds = committed_funds()
+    # The committed issuer differs from the feed's. The option and ISIN transition is the
+    # familiar one, but the resolver never releases an issuer change, whatever is recorded.
+    next(row for row in funds if row["amfi_scheme_code"] == 154728)["amfi_amc_name"] = (
+        "Other Mutual Fund")
+    database = Database(funds)
+    report, _ = listing(module, monkeypatch, capsys, database)
+    assert [h["releasable"] for h in report["holds"]] == [True, True, False, True, True]
+    monkeypatch.setattr(module, "PostgresStore", lambda dsn, **options: database)
+    path = tmp_path / "dispositions.json"
+    path.write_text(json.dumps(dispositions(147265, 154728)))
+    assert module.main(["--record-dispositions", str(path)]) == 1
+    rejected = json.loads(capsys.readouterr().out)
+    assert rejected["state"] == "REJECTED" and rejected["recorded"] == []
+    assert rejected["reason"] == ("code 154728: issuer or plan changed as well, which no "
+                                  "disposition can release")
+    # The releasable row in the same file is not written either.
+    assert database.inserts == []
 
 
 def test_record_dispositions_rejects_malformed_files_before_any_write(cli, monkeypatch, tmp_path,
@@ -583,6 +616,39 @@ def test_publish_catalogue_consults_recorded_dispositions():
     with pytest.raises(Published):
         publish_catalogue(exact, rows)
     assert exact.hold_rows == []
+
+
+def test_publish_catalogue_names_the_codes_a_disposition_released_in_its_receipt(monkeypatch):
+    monkeypatch.setattr(nav, "load_parsed_amfi", lambda *a, **kw: {"catalogue": "fixture"})
+    monkeypatch.setattr(family, "rebuild", lambda conn: None)
+    appended = []
+    monkeypatch.setattr(nav.source_evidence, "append",
+                        lambda conn, **kw: appended.append(kw) or {"tag_input": "fixture"})
+    integrity = {"funds": 1, "nav_rows": 1, "nav_max_date": DAY, "missing_families": 0,
+                 "orphan_families": 0, "default_partition_rows": 0}
+
+    def publish(store, rows):
+        return nav.publish_catalogue(
+            store, rows, ParseReport(data_rows=len(rows), distinct_amcs=1, distinct_categories=1),
+            FETCH, as_of=DAY, feed_date=DAY, scope="FULL",
+            integrity_manifest=lambda store: integrity,
+            validate_completeness=lambda *a, **kw: {}, validate_summary=lambda *a, **kw: None)
+
+    released, rows = committed_store(154728, HELD[154728][3][1], recorded(154728))
+    assert publish(released, rows)["state"] == "CATALOGUE_PUBLISHED"
+    receipt = released.fetches[0]
+    assert receipt["entity_kind"] == "LATEST_NAV"
+    assert receipt["notes"]["dispositions_applied"] == [154728]
+    assert appended[0]["source_kind"] == "full-catalogue"
+    assert released.snapshot_runs[0]["snapshot_scope"] == "FULL"
+
+    # A publication that relied on no disposition says so, rather than omitting the field.
+    issuer, plan = HELD[154728][:2]
+    option, isins = HELD[154728][3]
+    key = sources(rows, rows)[2][154728].key
+    unchanged = Store([fund(154728, issuer, plan, option, isins, key)])
+    assert publish(unchanged, rows)["state"] == "CATALOGUE_PUBLISHED"
+    assert unchanged.fetches[0]["notes"]["dispositions_applied"] == []
 
 
 def test_prices_flow_only_once_the_exact_disposition_is_recorded():

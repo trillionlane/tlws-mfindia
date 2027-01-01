@@ -110,6 +110,8 @@ def hold_view(conn, schemes):
         holds.append({
             "code": code, "reason": reason, "committed": _view(old), "incoming": _view(new),
             "option_changed": old.option != new.option,
+            # The resolver never releases an issuer or plan change, whatever is recorded.
+            "releasable": old.issuer == new.issuer and old.plan == new.plan,
             "pattern": classify(old.isins, new.isins),
             "disposition_exists": (old.option, new.option, old.isins, new.isins)
             in recorded.get(code, ()),
@@ -193,12 +195,17 @@ def record_dispositions(dsn, path):
             holds, _ = hold_view(conn, schemes)
             current = {(hold["code"], hold["committed"]["option"], hold["incoming"]["option"],
                         tuple(hold["committed"]["isins"]), tuple(hold["incoming"]["isins"])):
-                       hold["disposition_exists"] for hold in holds}
+                       (hold["disposition_exists"], hold["releasable"]) for hold in holds}
             for code, old_option, new_option, old, new, *_ in rows:
-                if (code, old_option, new_option, old, new) not in current:
+                key = (code, old_option, new_option, old, new)
+                if key not in current:
                     raise Rejected(f"code {code}: {old_option} {list(old)} -> {new_option} "
                                    f"{list(new)} is not a current IDENTIFIERS_CHANGED hold")
-                if current[code, old_option, new_option, old, new]:
+                exists, releasable = current[key]
+                if not releasable:
+                    raise Rejected(f"code {code}: issuer or plan changed as well, which no "
+                                   "disposition can release")
+                if exists:
                     raise Rejected(f"code {code}: this transition already has a disposition")
             conn.executemany("""
                 INSERT INTO mf_identity.catalogue_dispositions
