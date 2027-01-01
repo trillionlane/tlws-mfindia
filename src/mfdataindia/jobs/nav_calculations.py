@@ -68,3 +68,43 @@ def recompute(conn, codes: list[int]) -> dict:
         )
         result[str(code)] = {"source_revision": revision["revision"], "as_of": dates[-1].isoformat(), "metrics": metrics, "profile": profile}
     return result
+
+
+#: One indexed probe on the (amfi_scheme_code, nav_date) key. Never answer "which
+#: codes have a NAV" with a join or an EXISTS against mf.nav_history: the planner
+#: flattens either into an aggregate over every partition, a scan of the whole NAV
+#: table for a question about a handful of codes.
+_OBSERVED = "SELECT 1 FROM mf.nav_history WHERE amfi_scheme_code=%s LIMIT 1"
+
+
+def stale_codes(conn) -> list[int]:
+    """Codes whose calculation is missing or behind their source revision.
+
+    Two small tables joined; mf.nav_history is not read.
+    """
+    return [row["amfi_scheme_code"] for row in conn.execute(
+        "SELECT r.amfi_scheme_code FROM mf.nav_source_revisions r "
+        "LEFT JOIN mf.nav_calculations c USING(amfi_scheme_code) "
+        "WHERE (c.amfi_scheme_code IS NULL OR c.source_revision<>r.revision "
+        "OR c.methodology_version<>%s) ORDER BY r.amfi_scheme_code", (METHODOLOGY_VERSION,))]
+
+
+def observed(conn, codes) -> list[int]:
+    """The codes among ``codes`` that have at least one NAV row, in the order given."""
+    return [code for code in codes if conn.execute(_OBSERVED, (code,)).fetchone()]
+
+
+def any_observed(conn, codes) -> bool:
+    """Whether any of ``codes`` has a NAV row; stops at the first that does."""
+    return any(conn.execute(_OBSERVED, (code,)).fetchone() for code in codes)
+
+
+def recompute_stale(conn) -> list[int]:
+    """Recompute every stale code that has NAV observations, and return them.
+
+    With nothing stale, mf.nav_history is not read at all.
+    """
+    codes = observed(conn, stale_codes(conn))
+    if codes:
+        recompute(conn, codes)
+    return codes

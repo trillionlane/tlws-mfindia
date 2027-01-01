@@ -834,17 +834,9 @@ class PostgresStore:
             # Publish every affected fund from its complete current series in
             # the same transaction as normal ingestion. No separate stale
             # interval, and no extra scheduler or GitHub environment gate.
-            from mfdataindia.jobs.nav_calculations import recompute
+            from mfdataindia.jobs.nav_calculations import recompute_stale
 
-            codes = [r["amfi_scheme_code"] for r in cur.execute(
-                "SELECT r.amfi_scheme_code FROM mf.nav_source_revisions r "
-                "LEFT JOIN mf.nav_calculations c USING(amfi_scheme_code) "
-                "WHERE (c.amfi_scheme_code IS NULL OR c.source_revision<>r.revision OR c.methodology_version<>'1') "
-                "AND EXISTS(SELECT 1 FROM mf.nav_history n WHERE n.amfi_scheme_code=r.amfi_scheme_code) "
-                "ORDER BY r.amfi_scheme_code"
-            ).fetchall()]
-            if codes:
-                recompute(conn, codes)
+            recompute_stale(conn)
             self._drop(cur, "stg_nav")
 
         log.info(
