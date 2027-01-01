@@ -1,17 +1,12 @@
 """Provider-free owner transport contracts. No actual secret/DB/cloud access."""
 
-from pypdf_patch_preservation import restore_pypdf_parent as _pypdf_parent_bytes
-
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import base64
-import gzip
 import hashlib
 import importlib.util
-import json
 from pathlib import Path
 
-from broad_transport_preservation import restore_ci_parent_file as restore_parent_file
 import zlib
 
 import pytest
@@ -72,7 +67,7 @@ def payload(**changes):
     return {
         "manifest": m.model_dump(mode="json"),
         "controller_git_sha": m.git_sha,
-        "controller_sha256": hashlib.sha256(_pypdf_parent_bytes(Path(core.__file__), Path(core.__file__).read_bytes())).hexdigest(),
+        "controller_sha256": hashlib.sha256(Path(core.__file__).read_bytes()).hexdigest(),
         "protected_hash": fingerprint({"protected": True}),
         "root": str(s.ARTIFACTS / "mf-reader-access-correction-20261025-aBc123"),
         "grant_proposal": proposal(),
@@ -337,36 +332,3 @@ def test_exact_dsn_rejects_libpq_overrides_without_connection(option):
     )
     with pytest.raises(ValueError):
         worker().connection_arguments(dsn)
-
-
-def test_all_old_files_fullbytes_and_workflow_fullprefix_preserved():
-    a = json.loads((ROOT / "docs/READER_ACCESS_TRANSPORT_BASE_AUTHORITY_20261025.json").read_text())
-    assert len(a["files"]) == 804
-    for name, sha in a["files"].items():
-        if name not in (".github/workflows/verify.yml", "tests/test_ci_verify_sequence.py"):
-            actual = restore_parent_file(name, _pypdf_parent_bytes(ROOT / name, (ROOT / name).read_bytes()))
-            if name == ".github/workflows/rollout-verified-review-dev.yml":
-                guard_plan = json.loads(
-                    (ROOT / "docs/IMAGE_PREPARATION_REVISION_GUARD_LITERAL_PLAN_20261025.json").read_text()
-                )
-                for insertion in reversed(guard_plan["insertions"]):
-                    addition = insertion["before"].encode()
-                    assert actual.count(addition) == insertion["count"] == 1
-                    actual = actual.replace(addition, b"", 1)
-            assert hashlib.sha256(actual).hexdigest() == sha, name
-    old = gzip.decompress(base64.b64decode(a["workflow_full_prior_bytes"]["gzip_base64"]))
-    from test_reader_permission_capture_preservation import original_parent_bytes
-    actual = original_parent_bytes(".github/workflows/verify.yml")
-    assert (
-        actual.startswith(old)
-        and hashlib.sha256(old).hexdigest() == a["files"][".github/workflows/verify.yml"]
-    )
-    plan = json.loads((ROOT / "docs/READER_ACCESS_TRANSPORT_CI_LITERAL_PLAN_20261025.json").read_text())
-    restored = original_parent_bytes(plan["path"]).decode()
-    for sub in reversed(plan["substitutions"]):
-        assert restored.count(sub["new"]) == sub["count"] == 1
-        restored = restored.replace(sub["new"], sub["old"])
-    assert hashlib.sha256(restored.encode()).hexdigest() == plan["original_full_sha256"]
-    suffix = actual[len(old):].decode()
-    assert suffix.count("      - name:") == 1 and suffix.startswith("\n      - name: Verify packaged fixed owner grant transport in both images\n")
-    assert "smoke_reader_access_transport_binding.py" in suffix

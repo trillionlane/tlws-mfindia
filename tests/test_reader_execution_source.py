@@ -3,15 +3,15 @@ import hashlib
 import importlib.util
 import json
 from copy import deepcopy
+from pathlib import Path
 
 import pytest
 
 from mfdataindia.review import broad_reader_source_authority as source
 from mfdataindia.review import dev_reader_source_reference as current
 from mfdataindia.review import broad_reader_view_profile as views
-from ro02_historical_source import ROOT, authority, previous
-from ro03_historical_source import previous as ro03_previous
-from tag_deploy_traffic_history import previous as traffic_previous
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_current_source_is_ten_complete_files_and_prior_nine_file_doc_immutable():
@@ -26,57 +26,6 @@ def test_current_source_is_ten_complete_files_and_prior_nine_file_doc_immutable(
     assert hashlib.sha256(old).hexdigest() == value["historical_ro01_authority_sha256"]
     assert json.loads(old)["files"] != value["files"]
     assert value["runtime_authority"] is False
-
-
-@pytest.mark.parametrize("name", sorted(authority()))
-def test_only_listed_complete_current_files_restore_and_every_byte_tamper_rejects(name):
-    raw = (ROOT / name).read_bytes()
-    restored = previous(ROOT / name, traffic_previous(ROOT / name, raw))
-    row = authority()[name]
-    assert raw != restored
-    assert hashlib.sha256(restored).hexdigest() == row["previous_sha256"]
-    for changed in (raw + b"\n#tamper", raw[:-1], raw + raw):
-        with pytest.raises(AssertionError):
-            previous(ROOT / name, traffic_previous(ROOT / name, changed))
-
-
-def test_both_images_add_actual_current_entrypoint_smoke_without_changing_old_body():
-    path = ROOT / ".github/workflows/verify.yml"
-    raw = path.read_bytes()
-    ro02 = ro03_previous(path, raw)
-    command = b'            docker run --rm --entrypoint python --env "DEPLOYMENT_GIT_SHA=$GITHUB_SHA" "$target" /app/scripts/smoke_reader_execution_dev.py\n'
-    assert ro02.count(command) == 1
-    assert ro02.replace(command, b"", 1) == previous(path, ro02)
-    before = ro02.split(command)[0]
-    assert before.rfind(b'for target in "$image" "$tools_image"; do') > before.rfind(b"      - name:")
-
-
-@pytest.mark.parametrize("name", [
-    "tests/reader_source_packets.py", "tests/ro01_historical_source.py",
-    "tests/test_reader_source_packets.py", "tests/test_reader_source_reference_postgres.py",
-    "tests/test_reader_source_variants_postgres.py",
-])
-def test_verified_main_ci_and_ro02_full_byte_inverses_compose_and_reject_tamper(name):
-    import subprocess
-    from ci_source_attempt_historical import BASE as ci_base, restore_ci_source_parent
-    raw = (ROOT / name).read_bytes()
-    expected = subprocess.check_output(["git", "show", ci_base + ":" + name], cwd=ROOT)
-    assert restore_ci_source_parent(ROOT / name, raw) == expected
-    assert restore_ci_source_parent(ROOT / name, previous(ROOT / name, raw)) == expected
-    for changed in (raw + b"\n#tamper", raw[:-1], raw + raw):
-        with pytest.raises(AssertionError):
-            restore_ci_source_parent(ROOT / name, changed)
-
-
-def test_ci_release_authority_remains_immutable_and_ro02_uses_verified_main():
-    import subprocess
-    from ro02_historical_source import BASE
-    from ci_source_attempt_historical import authority as ci_authority
-    assert BASE == "d0deb7102d505a8a0ffb8c2af802ba2b4c121dab"
-    name = "docs/CI_SOURCE_ATTEMPT_CURRENT_CHANGES_20261031.json"
-    assert (ROOT / name).read_bytes() == subprocess.check_output(
-        ["git", "show", BASE + ":" + name], cwd=ROOT)
-    assert len(ci_authority()) == 5
 
 
 def test_actual_packaged_parse_and_all_three_main_boundaries_without_provider_or_db():

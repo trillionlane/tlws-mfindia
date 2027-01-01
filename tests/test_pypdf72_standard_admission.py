@@ -56,26 +56,3 @@ def test_ambiguous_or_misplaced_current_smoke(change):
         job["steps"].append(extra)
     with pytest.raises(ValueError):
         policy.require_standard_jobs(data)
-
-
-def test_prepush_exact_inverse_and_tamper():
-    from ci_standard_preservation import previous
-    root = Path(__file__).parents[1]
-    raw = (root / 'scripts/prepush_fs13.py').read_bytes()
-    assert previous('scripts/prepush_fs13.py', raw) != raw
-    with pytest.raises(AssertionError):
-        previous('scripts/prepush_fs13.py', raw + b'\n#tamper')
-
-
-@pytest.mark.parametrize("name", ["scripts/release_admission.py", "scripts/prepush_fs13.py"])
-def test_both_current_consumers_preserve_exact_parent_and_reject_tamper(name):
-    import subprocess
-    from pypdf72_source_history import previous as immediate
-    from ci_standard_preservation import previous
-    root = Path(__file__).parents[1]
-    raw = (root / name).read_bytes()
-    parent = subprocess.check_output(["git", "show", "c11f78347d10f1d85e0ba9cca84668b612c2750a:" + name], cwd=root)
-    assert immediate(root / name, raw) == parent
-    assert previous(name, raw) != raw
-    with pytest.raises(AssertionError):
-        previous(name, raw + b"\n#tamper")

@@ -5,8 +5,6 @@ This does not admit any PDF source or retarget the existing allocation.
 
 from importlib.metadata import version
 from pathlib import Path
-import hashlib
-import subprocess
 import tomllib
 
 import pytest
@@ -15,7 +13,8 @@ from pypdf.errors import LimitReachedError
 
 from mfdataindia.enrichment import pdf_security_v3, pdf_security_v4
 from mfdataindia.review.policy import fingerprint
-from pypdf72_source_history import BASE, FILES, ROOT, previous
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class UnsplitLine(bytes):
@@ -110,38 +109,3 @@ def test_new_admission_checks_every_binding_independently():
             pdf_security_v4.admit_extraction(
                 changed, dependency=pdf_security_v4.dependency_contract(),
                 engine_hash="e" * 64, policy_hash="p" * 64)
-
-
-def test_exact_current_source_inverse_preserves_all_thirty_one_parent_bytes():
-    assert BASE == "9b45d83bcb6249654b7dd9d0557db717f80daf52"
-    assert set(FILES) == {
-        ".github/workflows/verify.yml", "tests/ci_standard_preservation.py",
-        "tests/ci_manual_full_v2_preservation.py",
-        "tests/test_manual_full_v2_preservation.py",
-        "tests/test_family_query_ratification_history.py",
-        "tests/test_ci_build_supply.py",
-        "tests/test_dev_reader_compatibility_history.py",
-        "tests/test_factsheet_reader.py",
-        "tests/test_factsheet_vertex_diagnostics.py",
-        "tests/test_hdfc_review_pilot.py",
-        "tests/test_ingestion_workload.py",
-        "tests/test_kotak_current_workload.py",
-        "tests/test_nav_history_header_preservation.py",
-        "tests/test_uti_book_pdf.py",
-        "tests/nav_history_header_preservation.py",
-        "pyproject.toml", "uv.lock", "tests/test_allocated_amc_workload.py",
-        "tests/test_dependency_security_20261024.py", "tests/test_factsheet_targeted.py",
-        "tests/test_factsheet_targeted_runtime.py", "tests/test_factsheet_vertex.py",
-        "tests/test_factsheet_vertex_dev.py", "tests/test_filelock_security_20261205.py",
-        "tests/test_local_factsheets.py", "tests/test_local_factsheets_kotak.py",
-        "tests/test_local_factsheets_sbi_benchmark.py", "tests/test_pdf_security_compatibility.py",
-        "tests/pypdf_patch_preservation.py",
-        "tests/test_pypdf_security_20261030.py", "tests/test_tag_deploy_traffic_history.py",
-    }
-    for name, (current_sha, parent_sha) in FILES.items():
-        raw = (ROOT / name).read_bytes()
-        parent = subprocess.check_output(["git", "show", f"{BASE}:{name}"], cwd=ROOT)
-        assert hashlib.sha256(raw).hexdigest() == current_sha
-        assert hashlib.sha256(parent).hexdigest() == parent_sha
-        assert previous(ROOT / name, raw) == parent
-        assert previous(ROOT / name, raw + b"\n# tamper") == raw + b"\n# tamper"

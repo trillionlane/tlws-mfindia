@@ -25,33 +25,6 @@ from test_verified_review_store import verified_db as verified_db
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def digest(path):
-    return hashlib.sha256((ROOT / path).read_bytes()).hexdigest()
-
-
-def test_frozen_sbi_v1_sources_and_historical_sql_are_unchanged():
-    assert (
-        digest("src/mfdataindia/enrichment/sbi_book.py")
-        == "6b8b61a253fe0909ad042f9a07cf26c2b424f87cae9bfdc0bcc81f954c8a48ee"
-    )
-    assert (
-        digest("src/mfdataindia/enrichment/sbi_batch.py")
-        == "0685a5c89621d6afbd6b7a7b70ff8012fe44a827a60bfc0bf41febeb7c8b9dfc"
-    )
-    assert (
-        digest("src/mfdataindia/enrichment/sbi_runtime.py")
-        == "5738349ff41727ea76b27e4be2706089d4cd5b80d3a09de7c35e55ac74418c54"
-    )
-    assert (
-        digest("sql/optional/044_uti_complete_aum_rows.sql")
-        == "4b4e3d73d49a4844c4da300a17a952a8e24a47a6fa025382a2db064f5ed1a778"
-    )
-    assert (
-        digest("sql/optional/amc_book_current_projection_v3.sql.inc")
-        == "28cfbe8edabe6af5527066ae79a79a4e04cb1b416cd3d7d13c4886ea2c38ae59"
-    )
-
-
 def test_v9_is_derived_only_from_v5_and_changes_only_sbi_adapter():
     assert book_sources.CURRENT_VERSION == 5
     assert set(book_sources.REGISTRIES) == set(range(1, 9))

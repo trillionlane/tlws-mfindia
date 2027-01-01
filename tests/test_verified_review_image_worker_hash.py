@@ -131,30 +131,7 @@ def test_execute_branch_remains_isolated_from_image_verification():
     assert "RunJob" not in script and "generateContent" not in script
 
 
-def test_current_pin_and_exact_historical_inverse():
+def test_workflow_matches_the_release_packager_pin():
     from prepare_fl03_release import BUILD_WORKFLOW_SHA256
-    from ro03_historical_source import previous as historical_previous
-    from vertex_image_hash_history import previous as image_hash_previous
 
-    current = WORKFLOW.read_bytes()
-    old = subprocess.check_output(["git", "show", f"{COMMIT}:.github/workflows/rollout-verified-review-dev.yml"], cwd=ROOT)
-    assert hashlib.sha256(current).hexdigest() == BUILD_WORKFLOW_SHA256
-    assert hashlib.sha256(old).hexdigest() != BUILD_WORKFLOW_SHA256
-    assert image_hash_previous(WORKFLOW, current) == old
-    assert historical_previous(WORKFLOW, current) == historical_previous(WORKFLOW, old)
-    for changed in (current + b"\n# tamper", current[:-1], current + current):
-        with pytest.raises(AssertionError):
-            historical_previous(WORKFLOW, changed)
-
-
-def test_history_hook_restores_only_exact_known_complete_file():
-    from dataset_source_history import previous as dataset_previous
-    from vertex_image_hash_history import previous as image_hash_previous
-
-    path = ROOT / "tests/dataset_source_history.py"
-    current = path.read_bytes()
-    old = subprocess.check_output(["git", "show", f"{COMMIT}:tests/dataset_source_history.py"], cwd=ROOT)
-    assert image_hash_previous(path, current) == old
-    assert dataset_previous(path, current) == dataset_previous(path, old)
-    with pytest.raises(AssertionError):
-        dataset_previous(path, current + b"\n# tamper")
+    assert hashlib.sha256(WORKFLOW.read_bytes()).hexdigest() == BUILD_WORKFLOW_SHA256

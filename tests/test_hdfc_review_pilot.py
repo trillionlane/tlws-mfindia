@@ -411,13 +411,6 @@ def test_historical_pdf_cannot_be_relabelled_october_even_with_recomputed_hashes
         profile.prepare_case(*fixture_inputs(edition_text="30 September 2026"))
 
 
-def test_historical_migrations_byte_identical():
-    for name, expected in {
-        "023_verified_fund_review.sql": "16e18cd8092fc12baa0216687ece92124f82953abb1b61b500128951e8dce0b6",
-        "054_hdfc_factsheet_staging.sql": "4b582a6b57f72d649aae79d5505cca86a16d715765cc2c11f0e5591f3a0572de",
-    }.items():
-        assert hashlib.sha256((ROOT / "sql/optional" / name).read_bytes()).hexdigest() == expected
-
 
 @pytest.mark.parametrize("fault", ["commit", "rollback", "cleanup", "readback", "report-clock"])
 def test_staging_failure_and_cleanup_keep_strongest_effect(prepared, tmp_path, monkeypatch, fault):

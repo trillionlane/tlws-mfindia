@@ -7,8 +7,6 @@ import reader_source_variants as variants
 from test_reader_source_reference import mock_catalogue
 from test_reader_source_variants import synthetic
 
-TRIGGER_RECIPE_SHA = "d40fd2fe12e1324966cb5d698cc1024f9743ea2b0ffcaba0f878a84295a34dfe"
-
 
 def test_constraint_internal_trigger_dependency_has_an_explicit_catalogue():
     assert "pg_trigger" in ref.FIELDS

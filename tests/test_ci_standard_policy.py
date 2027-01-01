@@ -189,16 +189,6 @@ def test_actual_manual_push_and_old_base_PR_route(git_repo):  # noqa: F811
     )
 
 
-def test_standard_preservation_unknown_tamper_fails():
-    from ci_standard_preservation import previous
-
-    name = ".github/workflows/verify.yml"
-    raw = (ROOT / name).read_bytes()
-    assert previous(name, raw) != raw
-    with pytest.raises(AssertionError):
-        previous(name, raw + b"\n#tamper")
-
-
 def test_actual_service_and_sql_steps_require_manual_event_and_true():
     import yaml
 

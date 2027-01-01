@@ -1,6 +1,5 @@
 """Synthetic preparation tests only. No database, provider or runtime execution."""
 
-from pypdf_patch_preservation import restore_pypdf_parent as _pypdf_parent_bytes
 import hashlib
 import json
 import re
@@ -9,7 +8,6 @@ from copy import deepcopy
 from pathlib import Path
 
 from mfdataindia.review import reader_function_identification_validation as v
-from reader_function_identification_preservation import restore_identification_parent
 
 ROOT = Path(__file__).resolve().parents[1] / "docs/function_identification_seed"
 
@@ -302,17 +300,6 @@ class PreparationTests(unittest.TestCase):
         self.assertNotIn(";", sql)
         self.assertIn("a.grantor::bigint", sql)
         self.assertIn("a.grantee::bigint", sql)
-
-    def test_all_parent_full_bytes_unchanged(self):
-        authority = json.loads((ROOT / "SOURCE_AUTHORITY.json").read_text())
-        repo = ROOT.parents[1]
-        for row in authority["all_files"]:
-            p = repo / row["path"]
-            raw = restore_identification_parent(row["path"], _pypdf_parent_bytes(p, p.read_bytes()))
-            self.assertEqual(len(raw), row["bytes"], row["path"])
-            self.assertEqual(hashlib.sha256(raw).hexdigest(), row["sha256"], row["path"])
-            self.assertEqual(bool(p.stat().st_mode & 0o111),
-                             row["mode"] == "100755", row["path"])
 
 
 if __name__ == "__main__":

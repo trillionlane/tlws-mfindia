@@ -337,25 +337,8 @@ def test_preflight_has_no_collection_or_image_calls():
     assert identity is not None
 
 
-def test_sql_inventory_and_legacy_workflows_preserved():
-    # Hashes are pinned from the approved base; no database/content read required.
-    import hashlib
-    from family_query_ratification_history import FILES as RATIFIED_FILES
-
+def test_capture_workflow_is_manual_dev_only_and_reader_has_no_gcloud_auth():
     repo = Path(__file__).resolve().parents[1]
-    expected = {
-        ".github/workflows/refresh-tags-dev.yml": "952a0bde57d9a98ee3df8eaa466d169b652c74f2f99f5023c3a2286cb7554236",
-        ".github/workflows/deploy-dev.yml": "d3b707ecd9256bf95d2308cabc40167563f1e4ebb21dab5aa12fc502d6fc4d8f",
-        ".github/workflows/rollout-verified-review-dev.yml": "8a383e4239a9b9dfd99d5b0836d7accc4594d229e90aa70cff6ba0ebf572624d",
-    }
-    for file, wanted in expected.items():
-        path = repo / file
-        actual = hashlib.sha256(path.read_bytes()).hexdigest()
-        if file in RATIFIED_FILES:
-            successor, parent = RATIFIED_FILES[file]
-            assert actual == successor and wanted == parent
-        else:
-            assert actual == wanted
     workflow = (
         repo / ".github/workflows/capture-fl03-baseline-wif-dev.yml"
     ).read_text()

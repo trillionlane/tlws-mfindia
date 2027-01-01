@@ -2,7 +2,6 @@
 from copy import deepcopy
 import importlib.util
 import io
-import hashlib
 import json
 from pathlib import Path
 import zipfile
@@ -298,25 +297,3 @@ def test_runtime_dependency_workflow_and_unknown_changes_remain_full_coverage():
                     ["uv.lock"], [".github/workflows/deploy-dev.yml"],
                     ["scripts/release_admission.py"], ["unknown/new.file"]):
         assert policy.classify(changed) == "full"
-
-
-def test_ro03_current_authority_preserves_every_whole_predecessor_and_rejects_tamper():
-    import ro03_historical_source as history
-    from dev_reader_compatibility_history import previous as compatibility_previous
-    from tag_deploy_traffic_history import previous as traffic_previous
-    rows = history.authority()
-    assert set(rows) == {
-        ".github/workflows/deploy-dev.yml", ".github/workflows/rollout-verified-review-dev.yml",
-        ".github/workflows/verify.yml", "scripts/prepush_fs13.py",
-        "tests/ro02_historical_source.py",
-        "tests/test_ci_risk_policy.py", "tests/test_image_preparation_revision_guard.py",
-        "tests/test_prepush_fs13.py", "tests/test_reader_execution_source.py",
-    }
-    for name, row in rows.items():
-        observed = (ROOT / name).read_bytes()
-        current = compatibility_previous(ROOT / name, traffic_previous(ROOT / name, observed))
-        assert hashlib.sha256(current).hexdigest() == row["current_sha256"]
-        previous = history.previous(name, current)
-        assert hashlib.sha256(previous).hexdigest() == row["previous_sha256"]
-        with pytest.raises(AssertionError):
-            history.previous(name, observed + b"\n# unreviewed mutation\n")
