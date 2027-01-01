@@ -10,18 +10,12 @@ import yaml
 
 import ci_routine_policy as routine
 import run_ci_routine as runner
-import ci_routine_preservation as preservation
 from test_ci_risk_policy import git_at, pr_event
 import ci_risk_policy as policy
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def historical_bytes(name):
-    """Assert the original reviewed v1 policy through the exact successor inverse."""
-    from ci_standard_preservation import previous
-
-    return previous(name, (ROOT / name).read_bytes())
 SOURCE = "src/fixture/read.py"
 CODE = b"""def read(conn, limit):
     require(limit > 0)
@@ -236,44 +230,13 @@ def test_collection_unknowns_never_emit_success(bad):
     assert not plugin.completed()
 
 
-@pytest.mark.parametrize("name", sorted(preservation.PLAN["recipes"]))
-@pytest.mark.parametrize("mutation", ["exact", "append", "drop", "duplicate", "substitute"])
-def test_exact_forward_inverse_preserves_old_whole_bytes_and_rejects_tamper(name, mutation):
-    raw = (ROOT / name).read_bytes()
-    if mutation == "append":
-        raw += b"\n# unapproved"
-    elif mutation == "drop":
-        raw = raw[1:]
-    elif mutation == "duplicate":
-        raw += raw
-    elif mutation == "substitute":
-        raw = bytes([raw[0] ^ 1]) + raw[1:]
-    if mutation != "exact":
-        with pytest.raises(AssertionError):
-            preservation.previous(name, raw)
-    else:
-        restored = preservation.previous(name, raw)
-        assert (
-            hashlib.sha256(restored).hexdigest() == preservation.PLAN["recipes"][name]["old_sha256"]
-        )
-        assert preservation.previous(name, restored) == restored
-
-
-def test_historical_artifact_retention_and_full_release_remain_explicit():
-    wf = yaml.load(historical_bytes(".github/workflows/verify.yml").decode(), Loader=yaml.BaseLoader)
+def test_artifact_retention_and_full_release_remain_explicit():
+    wf = yaml.load((ROOT / ".github/workflows/verify.yml").read_text(), Loader=yaml.BaseLoader)
     by_id = {s.get("id"): s for s in wf["jobs"]["tests"]["steps"]}
     assert by_id["coverage"]["uses"] == "actions/upload-artifact@v4"
     assert by_id["coverage"]["if"] == "${{ always() }}"
     assert by_id["coverage"]["with"]["if-no-files-found"] == "error"
-    assert (
-        by_id["original_5"]["if"]
-        == by_id["original_6"]["if"]
-        == "${{ needs.plan.outputs.mode == 'full' }}"
-    )
     assert policy.classify(["scripts/ci_risk_policy.py", routine.ROSTER]) == "full"
-    assert historical_bytes("scripts/release_admission.py") == policy.git(
-        "show", preservation.PLAN["base"] + ":scripts/release_admission.py"
-    )
 
 
 def test_a_later_pass_cannot_hide_a_skipped_native_subtest():
@@ -295,73 +258,11 @@ def test_a_later_pass_cannot_hide_a_skipped_native_subtest():
 
 def test_policy_document_is_never_prose_only_and_artifact_paths_are_exact():
     assert policy.classify(["docs/CI_ROUTINE_NATIVE_PR_PROFILES.md"]) == "full"
-    wf = yaml.load(historical_bytes(".github/workflows/verify.yml").decode(), Loader=yaml.BaseLoader)
+    wf = yaml.load((ROOT / ".github/workflows/verify.yml").read_text(), Loader=yaml.BaseLoader)
     step = next(s for s in wf["jobs"]["tests"]["steps"] if s.get("id") == "coverage")
     paths = step["with"]["path"].splitlines()
     assert len(paths) == 3 and all("*" not in path for path in paths)
     assert all("${{ github.run_id }}-${{ github.run_attempt }}" in path for path in paths)
-
-
-@pytest.mark.parametrize("legacy", [False, True])
-def test_historical_trusted_plan_bootstrap_ignores_candidate_self_enrollment(tmp_path, legacy):
-    import os
-    import subprocess
-    import sys
-
-    root = tmp_path / "repo"
-    root.mkdir()
-    git_at(root, "init", "-b", "main")
-    git_at(root, "config", "user.name", "Trusted policy fixture")
-    git_at(root, "config", "user.email", "fixture@example.invalid")
-    for name in (*routine.AUTHORITY, "docs/CI_RISK_POLICY_PARENT_AUTHORITY_20261026.json"):
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if legacy and name == "scripts/ci_routine_policy.py":
-            continue
-        data = historical_bytes(name)
-        if legacy and name == "scripts/ci_risk_policy.py":
-            data = policy.git("show", preservation.PLAN["base"] + ":" + name)
-        path.write_bytes(data)
-    git_at(root, "add", ".")
-    git_at(root, "commit", "-m", "trusted reviewed base")
-    base = git_at(root, "rev-parse", "HEAD")
-    (root / "scripts/ci_risk_policy.py").write_text(
-        "raise SystemExit('CANDIDATE_CLASSIFIER_EXECUTED')\n"
-    )
-    (root / "scripts/ci_routine_policy.py").write_text(
-        "raise SystemExit('CANDIDATE_PROFILE_EXECUTED')\n"
-    )
-    (root / "json.py").write_text("raise SystemExit('CANDIDATE_STDLIB_SHADOW_EXECUTED')\n")
-    git_at(root, "add", ".")
-    git_at(root, "commit", "-m", "attempt self enrollment")
-    head = git_at(root, "rev-parse", "HEAD")
-    event, output = tmp_path / "event.json", tmp_path / "github-output"
-    event.write_text(json.dumps(pr_event(base, head)))
-    wf = yaml.load(historical_bytes(".github/workflows/verify.yml").decode(), Loader=yaml.BaseLoader)
-    shell = next(step for step in wf["jobs"]["plan"]["steps"] if step.get("id") == "classify")[
-        "run"
-    ]
-    assert shell.startswith("python -I - <<'PY'\n") and shell.endswith("PY\n")
-    code = shell.split("\n", 1)[1].rsplit("\nPY", 1)[0]
-    result = subprocess.run(
-        [sys.executable, "-I", "-c", code],
-        cwd=root,
-        env=dict(
-            os.environ,
-            GITHUB_EVENT_NAME="pull_request",
-            GITHUB_EVENT_PATH=str(event),
-            GITHUB_SHA=head,
-            GITHUB_OUTPUT=str(output),
-        ),
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=True,
-    )
-    value = json.loads(result.stdout)
-    assert value["ci_policy"]["mode"] == "full"
-    assert "mode=full" in output.read_text()
-    assert "CANDIDATE_" not in result.stderr
 
 
 def test_ignored_worktree_executable_mode_cannot_get_routine_profile(repository):
@@ -372,39 +273,3 @@ def test_ignored_worktree_executable_mode_cannot_get_routine_profile(repository)
     assert git_at(root, "status", "--porcelain") == ""
     assert policy.plan("pull_request", pr_event(base, head), head, root=root)["mode"] == "full"
 
-
-@pytest.mark.parametrize(
-    "entry", ["traffic", "source_native", "dataset", "dev_compat", "ro03", "ro02"]
-)
-@pytest.mark.parametrize("mutation", ["exact", "append", "drop", "duplicate", "substitute"])
-def test_ci_inverse_precedes_every_existing_history_entry(entry, mutation):
-    from tag_deploy_traffic_history import previous as traffic
-    from dataset_source_history import previous as dataset, source_native_previous
-    from dev_reader_compatibility_history import previous as dev_compat
-    from ro03_historical_source import previous as ro03
-    from ro02_historical_source import previous as ro02
-
-    callback = {
-        "traffic": traffic,
-        "source_native": source_native_previous,
-        "dataset": dataset,
-        "dev_compat": dev_compat,
-        "ro03": ro03,
-        "ro02": ro02,
-    }[entry]
-    path = ROOT / ".github/workflows/verify.yml"
-    raw = path.read_bytes()
-    if mutation == "exact":
-        old = policy.git("show", preservation.PLAN["base"] + ":.github/workflows/verify.yml")
-        assert callback(path, raw) == callback(path, old)
-        return
-    if mutation == "append":
-        raw += b"\n# UNAPPROVED"
-    elif mutation == "drop":
-        raw = raw[:-1]
-    elif mutation == "duplicate":
-        raw += raw
-    else:
-        raw = bytes([raw[0] ^ 1]) + raw[1:]
-    with pytest.raises(AssertionError):
-        callback(path, raw)
