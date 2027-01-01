@@ -30,9 +30,14 @@ def _prices(schemes, existing, conflicts):
     return [row for key, row in sorted(unique.items()) if key not in disagree]
 
 
-def verified_prices(schemes, existing, incoming, conflicts):
+def verified_prices(schemes, existing, incoming, conflicts, *, dispositions=None):
+    """Price rows for in-scope codes whose identity continues into the feed.
+
+    Identity continues by the resolver's rules or by a recorded disposition;
+    a held code is withheld until its exact transition is recorded.
+    """
     eligible = {code: old for code, old in existing.items()
-                if code in incoming and families.matches(old, incoming[code])}
+                if code in incoming and families.matches(old, incoming[code], dispositions)}
     return _prices(schemes, eligible, conflicts)
 
 
@@ -42,7 +47,8 @@ def publish_prices(store, schemes, fetch, *, as_of: date):
         existing, _ = families.read_identities(conn)
         schemes = families.bind_held_zerodha_issuers(schemes, existing)
         source, conflicts = families.read_source(schemes)
-        rows = verified_prices(schemes, existing, source, conflicts)
+        rows = verified_prices(schemes, existing, source, conflicts,
+                               dispositions=families.read_dispositions(conn))
         if not rows:
             return {"state": "NO_VERIFIED_PRICES", "rows": 0}
         result = store.upsert_nav(iter(rows))
@@ -86,13 +92,22 @@ def publish_catalogue(store, schemes, report, fetch, *, as_of: date, feed_date: 
             existing, keys = families.read_identities(conn)
             schemes = families.bind_held_zerodha_issuers(schemes, existing)
             source, conflicts = families.read_source(schemes)
-            resolution = families.resolve(existing, keys, source, conflicts)
+            dispositions = families.read_dispositions(conn)
+            resolution = families.resolve(existing, keys, source, conflicts,
+                                          dispositions=dispositions)
             if resolution.holds:
                 conn.execute("""
                     INSERT INTO mf_identity.catalogue_holds (source_hash, source_date, reasons)
                     VALUES (%s, %s, %s) ON CONFLICT DO NOTHING
                 """, (fetch.content_sha256, as_of, Jsonb(resolution.holds)))
                 return {"state": "CATALOGUE_HELD", "holds": resolution.holds}
+            # Only codes whose release relied on a recorded disposition, not
+            # transitions the hardcoded exceptions already accept.
+            released = sorted(
+                code for code, old in existing.items()
+                if code in source
+                and families.released_by_disposition(old, source[code], dispositions)
+            )
             before = integrity_manifest(store)
             completeness = validate_completeness(schemes, report, before=before,
                                                  previous_full=prior)
@@ -126,7 +141,8 @@ def publish_catalogue(store, schemes, report, fetch, *, as_of: date, feed_date: 
                     "records_quarantined": report.quarantined,
                     "notes": {"snapshot_scope": scope, "snapshot_date": as_of.isoformat(),
                               "latest_nav_date": feed_date.isoformat(),
-                              "family_renames": len(resolution.renames)},
+                              "family_renames": len(resolution.renames),
+                              "dispositions_applied": released},
                 }
             )
             snapshot = store.record_snapshot_run(

@@ -182,13 +182,56 @@ def read_source(schemes: list[AmfiScheme]) -> tuple[dict[int, Variant], set[int]
     return incoming, conflicts
 
 
-def _identifiers_continue(old: Variant, new: Variant) -> bool:
+Isins = tuple[str | None, str | None]
+#: One exact committed -> incoming transition: old option, new option, old ISINs,
+#: new ISINs. Per AMFI code, the transitions a reviewed disposition releases.
+Transition = tuple[str, str, Isins, Isins]
+Dispositions = dict[int, set[Transition]]
+
+
+def dispositions_installed(conn) -> bool:
+    return conn.execute(
+        "SELECT to_regclass('mf_identity.catalogue_dispositions') IS NOT NULL AS present"
+    ).fetchone()["present"]
+
+
+def read_dispositions(conn) -> Dispositions:
+    """Load the recorded transitions; none until the optional schema is installed.
+
+    Stored labels and ISINs are compared exactly, never normalised: a row written
+    outside ``refresh_daily_v2.py --record-dispositions`` simply does not match.
+    """
+    if not dispositions_installed(conn):
+        return {}
+    rows = conn.execute("""
+        SELECT amfi_scheme_code, old_option, new_option, old_isin_payout, old_isin_reinvest,
+               new_isin_payout, new_isin_reinvest
+        FROM mf_identity.catalogue_dispositions
+    """).fetchall()
+    dispositions: dict[int, set[Transition]] = defaultdict(set)
+    for r in rows:
+        dispositions[r["amfi_scheme_code"]].add((
+            r["old_option"], r["new_option"],
+            (r["old_isin_payout"], r["old_isin_reinvest"]),
+            (r["new_isin_payout"], r["new_isin_reinvest"])))
+    return dict(dispositions)
+
+
+def _identifiers_continue(
+    old: Variant, new: Variant, dispositions: Dispositions | None = None,
+) -> bool:
     if _documented_2026_transition(old, new):
         return True
-    if (old.code, old.issuer, old.plan, old.option) != (new.code, new.issuer, new.plan, new.option):
+    if (old.code, old.issuer, old.plan) != (new.code, new.issuer, new.plan):
+        # No disposition covers an issuer or plan change.
         return False
-    if old.isins == new.isins:
+    if old.option == new.option and old.isins == new.isins:
         return True
+    if (dispositions is not None
+            and (old.option, new.option, old.isins, new.isins) in dispositions.get(old.code, ())):
+        return True
+    if old.option != new.option:
+        return False
     evidence = SUNDARAM_IDCW_SLOTS.get(old.code)
     if evidence is None:
         return False
@@ -230,13 +273,21 @@ def _documented_2026_transition(old: Variant, new: Variant) -> bool:
             and new.name == "Aditya Birla Sun Life CRISIL Liquid Overnight ETF-IDCW")
 
 
-def matches(old: Variant, new: Variant) -> bool:
-    return any(old.isins) and _identifiers_continue(old, new)
+def matches(old: Variant, new: Variant, dispositions: Dispositions | None = None) -> bool:
+    return any(old.isins) and _identifiers_continue(old, new, dispositions)
+
+
+def released_by_disposition(
+    old: Variant, new: Variant, dispositions: Dispositions | None,
+) -> bool:
+    """True when only a recorded disposition lets ``new`` continue ``old``."""
+    return _identifiers_continue(old, new, dispositions) and not _identifiers_continue(old, new)
 
 
 def resolve(
     before: dict[int, Variant], families: dict[str, str],
     incoming: dict[int, Variant], conflicts: set[int],
+    *, dispositions: Dispositions | None = None,
 ) -> Resolution:
     current_members: dict[str, set[int]] = defaultdict(set)
     next_members: dict[str, set[int]] = defaultdict(set)
@@ -245,7 +296,7 @@ def resolve(
         if old.key:
             current_members[old.key].add(code)
         new = incoming.get(code)
-        if new and not _identifiers_continue(old, new):
+        if new and not _identifiers_continue(old, new, dispositions):
             holds.add((str(code), "IDENTIFIERS_CHANGED"))
         key = new.key if new and new.key else old.key
         if old.key and new and not new.key:
@@ -272,7 +323,8 @@ def resolve(
         if (not new_key or new_key in families or old_key not in families
                 or next_members[new_key] != codes
                 or any(code not in incoming or code in conflicts or incoming[code].key != new_key
-                       or not matches(before[code], incoming[code]) for code in codes)):
+                       or not matches(before[code], incoming[code], dispositions)
+                       for code in codes)):
             holds.add((old_key, "RENAME_SPLIT_MERGE_OR_IDENTITY_CONFLICT"))
             continue
         renames.append(Rename(families[old_key], old_key, new_key, tuple(sorted(codes))))
