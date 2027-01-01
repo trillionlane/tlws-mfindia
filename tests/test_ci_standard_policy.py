@@ -1,5 +1,6 @@
 """Owner policy routing, standard aggregation and explicit SQL evidence loss."""
 
+from copy import deepcopy
 import sys
 from pathlib import Path
 import pytest
@@ -362,3 +363,66 @@ subprocess.check_output = fault_output
     result, output = execute_bootstrap(ROOT, transition_event(head), head, tmp_path, code=code)
     assert result.returncode != 0 and not output.exists() and result.stdout == ""
     assert "FORGED_OBJECT_EXECUTED" not in result.stderr
+
+
+# verify.yml runs ``python scripts/ci_standard_policy.py gate --job <job>`` as the last
+# step of the tests and verify jobs. Until these tests that gate had no coverage: the
+# similarly named test in test_ci_risk_policy exercises the legacy gate instead.
+
+
+def standard_outcomes(job, mode):
+    """The step evidence a clean run of ``job`` in ``mode`` projects into CI_STEPS."""
+    return {key: {"outcome": "success" if needed else "skipped",
+                  "conclusion": "success" if needed else "skipped"}
+            for key, needed in policy.required_ids(job, mode).items()}
+
+
+@pytest.mark.parametrize("job", ["tests", "verify"])
+@pytest.mark.parametrize("mode", ["standard", "full"])
+def test_gate_accepts_exactly_the_steps_a_clean_run_projects(job, mode):
+    steps = standard_outcomes(job, mode)
+    assert policy.gate(job, mode, steps) is None
+    if job == "tests":
+        # The PostgreSQL steps are the only evidence that differs between the modes,
+        # and the reduced PR checks run only in standard mode.
+        for key in policy.SQL_IDS:
+            assert steps[key]["outcome"] == ("success" if mode == "full" else "skipped")
+        assert steps["reduced"]["outcome"] == ("success" if mode == "standard" else "skipped")
+
+
+@pytest.mark.parametrize("job", ["tests", "verify"])
+def test_gate_rejects_a_missing_extra_failed_or_wrongly_evidenced_step(job):
+    good = standard_outcomes(job, "standard")
+    for key in good:
+        missing = {name: value for name, value in good.items() if name != key}
+        with pytest.raises(ValueError, match="step inventory incomplete"):
+            policy.gate(job, "standard", missing)
+        for field in ("outcome", "conclusion"):
+            for wrong in ("failure", "cancelled", "unknown",
+                          "success" if good[key][field] == "skipped" else "skipped"):
+                changed = deepcopy(good)
+                changed[key][field] = wrong
+                with pytest.raises(ValueError, match="step evidence:" + key):
+                    policy.gate(job, "standard", changed)
+    with pytest.raises(ValueError, match="step inventory incomplete"):
+        policy.gate(job, "standard", {**good, "unreviewed_step": good["policy"]})
+
+
+def test_gate_rejects_a_mode_the_policy_does_not_define():
+    for job in ("tests", "verify"):
+        for mode in ("targeted", "docs", "", None):
+            with pytest.raises(ValueError, match="unknown standard route"):
+                policy.gate(job, mode, standard_outcomes(job, "standard"))
+
+
+def test_gate_rejects_evidence_from_the_other_mode_for_the_postgresql_job():
+    # Only the tests job differs between standard and full, so only there can the gate
+    # tell the modes apart: full evidence must not pass as standard, nor the reverse.
+    with pytest.raises(ValueError, match="step evidence:original_5"):
+        policy.gate("tests", "standard", standard_outcomes("tests", "full"))
+    with pytest.raises(ValueError, match="step evidence:original_5"):
+        policy.gate("tests", "full", standard_outcomes("tests", "standard"))
+    unreduced = standard_outcomes("tests", "full")
+    unreduced["reduced"] = {"outcome": "success", "conclusion": "success"}
+    with pytest.raises(ValueError, match="step evidence:reduced"):
+        policy.gate("tests", "full", unreduced)
