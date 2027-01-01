@@ -77,6 +77,13 @@ UTI_NEW_ISINS = {
     154869: ("REGULAR", "IDCW", "INF789F1AI33", "UTI FINANCIAL SERVICES DEBT FUND"),
 }
 
+# The 1 Jan 2027 feed labels schemes it had published without a plan or an
+# option. Unknown becoming known completes an identity; it does not change it,
+# provided the code, the issuer and both ISIN slots are exactly what was
+# committed. Only these explicit labels count, so a novel value stays a change.
+LABELLED_PLANS = frozenset({"REGULAR", "DIRECT"})
+LABELLED_OPTIONS = frozenset({"GROWTH", "IDCW", "DIVIDEND", "BONUS"})
+
 
 @dataclass(frozen=True)
 class Variant:
@@ -222,6 +229,8 @@ def _identifiers_continue(
 ) -> bool:
     if _documented_2026_transition(old, new):
         return True
+    if _label_completed(old, new):
+        return True
     if (old.code, old.issuer, old.plan) != (new.code, new.issuer, new.plan):
         # No disposition covers an issuer or plan change.
         return False
@@ -239,6 +248,17 @@ def _identifiers_continue(
     return (old.issuer == "Sundaram Mutual Fund" and old.plan == plan and old.option == "IDCW"
             and old.key == new.key == "SUNDARAM INCOME PLUS ARBITRAGE ACTIVE FOF"
             and old.isins == (payout, None) and new.isins == (payout, reinvestment))
+
+
+def _label_completed(old: Variant, new: Variant) -> bool:
+    """AMFI later labels a scheme it had published without a plan or an option.
+
+    An issuer, an ISIN slot or an already explicit plan makes it a change like
+    any other. Empty ISIN slots must match too: a filled slot is not a label.
+    """
+    return (old.code == new.code and old.issuer == new.issuer and old.isins == new.isins
+            and old.plan == "UNLABELLED" and old.option == "UNKNOWN"
+            and new.plan in LABELLED_PLANS and new.option in LABELLED_OPTIONS)
 
 
 def _documented_2026_transition(old: Variant, new: Variant) -> bool:
