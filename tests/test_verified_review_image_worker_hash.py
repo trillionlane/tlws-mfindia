@@ -135,4 +135,3 @@ def test_workflow_matches_the_release_packager_pin():
     from prepare_fl03_release import BUILD_WORKFLOW_SHA256
 
     assert hashlib.sha256(WORKFLOW.read_bytes()).hexdigest() == BUILD_WORKFLOW_SHA256
-

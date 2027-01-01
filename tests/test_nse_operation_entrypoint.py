@@ -666,4 +666,3 @@ def test_existing_workflow_admission_precedes_current_nse_route():
         *[p.relative_to(ROOT).as_posix() for p in (ROOT / "scripts/nse_ops").iterdir()],
     ]
     assert risk.classify(paths) == "full"
-

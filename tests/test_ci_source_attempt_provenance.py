@@ -236,4 +236,3 @@ def test_complete_current_bundle_is_fresh_and_deterministic_per_actual_attempt(m
                  for line in packets.pair(values[profile], profile, identity=identity,
                                           bundle=expected)]
         assert packets.extract_bundle(lines, expected_git=GIT, bundle=expected) == values
-

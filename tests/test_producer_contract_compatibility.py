@@ -108,4 +108,3 @@ def test_native_validator_and_format_checker_remain_dev_only():
     assert not any(item.startswith(("jsonschema", "rfc3339-validator")) for item in project["dependencies"])
     assert "jsonschema>=4.23,<5" in project["optional-dependencies"]["dev"]
     assert "rfc3339-validator>=0.1.4,<0.2" in project["optional-dependencies"]["dev"]
-

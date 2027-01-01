@@ -109,4 +109,3 @@ def test_new_admission_checks_every_binding_independently():
             pdf_security_v4.admit_extraction(
                 changed, dependency=pdf_security_v4.dependency_contract(),
                 engine_hash="e" * 64, policy_hash="p" * 64)
-

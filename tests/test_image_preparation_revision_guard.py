@@ -205,4 +205,3 @@ def test_guards_execute_before_checkout_tooling_auth_and_image_side_effects():
     }
     assert inputs["verify_run_id"]["required"] == "true"
     assert inputs["verify_run_attempt"]["required"] == "true"
-

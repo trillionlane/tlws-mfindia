@@ -297,4 +297,3 @@ def test_runtime_dependency_workflow_and_unknown_changes_remain_full_coverage():
                     ["uv.lock"], [".github/workflows/deploy-dev.yml"],
                     ["scripts/release_admission.py"], ["unknown/new.file"]):
         assert policy.classify(changed) == "full"
-

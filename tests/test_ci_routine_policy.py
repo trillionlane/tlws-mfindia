@@ -272,4 +272,3 @@ def test_ignored_worktree_executable_mode_cannot_get_routine_profile(repository)
     (root / SOURCE).chmod(0o755)
     assert git_at(root, "status", "--porcelain") == ""
     assert policy.plan("pull_request", pr_event(base, head), head, root=root)["mode"] == "full"
-

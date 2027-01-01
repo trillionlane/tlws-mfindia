@@ -332,4 +332,3 @@ def test_exact_dsn_rejects_libpq_overrides_without_connection(option):
     )
     with pytest.raises(ValueError):
         worker().connection_arguments(dsn)
-

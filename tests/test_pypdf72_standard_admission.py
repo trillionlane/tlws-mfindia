@@ -56,4 +56,3 @@ def test_ambiguous_or_misplaced_current_smoke(change):
         job["steps"].append(extra)
     with pytest.raises(ValueError):
         policy.require_standard_jobs(data)
-
