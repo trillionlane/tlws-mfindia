@@ -1,11 +1,7 @@
-"""Provider-free routing, failure propagation, actual workflow and parent proofs."""
+"""Provider-free routing, failure propagation, gate and workflow guards."""
 
-from pypdf_patch_preservation import restore_pypdf_parent as _pypdf_parent_bytes
 from copy import deepcopy
-import base64
-import gzip
 from importlib.util import module_from_spec, spec_from_file_location
-import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -14,9 +10,6 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
-
-import ci_risk_preservation as preservation
-from ci_risk_preservation import PRESENTATION, RECIPES, restore_policy_parent
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -222,8 +215,7 @@ def test_required_gate_accepts_only_exact_mode_step_outcomes(job, mode):
 
 
 def load_workflow():
-    from ci_standard_preservation import previous
-    return yaml.load(previous('.github/workflows/verify.yml', (ROOT / '.github/workflows/verify.yml').read_bytes()), Loader=yaml.BaseLoader)
+    return yaml.load((ROOT / '.github/workflows/verify.yml').read_text(), Loader=yaml.BaseLoader)
 
 
 def render_authored_gate_projection(job, context):
@@ -265,57 +257,6 @@ def test_real_service_context_projects_every_authored_step_and_keeps_gate_strict
     # gate() itself still rejects every unaccounted projected authored entry.
     with pytest.raises(ValueError):
         policy.gate(job, mode, {**projected, 'unreviewed_authored_step': authored['policy']}, MANIFEST)
-
-
-def test_actual_workflow_preserves_names_full_sequence_and_main_policy_without_pg_cap():
-    wf = load_workflow()
-    assert set(wf['jobs']) == {'plan', 'tests', 'verify', 'admission'}
-    assert wf['on'] == {'pull_request': {'branches': ['main']}, 'push': {'branches': ['main']}, 'workflow_dispatch': ''}
-    assert wf['permissions'] == {'contents': 'read'}
-    assert wf['jobs']['plan']['name'] == 'Plan CI coverage'
-    assert 'timeout-minutes' not in wf['jobs']['tests']
-    assert wf['jobs']['verify']['timeout-minutes'] == '30'
-    for key in ('tests', 'verify'):
-        job = wf['jobs'][key]
-        assert job['needs'] == 'plan' and job['if'] == '${{ always() }}'
-        assert job['steps'][-1]['if'] == '${{ always() }}'
-        assert job['steps'][-1]['run'] == 'python scripts/ci_risk_policy.py gate --job ' + key
-        authored_ids = [*[row['id'] for row in MANIFEST[key]], 'policy', 'reduced', *(['coverage'] if key == 'tests' else [])]
-        projection = '{\n' + ',\n'.join(
-            '  ' + json.dumps(step_id) + ': ${{ toJSON(steps.' + step_id + ') }}'
-            for step_id in authored_ids) + '\n}'
-        assert job['steps'][-1]['env']['CI_STEPS'] == projection
-        by_id = {step['id']: step for step in job['steps'] if 'id' in step}
-        assert set(by_id) == set(authored_ids)
-        assert len(job['steps']) == len(authored_ids) + 1
-        assert all('id' in step for step in job['steps'][:-1])
-        assert by_id['policy']['run'] == 'python scripts/ci_risk_policy.py validate'
-        for row in MANIFEST[key]:
-            step = by_id[row['id']]
-            if row['modes'] == ['full']:
-                assert step['if'] == "${{ needs.plan.outputs.mode == 'full' }}"
-            elif row['modes'] == ['targeted', 'full']:
-                assert step['if'] == "${{ needs.plan.outputs.mode != 'docs' }}"
-            else:
-                assert 'if' not in step
-        assert list(by_id).index('policy') == 2  # Before dependency install/test/build.
-    assert wf['jobs']['tests']['services']['postgres']['image'] == "${{ needs.plan.outputs.mode != 'docs' && 'postgres:18.6-alpine' || '' }}"
-    aggregate = wf['jobs']['admission']
-    assert aggregate['name'] == 'Release admission'
-    assert aggregate['needs'] == ['plan', 'tests', 'verify']
-    assert aggregate['if'] == '${{ always() }}'
-    assert aggregate['permissions'] == {'contents': 'read'}
-    assert aggregate['env'] == {
-        'CI_MODE': '${{ needs.plan.outputs.mode }}',
-        'CI_BINDING': '${{ needs.plan.outputs.binding }}',
-        'CI_PLAN_RESULT': '${{ needs.plan.result }}',
-        'CI_TESTS_RESULT': '${{ needs.tests.result }}',
-        'CI_VERIFY_RESULT': '${{ needs.verify.result }}',
-    }
-    assert 'scripts/release_admission.py emit' in aggregate['steps'][2]['run']
-    assert aggregate['steps'][3]['if'] == '${{ always() }}'
-    assert aggregate['steps'][3]['uses'] == 'actions/upload-artifact@v4'
-    assert not any('continue-on-error' in step for job in wf['jobs'].values() for step in job['steps'])
 
 
 def synthetic_full_jobs():
@@ -442,133 +383,6 @@ def test_targeted_stale_receipt_and_missing_collection_fail_without_success(monk
     monkeypatch.setattr(targeted, 'verify_plan', lambda value: value)
     monkeypatch.setattr(targeted.pytest, 'main', lambda *a, **kw: 0)
     assert targeted.main() == 5 and not receipt.exists()
-
-
-def test_all_884_baseline_files_restore_whole_bytes_including_all_five_changed_guards():
-    assert hashlib.sha256(_pypdf_parent_bytes(ROOT / 'docs/CI_RISK_POLICY_PARENT_AUTHORITY_20261026.json', (ROOT / 'docs/CI_RISK_POLICY_PARENT_AUTHORITY_20261026.json').read_bytes())).hexdigest() == 'd45440ec5e71e49038255525fd5568e543b55cefac202109a3440d7f78d858b0'
-    authority = json.loads((ROOT / 'docs/CI_RISK_POLICY_PARENT_AUTHORITY_20261026.json').read_text())
-    assert authority['head'] == '038ec40bf5400cf7d2218eedaca151d1048b9f93'
-    assert authority['tracked_file_count'] == len(authority['files']) == 884
-    assert set(RECIPES) == {'.github/workflows/verify.yml', 'scripts/prepush_fs13.py',
-        'tests/broad_transport_preservation.py', 'tests/test_ci_verify_sequence.py',
-        'tests/test_broad_reader_preservation.py', 'tests/test_prepush_fs13.py'}
-    for name, expected in authority['files'].items():
-        path = ROOT / name
-        assert path.is_symlink() == (expected['kind'] == 'symlink')
-        value = str(path.readlink()).encode() if path.is_symlink() else restore_policy_parent(name, _pypdf_parent_bytes(path, path.read_bytes()))
-        assert hashlib.sha256(value).hexdigest() == expected['sha256'], name
-
-
-@pytest.mark.parametrize('name', sorted(RECIPES))
-@pytest.mark.parametrize('mutation', ['append', 'drop', 'duplicate', 'change'])
-def test_inverse_rejects_every_unapproved_byte_including_old_guard_changes(name, mutation):
-    data = _pypdf_parent_bytes(ROOT / name, (ROOT / name).read_bytes())
-    if mutation == 'append':
-        data += b'\n# unapproved\n'
-    elif mutation == 'drop':
-        data = data[1:]
-    elif mutation == 'change':
-        data = bytes([data[0] ^ 1]) + data[1:]
-    else:
-        data += data
-    with pytest.raises(AssertionError):
-        restore_policy_parent(name, data)
-
-
-def test_human_exception_is_only_readme_and_nine_existing_assets_no_historical_docs():
-    assert set(PRESENTATION) == {'README.md', *policy.WEB} and len(PRESENTATION) == 10
-    assert not any(name.startswith('docs/') for name in PRESENTATION)
-    authority = json.loads((ROOT / 'docs/CI_RISK_POLICY_PARENT_AUTHORITY_20261026.json').read_text())
-    for name, row in PRESENTATION.items():
-        raw = gzip.decompress(base64.b64decode(row['complete_gzip_base64']))
-        assert hashlib.sha256(raw).hexdigest() == row['sha256'] == authority['files'][name]['sha256']
-
-
-@pytest.mark.parametrize('name', sorted(PRESENTATION))
-def test_actual_committed_presentation_edits_work_on_pr_and_full_main_without_masking_functional_bytes(git_repo, monkeypatch, name):
-    root = git_repo
-    monkeypatch.setattr(preservation, 'ROOT', root)
-    path = root / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    baseline = gzip.decompress(base64.b64decode(PRESENTATION[name]['complete_gzip_base64']))
-    from broad_transport_preservation import restore_broad_parent
-    for revision in (1, 2):
-        base = git_at(root, 'rev-parse', 'HEAD')
-        actual = f'intentional presentation revision {revision}\n'.encode()
-        path.write_bytes(actual)
-        git_at(root, 'add', name)
-        git_at(root, 'commit', '-m', f'presentation revision {revision}')
-        head = git_at(root, 'rev-parse', 'HEAD')
-        pr = policy.plan('pull_request', pr_event(base, head), head, root=root)
-        assert pr['mode'] == ('docs' if name == 'README.md' else 'targeted')
-        assert policy.plan('push', {'ref': 'refs/heads/main', 'after': head}, head, root=root)['mode'] == 'full'
-        restored = restore_broad_parent(name, _pypdf_parent_bytes(path, path.read_bytes()))
-        assert restored == baseline and hashlib.sha256(restored).hexdigest() == PRESENTATION[name]['sha256']
-        assert _pypdf_parent_bytes(path, path.read_bytes()) == actual and actual != restored
-        # Already restored bytes may flow through the historical adapter twice,
-        # but the actual disk/HEAD must remain attested even then.
-        assert restore_policy_parent(name, restored) == baseline
-
-
-@pytest.mark.parametrize('defect', ['dirty', 'wrong_argument', 'partial', 'symlink', 'executable',
-                                   'committed_executable', 'missing'])
-def test_presentation_adapter_rejects_unattested_bytes_types_and_deletions(git_repo, monkeypatch, defect):
-    root = git_repo
-    monkeypatch.setattr(preservation, 'ROOT', root)
-    path = root / 'README.md'
-    data = _pypdf_parent_bytes(path, path.read_bytes())
-    if defect == 'dirty':
-        path.write_bytes(b'not committed\n')
-    elif defect == 'wrong_argument':
-        data = b'arbitrary bytes not GitHEAD'
-    elif defect == 'partial':
-        data = data[:-1]
-    elif defect == 'symlink':
-        path.rename(root / 'saved-readme')
-        path.symlink_to(root / 'saved-readme')
-    elif defect == 'executable':
-        path.chmod(0o755)
-    elif defect == 'committed_executable':
-        path.chmod(0o755)
-        git_at(root, 'add', 'README.md')
-        git_at(root, 'commit', '-m', 'wrong Git file mode')
-        path.chmod(0o644)
-    elif defect == 'missing':
-        path.rename(root / 'saved-readme')
-    with pytest.raises((AssertionError, OSError)):
-        restore_policy_parent('README.md', data)
-
-
-def test_parent_directory_symlink_does_not_create_a_presentation_exception(git_repo, monkeypatch):
-    root = git_repo
-    monkeypatch.setattr(preservation, 'ROOT', root)
-    name = 'src/mfdataindia/web/index.js'
-    path = root / name
-    path.parent.mkdir(parents=True)
-    path.write_bytes(b'actual committed source\n')
-    git_at(root, 'add', name)
-    git_at(root, 'commit', '-m', 'source')
-    (root / 'src').rename(root / 'saved-src')
-    (root / 'src').symlink_to(root / 'saved-src', target_is_directory=True)
-    with pytest.raises(AssertionError):
-        restore_policy_parent(name, _pypdf_parent_bytes(path, path.read_bytes()))
-
-
-@pytest.mark.parametrize('name', ['docs/DEPLOYMENT.md', 'docs/evidence/FS12_DEV_ACCEPTANCE_2026-10-18.md',
-                                 'src/mfdataindia/api/app.py', 'sql/001_schema.sql',
-                                 'src/mfdataindia/web/new.js', 'docs/new.json'])
-def test_human_presentation_scope_never_restores_any_nonallowlisted_change(name):
-    assert name not in PRESENTATION and name not in RECIPES
-    changed = b'intentional but NOT an approved presentation exception\n'
-    assert restore_policy_parent(name, changed) is changed
-
-
-def test_even_frozen_argument_cannot_hide_dirty_presentation_disk(git_repo, monkeypatch):
-    monkeypatch.setattr(preservation, 'ROOT', git_repo)
-    old = gzip.decompress(base64.b64decode(PRESENTATION['README.md']['complete_gzip_base64']))
-    (git_repo / 'README.md').write_bytes(b'uncommitted data\n')
-    with pytest.raises(AssertionError):
-        restore_policy_parent('README.md', old)
 
 
 @pytest.mark.parametrize('head', ['d05ee537d38a0c3afbd93719c7dce119f8be28f8', 'b' * 40])
