@@ -59,6 +59,32 @@ confirms both pairs. Only those exact additions are allowed, with the existing
 code, family key, issuer, plan, option and payout ISIN preserved. A conflicting
 value, removed ISIN or unverified addition still holds the catalogue.
 
+## Governed catalogue dispositions
+
+An identifier change the hardcoded exceptions do not name is released by data,
+not by another code change. With the MFData owner connection, read the current
+holds against the live feed, review them, then record the approved transitions:
+
+    python scripts/refresh_daily_v2.py --list-holds
+    python scripts/refresh_daily_v2.py --record-dispositions dispositions.json
+
+`--list-holds` is read-only and always exits 0. Each `IDENTIFIERS_CHANGED` code
+shows its committed and incoming option and ISINs, `option_changed`, the change
+`pattern` (`PAYOUT_SLOT_FILLED`, `REINVEST_SLOT_FILLED`, `ISIN_REPLACED`,
+`LABEL_ONLY`, `OTHER`) and `disposition_exists`. `other_holds` lists every other
+hold, none of which a disposition can release.
+
+The file is a JSON list of `amfi_scheme_code`, `old_option`, `old_isins`,
+`new_option`, `new_isins` (two ISINs or `null` for an empty slot), `reason`,
+`evidence` and `approved_by`. Every row must equal a current
+`IDENTIFIERS_CHANGED` hold exactly, or the whole file is rejected and nothing is
+written. A recorded transition releases only that code, and only while issuer and
+plan are unchanged; any other difference still holds. Once recorded, the code's
+verified NAV prices flow and the next catalogue commit lists it as
+`dispositions_applied` in the fetch receipt. The optional table is created by
+`--install`; until a row exists the refresh is unchanged, and deleting the rows
+or dropping the table makes the release inert again.
+
 ## Independent freshness
 
 The v2 job validates the official NAVAll feed once. It first commits prices
