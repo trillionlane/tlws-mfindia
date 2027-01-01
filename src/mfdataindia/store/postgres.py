@@ -858,6 +858,7 @@ class PostgresStore:
         rows: Iterator[Sequence[Any]],
         *,
         replace_source: Optional[str] = None,
+        except_codes: Sequence[int] = (),
     ) -> LoadResult:
         """Append mf.quality_flags rows.
 
@@ -866,6 +867,9 @@ class PostgresStore:
         ``replace_source`` is given, that source's previously open flags are
         cleared first, which makes a repeated ingest idempotent while leaving
         manually-resolved history intact.
+
+        ``except_codes`` are spared by that clearing: a partial publication that
+        leaves a code's catalogue rows frozen leaves its open flags with them.
         """
         res = LoadResult(target="quality_flags")
         materialised = [tuple(r) for r in rows]
@@ -873,12 +877,14 @@ class PostgresStore:
 
         with self.transaction() as conn, conn.cursor() as cur:
             if replace_source:
+                # A flag without a scheme code is cleared as it always was.
                 cur.execute(
                     """
                     DELETE FROM mf.quality_flags
                     WHERE source = %s AND resolved_at IS NULL
+                      AND (amfi_scheme_code IS NULL OR amfi_scheme_code <> ALL(%s))
                     """,
-                    (replace_source,),
+                    (replace_source, sorted(except_codes)),
                 )
                 res.unchanged = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
             if not materialised:

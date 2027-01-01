@@ -411,3 +411,61 @@ def rebuild(conn) -> None:
     """).fetchone()
     if bad["failed"]:
         raise RuntimeError("fund family identity integrity check failed")
+
+
+#: Holds that name a scheme code. Each freezes that code alone; every other
+#: hold names a family, which cannot be split per code.
+CODE_HOLD_REASONS = frozenset({
+    "IDENTIFIERS_CHANGED", "MEMBERSHIP_UNRESOLVED", "SOURCE_CODE_CONFLICT",
+})
+
+
+def freeze_partition(
+    holds: tuple[tuple[str, str], ...],
+) -> tuple[frozenset[int], tuple[tuple[str, str], ...]]:
+    """Split a resolution's holds into the codes to freeze and the ones that block.
+
+    Returns ``(frozen codes, ())`` when every hold names a code, so the rest of
+    the catalogue may publish around them, and ``(frozenset(), holds)`` when any
+    hold names a family, so nothing publishes.
+    """
+    if all(reason in CODE_HOLD_REASONS for _, reason in holds):
+        return frozenset(int(key) for key, _ in holds), ()
+    return frozenset(), holds
+
+
+def frozen_rows_fingerprint(conn, codes) -> str:
+    """Digest every committed row a frozen code owns, minus the presence column.
+
+    ``last_seen_in_source`` records that the feed still lists the scheme, and a
+    frozen code is listed; everything else has to come out byte-identical from
+    a publication that froze it.
+    """
+    codes = sorted(codes)
+    if not codes:
+        return ""
+    row = conn.execute("""
+        SELECT md5(string_agg(frozen.payload::text, '|' ORDER BY frozen.relation,
+                              frozen.payload::text)) AS digest
+        FROM (
+            SELECT 1 AS relation, to_jsonb(f) - 'last_seen_in_source' AS payload
+                FROM mf.funds f WHERE amfi_scheme_code = ANY(%s)
+            UNION ALL
+            SELECT 2 AS relation, to_jsonb(v) AS payload
+                FROM mf.fund_variants v WHERE amfi_scheme_code = ANY(%s)
+            UNION ALL
+            SELECT 3 AS relation, to_jsonb(b) AS payload
+                FROM mf_identity.variant_families b WHERE amfi_scheme_code = ANY(%s)
+        ) frozen
+    """, (codes, codes, codes)).fetchone()
+    return row["digest"] or ""
+
+
+def mark_present(conn, codes, as_of) -> None:
+    """Record that the feed still lists each frozen code, and nothing else about it."""
+    codes = sorted(codes)
+    if codes:
+        conn.execute("""
+            UPDATE mf.funds SET last_seen_in_source = GREATEST(last_seen_in_source, %s)
+            WHERE amfi_scheme_code = ANY(%s)
+        """, (as_of, codes))

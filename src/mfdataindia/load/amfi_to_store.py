@@ -417,12 +417,16 @@ def load_parsed_amfi(
     include_nav: bool = True,
     include_variants: bool = True,
     include_flags: bool = True,
+    hold_codes: Sequence[int] = (),
 ) -> dict[str, Any]:
     """Load parsed AMFI schemes into a :class:`PostgresStore`, in dependency order.
 
     AMCs first (funds carry a NOT NULL FK), then funds, then NAV, then variants,
     then quality flags. Each step is its own transaction, so a later failure
     leaves earlier steps committed and the run can be resumed.
+
+    ``hold_codes`` are not loaded; they are only left out of the flag clearing,
+    so a partial publication keeps their open flags with their frozen rows.
     """
     results: dict[str, Any] = {}
     results["amcs"] = store.load_amcs(amc_names(schemes)).as_dict()
@@ -435,6 +439,6 @@ def load_parsed_amfi(
         results["variants"] = load_variants(store, schemes).as_dict()
     if include_flags:
         results["flags"] = store.record_flags(
-            quality_flag_rows(schemes), replace_source="AMFI"
+            quality_flag_rows(schemes), replace_source="AMFI", except_codes=hold_codes
         ).as_dict()
     return results
