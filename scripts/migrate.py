@@ -13,7 +13,23 @@ sys.path.insert(0, str(ROOT / "src"))
 from mfdataindia.store.dsn import DsnError, describe_dsn, resolve_dsn  # noqa: E402
 from mfdataindia.store.postgres import PostgresStore  # noqa: E402
 from mfdataindia.audit import nav_integrity  # noqa: E402
-from mfdataindia.jobs.nav_calculations import recompute  # noqa: E402
+from mfdataindia.jobs.nav_calculations import any_observed, recompute_stale  # noqa: E402
+
+
+def stale_assessments(conn) -> list[int]:
+    """Codes whose quality assessment is missing or behind the current summary.
+
+    Small tables only; whether a code has any NAV is probed separately, one
+    code at a time, by the caller.
+    """
+    return [row["amfi_scheme_code"] for row in conn.execute(
+        "SELECT r.amfi_scheme_code FROM mf.nav_source_revisions r "
+        "LEFT JOIN mf.nav_quality_assessments q USING(amfi_scheme_code) "
+        "CROSS JOIN mf.dataset_summary ds WHERE ds.singleton AND "
+        "(q.assessed_source_revision IS DISTINCT FROM r.revision "
+        "OR q.assessed_dataset_version IS DISTINCT FROM ds.dataset_version "
+        "OR q.methodology_version IS DISTINCT FROM %s) ORDER BY 1",
+        (nav_integrity.METHODOLOGY_VERSION,))]
 
 
 def main() -> int:
@@ -35,23 +51,13 @@ def main() -> int:
 
             acquire_nav_data_operation_lock(conn)
             conn.execute("SET LOCAL statement_timeout = '120s'")
-            codes = [r['amfi_scheme_code'] for r in conn.execute(
-                "SELECT r.amfi_scheme_code FROM mf.nav_source_revisions r "
-                "LEFT JOIN mf.nav_calculations c USING(amfi_scheme_code) "
-                "WHERE (c.amfi_scheme_code IS NULL OR c.source_revision<>r.revision OR c.methodology_version<>'1') "
-                "AND EXISTS(SELECT 1 FROM mf.nav_history n WHERE n.amfi_scheme_code=r.amfi_scheme_code) "
-                "ORDER BY r.amfi_scheme_code"
-            ).fetchall()]
-            if codes:
-                recompute(conn, codes)
-            missing_quality = conn.execute(
-                "SELECT 1 FROM mf.nav_source_revisions r LEFT JOIN mf.nav_quality_assessments q USING(amfi_scheme_code) "
-                "CROSS JOIN mf.dataset_summary ds WHERE ds.singleton AND EXISTS "
-                "(SELECT 1 FROM mf.nav_history n WHERE n.amfi_scheme_code=r.amfi_scheme_code) AND "
-                "(q.assessed_source_revision IS DISTINCT FROM r.revision OR q.assessed_dataset_version IS DISTINCT FROM ds.dataset_version "
-                "OR q.methodology_version IS DISTINCT FROM '1') LIMIT 1"
-            ).fetchone()
-            if missing_quality:
+            # Neither check joins or EXISTS-joins mf.nav_history. The planner
+            # flattens either into an aggregate over every partition, a scan of
+            # the whole NAV table, which exceeded this timeout on a deploy with
+            # nothing stale to find. Each stale code is probed on its key instead,
+            # and with nothing stale the NAV table is not read at all.
+            codes = recompute_stale(conn)
+            if any_observed(conn, stale_assessments(conn)):
                 nav_integrity.assess(conn, verify_current=True)
         logging.info("versioned calculation baseline ready; recomputed %d funds", len(codes))
         # Current eligible enrollment is explicit trusted creator metadata.
