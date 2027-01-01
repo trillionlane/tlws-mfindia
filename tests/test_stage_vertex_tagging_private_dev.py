@@ -1,6 +1,7 @@
 """Provider-free fixed private staging and no-retry boundary tests."""
 
 import base64
+from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -171,6 +172,13 @@ class GCS:
 
 @pytest.fixture
 def synthetic(monkeypatch):
+    class HistoricalClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 30, tzinfo=timezone.utc).astimezone(tz)
+
+    # Fake private data/transport tests replay the original window, never renew it.
+    monkeypatch.setattr(stage, "datetime", HistoricalClock)
     raw = b"fixed synthetic private input"
     monkeypatch.setattr(stage, "SIZE", len(raw))
     monkeypatch.setattr(stage, "DIGEST", hashlib.sha256(raw).hexdigest())
@@ -424,3 +432,20 @@ def test_request_transport_rejects_other_gcs_paths(synthetic):
     with pytest.raises(ValueError, match="STAGE_URL_FORBIDDEN"):
         stage.request(GCS(synthetic), "fixed-token", "POST", stage.UPLOAD_URL + "/other",
                       params={"uploadType": "multipart", "ifGenerationMatch": "0"})
+
+
+@pytest.mark.parametrize("at", ["2027-01-01T00:00:00+00:00", "2027-01-01T00:00:01+00:00"])
+def test_expired_private_stage_stops_before_history_or_intent(tmp_path, monkeypatch, at):
+    class ExpiredClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.fromisoformat(at).astimezone(tz)
+
+    class NoHTTP:
+        def get(self, *args, **kwargs):
+            raise AssertionError("expired pilot must stop before history or upload")
+
+    monkeypatch.setattr(stage, "datetime", ExpiredClock)
+    with pytest.raises(ValueError, match="^PILOT_WINDOW_CLOSED$"):
+        stage.check_no_prior({"GH_TOKEN": "fixed-test-token"}, NoHTTP())
+    assert not list(tmp_path.iterdir())

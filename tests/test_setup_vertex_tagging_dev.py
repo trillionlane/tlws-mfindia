@@ -1,5 +1,6 @@
 """Provider-free fixed WIF setup and one-shot Job tests."""
 
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sys
@@ -439,7 +440,14 @@ def test_real_permission_transport_exact_urls_bodies_and_redacted_403(tmp_path, 
     assert "sensitive" not in (denied_root / "PERMISSION_OBSERVATION.json").read_text()
 
 
-def test_prior_fixed_create_artifact_blocks_repeat_before_wif():
+def test_prior_fixed_create_artifact_blocks_repeat_before_wif(monkeypatch):
+    class HistoricalClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 30, tzinfo=timezone.utc).astimezone(tz)
+
+    # Only the historical fake-HTTP history test enters the original window.
+    monkeypatch.setattr(setup, "datetime", HistoricalClock)
     class Raw:
         def __init__(self, value):
             self.value = setup.tagging.canonical(value)
@@ -494,3 +502,19 @@ def test_prior_fixed_create_artifact_blocks_repeat_before_wif():
                 }
             ),
         )
+
+
+@pytest.mark.parametrize("at", ["2027-01-01T00:00:00+00:00", "2027-01-01T00:00:01+00:00"])
+def test_expired_pilot_create_history_stops_before_http(monkeypatch, at):
+    class ExpiredClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.fromisoformat(at).astimezone(tz)
+
+    class NoHTTP:
+        def get(self, *args, **kwargs):
+            raise AssertionError("expired pilot must stop before history or auth")
+
+    monkeypatch.setattr(setup, "datetime", ExpiredClock)
+    with pytest.raises(setup.Stop, match="^PILOT_WINDOW_CLOSED$"):
+        setup.no_prior_create_intent({"GH_TOKEN": "fixed-test-token"}, NoHTTP())
