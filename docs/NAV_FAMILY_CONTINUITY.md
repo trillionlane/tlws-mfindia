@@ -28,7 +28,9 @@ committed daily counts and authenticated stats and NAV routes after application.
 ## Stable identity and automatic rename
 
 Install the optional schema using `scripts/refresh_daily_v2.py --install` with
-the existing MFData owner connection and the certified source. The additive
+the existing MFData owner connection and the certified source. From Cloud Run,
+that connection is the migrate job's, `tlws-mf-data-migrate-dev`; the command
+is under Governed catalogue dispositions. The additive
 migration seeds each scheme-to-family binding from the current consistent
 catalogue. The existing family UUID, canonical slug, tag associations, NAV
 history and public table shapes remain intact.
@@ -67,6 +69,28 @@ holds against the live feed, review them, then record the approved transitions:
 
     python scripts/refresh_daily_v2.py --list-holds
     python scripts/refresh_daily_v2.py --record-dispositions dispositions.json
+    python scripts/refresh_daily_v2.py --record-dispositions-json "$(cat dispositions.json)"
+
+`--record-dispositions` is for a host that has the DSN and a filesystem. From
+Cloud Run, `--install` and `--record-dispositions-json` must run from the
+migrate job `tlws-mf-data-migrate-dev`: it alone carries the owner DSN, and the
+refresh job's ingest DSN is refused by the owner check. A job's arguments can
+be overridden per execution but its filesystem cannot be populated, so from the
+job record with `--record-dispositions-json`:
+
+    gcloud run jobs execute tlws-mf-data-migrate-dev --region asia-south1 --project trillionlane-dev \
+      --args='^|^/app/scripts/refresh_daily_v2.py|--record-dispositions-json|<json>' --wait
+
+The script path comes first and replaces the job's standing argument,
+`/app/scripts/migrate.py`, because an override replaces the whole argument list
+and the job runs `python` with the script as its first argument. `^|^`
+declares `|` as the list delimiter in place of the comma, so the JSON's own
+commas pass through; the JSON must therefore contain no `|`, which a disposition
+row never does. `--install` and `--list-holds` run from the job the same way,
+and as their arguments contain no commas the plain form is enough:
+`--args=/app/scripts/refresh_daily_v2.py,--install` and
+`--args=/app/scripts/refresh_daily_v2.py,--list-holds`. `--list-holds` needs no
+owner connection.
 
 `--list-holds` is read-only and always exits 0. Each `IDENTIFIERS_CHANGED` code
 shows its committed and incoming option and ISINs, `option_changed`,

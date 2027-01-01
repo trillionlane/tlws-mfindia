@@ -174,15 +174,21 @@ def disposition_rows(rows):
     return parsed
 
 
-def record_dispositions(dsn, path):
-    """Insert reviewed dispositions that each release one current hold, or none at all."""
+def record_dispositions(dsn, source, *, inline=False):
+    """Insert reviewed dispositions that each release one current hold, or none at all.
+
+    ``source`` is a file path or, with ``inline``, the JSON document itself, for a runtime
+    whose filesystem cannot be populated. Either way it is parsed and validated before the
+    feed is fetched or the store is opened.
+    """
     try:
-        rows = json.loads(Path(path).read_text(encoding="utf-8"))
+        document = json.loads(source if inline else Path(source).read_text(encoding="utf-8"))
     except OSError as unreadable:
         raise Rejected("the disposition file could not be read") from unreadable
     except ValueError as invalid:
-        raise Rejected("the disposition file is not valid JSON") from invalid
-    rows = disposition_rows(rows)
+        raise Rejected(f"the disposition {'argument' if inline else 'file'} is not "
+                       "valid JSON") from invalid
+    rows = disposition_rows(document)
     fetch, schemes = live_feed()
     with PostgresStore(dsn, use_copy=True) as store:
         require_owner(store, "recording catalogue dispositions")
@@ -232,6 +238,9 @@ def main(argv=None):
     mode.add_argument("--record-dispositions", metavar="FILE",
                       help="Record reviewed option and ISIN transitions that each release one "
                            "current hold")
+    mode.add_argument("--record-dispositions-json", metavar="JSON",
+                      help="The same, with the document given inline, for a runtime whose "
+                           "filesystem cannot be populated")
     mode.add_argument("--install", action="store_true", help="Install the optional family identity schema")
     opts = parser.parse_args(argv)
     dsn = resolve_dsn(None, purpose="the governed AMFI continuity refresh")
@@ -245,9 +254,15 @@ def main(argv=None):
     if opts.list_holds:
         print(json.dumps(list_holds(dsn), default=str, sort_keys=True))
         return 0
-    if opts.record_dispositions:
+    # Either disposition mode takes this one path; only where the document comes from differs.
+    # Tested with `is not None` so an empty argument is refused here, not left to fall through
+    # to the daily refresh.
+    if opts.record_dispositions is not None or opts.record_dispositions_json is not None:
+        inline = opts.record_dispositions_json is not None
         try:
-            result = record_dispositions(dsn, opts.record_dispositions)
+            result = record_dispositions(
+                dsn, opts.record_dispositions_json if inline else opts.record_dispositions,
+                inline=inline)
         except Rejected as rejected:
             print(json.dumps({"state": "REJECTED", "reason": str(rejected), "recorded": []},
                              sort_keys=True))
