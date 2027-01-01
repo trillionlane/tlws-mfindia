@@ -71,8 +71,10 @@ def test_disposition_releases_exactly_its_transition():
 @pytest.mark.parametrize("other", [
     {"isins": ("INF680P01699", "INF680P01703")},  # a different ISIN in the filled slot
     {"isins": ("INF680P01687", "INF680P01799")},  # the approved payout; reinvestment replaced
-    {"isins": (None, "INF680P01703")},  # only the option label moved; the slot is still empty
     {"option": "GROWTH"},  # a different incoming option
+    # Not here: only the option label moving, slot still empty. An unknown option
+    # AMFI later names completes the identity by rule (D9); see
+    # test_family_continuity_label_completion.py.
 ])
 def test_same_code_with_a_different_incoming_transition_still_holds(other):
     assert held(154728, [incoming(154728, **other)], RELEASES).holds == (
@@ -100,12 +102,12 @@ def test_changed_option_needs_its_recorded_transition():
         ("154728", "IDENTIFIERS_CHANGED"),)
     # (c4) with the recorded option transition it is released
     assert held(154728, [incoming(154728)], RELEASES) == family.Resolution((), ())
-    # An option-only change is likewise released only by its exact recorded pair
+    # An option AMFI names where the committed one was unknown completes the identity by
+    # rule (D9): with the recorded pair or without it, there is no hold to release.
     label = ("IDCW", (None, "INF680P01703"))
     recorded = {154728: {("UNKNOWN", "IDCW", label[1], label[1])}}
     assert held(154728, [incoming(154728, option="IDCW", isins=label[1])], recorded).holds == ()
-    assert held(154728, [incoming(154728, option="IDCW", isins=label[1])]).holds == (
-        ("154728", "IDENTIFIERS_CHANGED"),)
+    assert held(154728, [incoming(154728, option="IDCW", isins=label[1])]).holds == ()
 
 
 def test_matches_honours_dispositions_so_an_approved_transition_does_not_block_a_rename():
@@ -260,10 +262,11 @@ FEED = "\n".join([
 HASH = "c" * 64
 FETCH = FetchResult("https://portal.amfiindia.com/spages/NAVAll.txt", 200, FEED, HASH, len(FEED),
                     datetime(2026, 12, 31, 15, tzinfo=timezone.utc), 0, "FIXTURE")
-# Everything a held code shows in --list-holds, as (code, option_changed, pattern).
+# Everything a held code shows in --list-holds, as (code, option_changed, pattern). 160002,
+# "Label Only Fund", is no longer listed: its committed option was unknown and AMFI named it
+# with the ISINs unchanged, which completes the identity by rule (D9).
 LISTING = [(147265, False, "PAYOUT_SLOT_FILLED"), (154726, False, "PAYOUT_SLOT_FILLED"),
-           (154728, True, "PAYOUT_SLOT_FILLED"), (160001, False, "ISIN_REPLACED"),
-           (160002, True, "LABEL_ONLY")]
+           (154728, True, "PAYOUT_SLOT_FILLED"), (160001, False, "ISIN_REPLACED")]
 
 
 def fund(code, issuer, plan, option, isins, key):
@@ -423,9 +426,12 @@ def test_list_holds_classifies_the_december_transitions_and_exits_zero(cli, monk
     assert database.inserts == []
     assert report["source_hash"] == HASH and date.fromisoformat(report["as_of"])
     assert report["other_holds"] == [["170000", "SOURCE_CODE_CONFLICT"]]
-    assert [h["releasable"] for h in report["holds"]] == [True] * 5
+    assert [h["releasable"] for h in report["holds"]] == [True] * 4
     assert [(h["code"], h["option_changed"], h["pattern"], h["disposition_exists"])
             for h in report["holds"]] == [(*entry, False) for entry in LISTING]
+    # The code whose option AMFI named completes by rule and needs no disposition, so the
+    # operator is not asked for one.
+    assert 160002 not in [h["code"] for h in report["holds"]]
     regular = report["holds"][2]
     assert regular["committed"] == {
         "issuer": "Shriram Mutual Fund", "plan": "REGULAR", "option": "UNKNOWN",
@@ -444,8 +450,7 @@ def test_list_holds_marks_recorded_dispositions_and_survives_the_absent_schema(c
         database = Database(committed_funds(), recorded_rows=rows, installed=installed)
         report, _ = listing(module, monkeypatch, capsys, database)
         assert [(h["code"], h["disposition_exists"]) for h in report["holds"]] == [
-            (147265, False), (154726, False), (154728, installed), (160001, False),
-            (160002, False)]
+            (147265, False), (154726, False), (154728, installed), (160001, False)]
 
 
 def test_record_dispositions_rejects_a_file_that_misses_a_current_hold_and_writes_nothing(
@@ -496,7 +501,7 @@ def test_record_dispositions_refuses_a_row_the_resolver_could_never_release(cli,
         "Other Mutual Fund")
     database = Database(funds)
     report, _ = listing(module, monkeypatch, capsys, database)
-    assert [h["releasable"] for h in report["holds"]] == [True, True, False, True, True]
+    assert [h["releasable"] for h in report["holds"]] == [True, True, False, True]
     monkeypatch.setattr(module, "PostgresStore", lambda dsn, **options: database)
     path = tmp_path / "dispositions.json"
     path.write_text(json.dumps(dispositions(147265, 154728)))

@@ -104,13 +104,14 @@ LABELLED = {
 }
 #: The plans two of them were committed with. Every other row is UNLABELLED/UNKNOWN.
 COMMITTED_PLANS = {154625: "DIRECT", 153811: "DIRECT"}
-#: The four that are not completions, and why the rule leaves each one held.
+#: The three that are not completions, and why the rule leaves each one held.
 NOT_COMPLETIONS = {
-    149412: "the plan is still unknown: an option-only transition",
-    149414: "the plan is still unknown: an option-only transition",
-    154625: "the plan was already explicit: an option-only transition",
+    149412: "the plan is still unknown: an option on an unlabelled plan",
+    149414: "the plan is still unknown: an option on an unlabelled plan",
     153811: "the feed lost the plan label: a regression",
 }
+#: The one completion whose plan was already explicit: DIRECT/UNKNOWN -> DIRECT/GROWTH.
+EXPLICIT_PLAN = 154625
 # code: issuer, name, ISINs, committed (plan, option), incoming (plan, option)
 LISTED = {
     code: (issuer, name, isins, (COMMITTED_PLANS.get(code, "UNLABELLED"), "UNKNOWN"),
@@ -173,15 +174,32 @@ def test_an_explicit_plan_that_changes_still_holds():
     assert resolves([old], [incoming(PGIM)])[2].holds == ((str(PGIM), "IDENTIFIERS_CHANGED"),)
 
 
-def test_only_an_unlabelled_plan_with_an_unknown_option_can_complete():
+def test_an_option_already_known_cannot_complete():
     issuer, name, isins, _, (plan, option) = LISTED[PGIM]
-    # A plan already explicit: the option arriving is a change the rules do not cover.
-    explicit = row(PGIM, issuer, plan, "UNKNOWN", isins, name)
-    assert resolves([explicit], [incoming(PGIM)])[2].holds == (
-        (str(PGIM), "IDENTIFIERS_CHANGED"),)
-    # An option already known: the plan arriving likewise.
+    # An option already known: the plan arriving is a change the rules do not cover.
     known = row(PGIM, issuer, "UNLABELLED", option, isins, name)
     assert resolves([known], [incoming(PGIM)])[2].holds == ((str(PGIM), "IDENTIFIERS_CHANGED"),)
+
+
+def test_an_option_arriving_on_an_explicit_plan_completes_and_needs_no_disposition(monkeypatch):
+    # The same completion from the other direction: 154625 was committed DIRECT
+    # with no option, and the feed names the option and changes nothing else.
+    old, new = committed(EXPLICIT_PLAN), incoming(EXPLICIT_PLAN)
+    before, after, resolution = resolves([old], [new])
+    assert resolution == family.Resolution((), ())
+    assert (before[EXPLICIT_PLAN].plan, before[EXPLICIT_PLAN].option) == ("DIRECT", "UNKNOWN")
+    assert (after[EXPLICIT_PLAN].plan, after[EXPLICIT_PLAN].option) == ("DIRECT", "GROWTH")
+    assert family.matches(before[EXPLICIT_PLAN], after[EXPLICIT_PLAN])
+    assert not family.released_by_disposition(before[EXPLICIT_PLAN], after[EXPLICIT_PLAN], None)
+    # This rule alone releases it.
+    monkeypatch.setattr(family, "_label_completed", lambda old, new: False)
+    assert resolves([old], [new])[2].holds == ((str(EXPLICIT_PLAN), "IDENTIFIERS_CHANGED"),)
+
+
+def test_a_plan_already_explicit_must_stay_what_it_was():
+    # DIRECT -> REGULAR is a plan change even with identical ISINs and a named option.
+    old, new = committed(EXPLICIT_PLAN), incoming(EXPLICIT_PLAN, plan="REGULAR")
+    assert resolves([old], [new])[2].holds == ((str(EXPLICIT_PLAN), "IDENTIFIERS_CHANGED"),)
 
 
 @pytest.mark.parametrize("plan, option", [
@@ -195,7 +213,7 @@ def test_only_explicit_labels_complete(plan, option):
 
 
 @pytest.mark.parametrize("code", sorted(NOT_COMPLETIONS), ids=NOT_COMPLETIONS.get)
-def test_the_four_rows_that_are_not_completions_stay_held(code):
+def test_the_three_rows_that_are_not_completions_stay_held(code):
     holds = ((str(code), "IDENTIFIERS_CHANGED"),)
     if code == 153811:  # an unlabelled ETF has no variant key, so its membership goes too
         holds += ((str(code), "MEMBERSHIP_UNRESOLVED"),)
@@ -209,13 +227,12 @@ def test_the_january_listing_releases_exactly_the_completions():
     assert resolution.renames == ()
     assert resolution.holds == (
         ("149412", "IDENTIFIERS_CHANGED"), ("149414", "IDENTIFIERS_CHANGED"),
-        ("153811", "IDENTIFIERS_CHANGED"), ("153811", "MEMBERSHIP_UNRESOLVED"),
-        ("154625", "IDENTIFIERS_CHANGED"))
+        ("153811", "IDENTIFIERS_CHANGED"), ("153811", "MEMBERSHIP_UNRESOLVED"))
     released = [code for code in LISTED if code not in NOT_COMPLETIONS]
-    assert len(released) == 62
+    assert len(released) == 63
     assert all(family.matches(before[code], after[code]) for code in released)
     assert all(not family.released_by_disposition(before[c], after[c], None) for c in released)
-    assert Counter(after[code].plan for code in released) == {"REGULAR": 30, "DIRECT": 32}
+    assert Counter(after[code].plan for code in released) == {"REGULAR": 30, "DIRECT": 33}
 
 
 def feed(codes):

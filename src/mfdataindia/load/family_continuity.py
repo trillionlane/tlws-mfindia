@@ -77,10 +77,12 @@ UTI_NEW_ISINS = {
     154869: ("REGULAR", "IDCW", "INF789F1AI33", "UTI FINANCIAL SERVICES DEBT FUND"),
 }
 
-# The 1 Jan 2027 feed labels schemes it had published without a plan or an
-# option. Unknown becoming known completes an identity; it does not change it,
-# provided the code, the issuer and both ISIN slots are exactly what was
-# committed. Only these explicit labels count, so a novel value stays a change.
+# The 1 Jan 2027 feed labels schemes it had published without a plan, without
+# an option, or without both. Unknown becoming known completes an identity; it
+# does not change it, provided the code, the issuer and both ISIN slots are
+# exactly what was committed. A plan already published stays what it was: only
+# its option arrives. Only these explicit labels count, so a novel value stays
+# a change.
 LABELLED_PLANS = frozenset({"REGULAR", "DIRECT"})
 LABELLED_OPTIONS = frozenset({"GROWTH", "IDCW", "DIVIDEND", "BONUS"})
 
@@ -251,14 +253,19 @@ def _identifiers_continue(
 
 
 def _label_completed(old: Variant, new: Variant) -> bool:
-    """AMFI later labels a scheme it had published without a plan or an option.
+    """AMFI later labels a scheme it had published with an unknown option.
 
-    An issuer, an ISIN slot or an already explicit plan makes it a change like
-    any other. Empty ISIN slots must match too: a filled slot is not a label.
+    An unlabelled plan may become REGULAR or DIRECT. A plan already explicit
+    stays what it was and only its option arrives. An issuer, an ISIN slot or
+    an option already known makes it a change like any other. Empty ISIN slots
+    must match too: a filled slot is not a label.
     """
-    return (old.code == new.code and old.issuer == new.issuer and old.isins == new.isins
-            and old.plan == "UNLABELLED" and old.option == "UNKNOWN"
-            and new.plan in LABELLED_PLANS and new.option in LABELLED_OPTIONS)
+    if not (old.code == new.code and old.issuer == new.issuer and old.isins == new.isins
+            and old.option == "UNKNOWN" and new.option in LABELLED_OPTIONS):
+        return False
+    if old.plan == "UNLABELLED":
+        return new.plan in LABELLED_PLANS
+    return old.plan in LABELLED_PLANS and new.plan == old.plan
 
 
 def _documented_2026_transition(old: Variant, new: Variant) -> bool:
