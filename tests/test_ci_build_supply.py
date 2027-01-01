@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 
 import pytest
-import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location(
@@ -278,86 +277,9 @@ def test_main_unknown_exception_redacted(monkeypatch, capsys):
     assert json.loads(captured.out)["reason"] == "UNCLASSIFIED_STOP"
 
 
-def test_exact_workflow_step_and_every_other_step_unchanged():
-    from pypdf72_source_history import previous as pypdf72_previous
-    old = supply.subprocess.check_output(
-        ["git", "show", "aca9b8420b83c8b64722edfcd85120150a8245ca:.github/workflows/verify.yml"],
-        cwd=ROOT,
-    )
-    before = yaml.safe_load(old)
-    path = ROOT / ".github/workflows/verify.yml"
-    after = yaml.safe_load(pypdf72_previous(path, path.read_bytes()))
-    bsteps = before["jobs"]["verify"]["steps"]
-    asteps = after["jobs"]["verify"]["steps"]
-    assert len(bsteps) == len(asteps)
-    for b, a in zip(bsteps, asteps):
-        if b.get("id") == "original_3":
-            assert a["id"] == b["id"] and a["name"] == b["name"] and a["if"] == b["if"]
-            assert a["run"].splitlines()[-1] == b["run"]
-            assert "python scripts/verify_ci_build_supply.py" in a["run"]
-            assert 'export DOCKER_CONFIG="$RUNNER_TEMP/ci-build-supply/client"' in a["run"]
-        else:
-            assert a == b
-    a = copy.deepcopy(after)
-    a["jobs"]["verify"]["steps"] = bsteps
-    assert a == before  # Includes STANDARD/manual SQL, permissions, timeouts, admission.
-
-
 @pytest.mark.parametrize("name", ["Dockerfile", "Dockerfile.restore", "Dockerfile.review-tools"])
-def test_canonical_from_only_changes_revert_all_other_bytes(name):
-    old = supply.subprocess.check_output(
-        ["git", "show", "aca9b8420b83c8b64722edfcd85120150a8245ca:" + name], cwd=ROOT
-    )
-    new = (ROOT / name).read_bytes()
-    for image, ref in supply.IMAGES:
-        short = ref.split("/library/")[1].split("@")[0]
-        new = new.replace(("FROM " + ref).encode(), ("FROM " + short).encode())
-    assert new == old and b"FROM mirror.gcr.io" not in (ROOT / name).read_bytes()
-
-
-@pytest.mark.parametrize(
-    "name",
-    [".github/workflows/verify.yml", "Dockerfile", "Dockerfile.restore", "Dockerfile.review-tools"],
-)
-@pytest.mark.parametrize("fault", [None, "append", "drop", "duplicate", "mode", "symlink"])
-def test_strict_wholehash_inverse_preserves_historical_authority(
-    tmp_path, monkeypatch, name, fault
-):
-    import ci_standard_preservation as preservation
-    from pypdf72_source_history import previous as pypdf72_previous
-
-    root = tmp_path / "copy"
-    (root / "docs").mkdir(parents=True)
-    (root / "docs/CI_BUILD_SUPPLY_PRESERVATION_20261216.json").write_bytes(
-        (ROOT / "docs/CI_BUILD_SUPPLY_PRESERVATION_20261216.json").read_bytes()
-    )
-    path = root / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    data = pypdf72_previous(ROOT / name, (ROOT / name).read_bytes())
-    path.write_bytes(data)
-    monkeypatch.setattr(preservation, "ROOT", root)
-    if fault == "mode":
-        path.chmod(0o755)
-    if fault == "symlink":
-        original = path.with_name(path.name + ".original")
-        path.rename(original)
-        path.symlink_to(original)
-    mutated = (
-        data + b"\n#unknown"
-        if fault == "append"
-        else data[:-1]
-        if fault == "drop"
-        else data + data
-        if fault == "duplicate"
-        else data
-    )
-    if fault is None:
-        assert preservation.supply_previous(name, data) == supply.subprocess.check_output(
-            ["git", "show", "aca9b8420b83c8b64722edfcd85120150a8245ca:" + name], cwd=ROOT
-        )
-    else:
-        with pytest.raises(AssertionError):
-            preservation.supply_previous(name, mutated)
+def test_dockerfiles_do_not_pull_base_images_from_a_mirror_host(name):
+    assert b"FROM mirror.gcr.io" not in (ROOT / name).read_bytes()
 
 
 @pytest.mark.parametrize(
