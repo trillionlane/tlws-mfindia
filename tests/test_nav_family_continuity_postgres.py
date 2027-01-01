@@ -14,7 +14,7 @@ from mfdataindia.ingest.amfi_client import FetchResult
 from mfdataindia.ingest.amfi_navall import ParseReport
 from mfdataindia.jobs import nav_continuity as nav
 from mfdataindia.load.amfi_to_store import load_parsed_amfi
-from mfdataindia.load.family_continuity import normalize_issuers
+from mfdataindia.load.family_continuity import normalize_issuers, read_dispositions
 from mfdataindia.load.fund_family import build_fund_family
 from mfdataindia.store.postgres import PostgresStore
 from test_nav_family_continuity import DAY, scheme, sundaram_idcw, zerodha
@@ -48,7 +48,8 @@ def start(store, old_source):
     store.refresh_dataset_summary("native_test_baseline")
     store.apply_migrations(
         ROOT / "sql/optional",
-        files=("046_fund_family_continuity.sql", "047_tag_input_publications.sql"),
+        files=("046_fund_family_continuity.sql", "047_tag_input_publications.sql",
+               "058_catalogue_dispositions.sql"),
     )
 
 
@@ -277,3 +278,105 @@ def test_native_rename_recomputes_invalidated_nav_derivations(nav_store):
     assert revision["revision"] > before["revision"]
     assert revision["revision"] == revision["source_revision"] and revision["as_of"] == DAY
     assert family_links(conn)[0]["family_id"] == old_id
+
+
+DISPOSITION_INSERT = """
+    INSERT INTO mf_identity.catalogue_dispositions
+        (amfi_scheme_code, old_option, old_isin_payout, old_isin_reinvest,
+         new_option, new_isin_payout, new_isin_reinvest,
+         reason, evidence, approved_by, source_hash)
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+"""
+
+
+def shriram(before):
+    """154728: committed with a bare REINVESTMENT label (UNKNOWN) and no payout ISIN."""
+    return replace(
+        scheme(154728, "Shriram Gold ETF Passive FOF-Regular Plan-IDCW",
+               None if before else "INF680P01687", amc="Shriram Mutual Fund"),
+        option="UNKNOWN" if before else "IDCW", isin_div_reinvestment="INF680P01703",
+    )
+
+
+def day_prices(conn):
+    return conn.execute(
+        "SELECT amfi_scheme_code FROM mf.nav_history WHERE nav_date = %s ORDER BY 1",
+        (DAY,),
+    ).fetchall()
+
+
+def test_native_recorded_disposition_releases_only_its_exact_hold_and_prices(nav_store):
+    """A disposition is data: absent, a near miss or the wrong label still holds."""
+    store = nav_store
+    conn = store.connect()
+    stable = scheme(1, "Stable Fund", "INFTEST00001")
+    # Without the optional schema the reader is inert, not an error.
+    assert read_dispositions(conn) == {}
+    start(store, [replace(row, nav_date=date(2026, 11, 4)) for row in (stable, shriram(True))])
+    assert read_dispositions(conn) == {}
+    before = {row["amfi_scheme_code"]: row for row in family_links(conn)}
+    source = [stable, shriram(False)]
+    held = (("154728", "IDENTIFIERS_CHANGED"),)
+
+    # While held, neither the catalogue nor the in-scope Regular code's prices move.
+    assert nav.publish_prices(store, source, fetch(), as_of=DAY)["load"]["inserted"] == 1
+    for attempt in range(2):
+        result = publish_catalogue(store, source, source_hash=chr(97 + attempt) * 64)
+        assert result["state"] == "CATALOGUE_HELD" and result["holds"] == held
+    assert day_prices(conn) == [{"amfi_scheme_code": 1}]
+
+    # The ISIN transition recorded against the wrong option label releases nothing.
+    wrong_label = (154728, "IDCW", None, "INF680P01703", "IDCW", "INF680P01687", "INF680P01703")
+    with store.transaction() as owner:
+        owner.execute(DISPOSITION_INSERT, (*wrong_label, "fixture", "fixture", "fixture", "c" * 64))
+    assert nav.publish_prices(store, source, fetch(), as_of=DAY)["load"]["inserted"] == 0
+    assert publish_catalogue(store, source, source_hash="d" * 64)["holds"] == held
+    assert {row["amfi_scheme_code"]: row for row in family_links(conn)} == before
+    assert day_prices(conn) == [{"amfi_scheme_code": 1}]
+
+    exact = (154728, "UNKNOWN", None, "INF680P01703", "IDCW", "INF680P01687", "INF680P01703")
+    with store.transaction() as owner:
+        owner.execute(DISPOSITION_INSERT, (
+            *exact, "AMFI filled the empty payout slot", "AMFI NAVAll.txt 29 Dec 2026",
+            "owner", "e" * 64))
+    isins = ((None, "INF680P01703"), ("INF680P01687", "INF680P01703"))
+    assert read_dispositions(conn) == {
+        154728: {("IDCW", "IDCW", *isins), ("UNKNOWN", "IDCW", *isins)}}
+    # The exact record lets the Regular code's verified prices flow first ...
+    assert nav.publish_prices(store, source, fetch(), as_of=DAY)["load"]["inserted"] == 1
+    assert [row["amfi_scheme_code"] for row in day_prices(conn)] == [1, 154728]
+    # ... and then the catalogue, keeping the stable family identity.
+    published = publish_catalogue(store, source, source_hash="f" * 64)
+    assert published["state"] == "CATALOGUE_PUBLISHED" and published["renames"] == []
+    after = {row["amfi_scheme_code"]: row for row in family_links(conn)}
+    assert after.keys() == before.keys() == {1, 154728}
+    for code in before:
+        assert after[code]["tlws_mf_id"] == before[code]["tlws_mf_id"]
+        assert after[code]["family_id"] == before[code]["family_id"]
+        assert after[code]["slug"] == before[code]["slug"]
+    assert conn.execute("""
+        SELECT option_type, isin_growth_or_div_payout, isin_div_reinvest
+        FROM mf.funds WHERE amfi_scheme_code = 154728
+    """).fetchone() == {"option_type": "IDCW", "isin_growth_or_div_payout": "INF680P01687",
+                        "isin_div_reinvest": "INF680P01703"}
+    notes = conn.execute("""
+        SELECT notes FROM mf.source_metadata WHERE entity_kind = 'LATEST_NAV'
+        ORDER BY fetch_id DESC LIMIT 1
+    """).fetchone()["notes"]
+    assert notes["dispositions_applied"] == [154728] and notes["family_renames"] == 0
+    assert publish_catalogue(store, source, source_hash="f" * 64)["state"] == "CATALOGUE_UNCHANGED"
+
+    # The release never widens: a further change to the same code holds again.
+    replaced = [stable, replace(shriram(False), isin_div_payout_or_growth="INF680P01699")]
+    assert publish_catalogue(store, replaced, source_hash="9" * 64)["holds"] == held
+    assert nav.publish_prices(store, replaced, fetch(), as_of=DAY)["load"]["inserted"] == 0
+
+    # NULL is a key value: the same transition cannot be recorded twice, and a
+    # transition that changes nothing cannot be recorded at all.
+    with pytest.raises(psycopg.errors.UniqueViolation), store.transaction() as owner:
+        owner.execute(DISPOSITION_INSERT, (*exact, "again", "fixture", "fixture", "8" * 64))
+    with pytest.raises(psycopg.errors.CheckViolation), store.transaction() as owner:
+        owner.execute(DISPOSITION_INSERT, (
+            154728, "IDCW", None, "INF680P01687", "IDCW", None, "INF680P01687",
+            "no-op", "fixture", "fixture", "8" * 64))
+    assert len(read_dispositions(conn)[154728]) == 2

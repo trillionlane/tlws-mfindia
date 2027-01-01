@@ -59,6 +59,44 @@ confirms both pairs. Only those exact additions are allowed, with the existing
 code, family key, issuer, plan, option and payout ISIN preserved. A conflicting
 value, removed ISIN or unverified addition still holds the catalogue.
 
+## Governed catalogue dispositions
+
+An identifier change the hardcoded exceptions do not name is released by data,
+not by another code change. With the MFData owner connection, read the current
+holds against the live feed, review them, then record the approved transitions:
+
+    python scripts/refresh_daily_v2.py --list-holds
+    python scripts/refresh_daily_v2.py --record-dispositions dispositions.json
+
+`--list-holds` is read-only and always exits 0. Each `IDENTIFIERS_CHANGED` code
+shows its committed and incoming option and ISINs, `option_changed`,
+`releasable` (issuer and plan unchanged, without which no disposition can
+release it), the change `pattern` (`PAYOUT_SLOT_FILLED`, `REINVEST_SLOT_FILLED`,
+`ISIN_REPLACED`, `LABEL_ONLY`, `OTHER`) and `disposition_exists`. `other_holds`
+lists every other hold, none of which a disposition can release.
+
+The file is a JSON list of `amfi_scheme_code`, `old_option`, `old_isins`,
+`new_option`, `new_isins` (two ISINs or `null` for an empty slot), `reason`,
+`evidence` and `approved_by`. Every row must equal a current
+`IDENTIFIERS_CHANGED` hold exactly, or the whole file is rejected and nothing is
+written. A row is also refused when issuer or plan changed alongside the option
+and ISINs, because the resolver never releases that, whatever is recorded. A
+recorded transition releases only that code; any other difference still holds.
+Once recorded, the code's verified NAV prices flow and the next catalogue commit
+lists it as `dispositions_applied` in the fetch receipt.
+
+`evidence` states the issuer, the document, its page and its date. The feed
+shows that an identifier changed, not that the change is correct, so an
+`ISIN_REPLACED` pattern is never recorded on feed evidence alone; it needs the
+issuer's own document.
+
+The optional table is created by `--install`; until a row exists the refresh is
+unchanged. To roll back a release, delete its rows: the next run holds that
+code again. Dropping the table is not a rollback on its own. `--install` records
+`058_catalogue_dispositions.sql` in the migration ledger and will not re-apply
+it while that row exists, so dropping the table also requires deleting that row
+from `mf.schema_migrations` before `--install` recreates the table.
+
 ## Independent freshness
 
 The v2 job validates the official NAVAll feed once. It first commits prices
