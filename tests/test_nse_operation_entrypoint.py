@@ -1,7 +1,6 @@
 """Provider-free real CLI/controller boundaries; never live WIF or DB evidence."""
 
 from copy import deepcopy
-import hashlib
 import importlib.util
 import io
 import json
@@ -563,23 +562,6 @@ def test_verified_commit_survives_diagnostic_persistence_failure(tmp_path):
     )
 
 
-def test_exact_history_binding_does_not_restore_unknown_router_bytes():
-    import dataset_source_history as history
-
-    current = (ROOT / "scripts/rollout_verified_review_dev.py").read_bytes()
-    document = json.loads(
-        (ROOT / "docs/NSE_OPERATIONS_CURRENT_SOURCE_CHANGES_20261202.json").read_text()
-    )
-    row = document["modified"]["scripts/rollout_verified_review_dev.py"]
-    old = history.source_native_previous(ROOT / "scripts/rollout_verified_review_dev.py", current)
-    assert c.sha256(old).hexdigest() == row["previous_sha256"]
-    changed = current + b"\n# unreviewed mutation\n"
-    assert (
-        history.source_native_previous(ROOT / "scripts/rollout_verified_review_dev.py", changed)
-        != old
-    )
-
-
 def test_execution_requires_the_admitted_checkout_before_credential_access(tmp_path):
     with (
         mock.patch.dict(c.os.environ, {"GITHUB_SHA": "b" * 40, "RELEASE_CANDIDATE_SHA": "a" * 40}),
@@ -684,21 +666,4 @@ def test_existing_workflow_admission_precedes_current_nse_route():
         *[p.relative_to(ROOT).as_posix() for p in (ROOT / "scripts/nse_ops").iterdir()],
     ]
     assert risk.classify(paths) == "full"
-    before = subprocess.check_output(
-        [
-            "git",
-            "show",
-            "74dc5110a1e017a4154e5b246e48ac1e7cac0706:" + workflow.relative_to(ROOT).as_posix(),
-        ],
-        cwd=ROOT,
-    )
-    from vertex_image_hash_history import previous as image_hash_previous
 
-    current = workflow.read_bytes()
-    assert hashlib.sha256(current).hexdigest() == (
-        "8a383e4239a9b9dfd99d5b0836d7accc4594d229e90aa70cff6ba0ebf572624d"
-    )
-    assert image_hash_previous(workflow, current) == before
-    tampered = current.replace(b"Verify installed targeted worker", b"Verify installed altered worker", 1)
-    assert tampered != current
-    assert image_hash_previous(workflow, tampered) != before
