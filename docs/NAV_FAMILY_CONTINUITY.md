@@ -77,6 +77,18 @@ it needed none. On 1 Jan 2027 the rule released 63 of the 69 holds the feed
 raised: 30 to `REGULAR`, which entered the served universe, and 33 to `DIRECT`,
 which stayed out.
 
+One hold that day shows every ground at once. 153811, the Zerodha CASE Nifty
+8-13 Yr G-Sec ETF, lost its `DIRECT` label in the feed, so its identity
+changed and, unlabelled, it has no variant key (`MEMBERSHIP_UNRESOLVED`). The
+approved Zerodha issuer spelling is bound to the committed issuer only while
+plan, option and ISINs still match, so with the label gone the feed's newer
+issuer name stands as a further difference. No release path applies while the
+label is missing: a completion needs the plan to stay what it was, and no
+disposition covers a plan or an issuer change, so under partial publication it
+freezes per-code while the rest publishes. If AMFI restores the plan label, the
+issuer binds again as for the other Zerodha codes and the identity continues;
+until then it is the one hold with no release path.
+
 ## Governed catalogue dispositions
 
 An identifier change that neither the hardcoded exceptions nor the label
