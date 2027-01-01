@@ -33,9 +33,12 @@ class Rows(Result):
 class Partial(Store):
     """The publication's connection, answering also what a partial publication asks."""
 
-    def __init__(self, funds, *, recorded_rows=(), digests=(), prior=None, notes=None):
+    def __init__(self, funds, *, recorded_rows=(), digests=(), prior=None, notes=None,
+                 orphan_families=()):
         super().__init__(funds, recorded_rows=recorded_rows)
         self.digests, self.prior, self.notes = iter(digests), prior, notes
+        #: Committed families no variant belongs to, as a rename can leave behind.
+        self.orphan_families = set(orphan_families)
         self.fingerprints, self.presence, self.loads = [], [], []
 
     def execute(self, query, params=None):
@@ -48,6 +51,9 @@ class Partial(Store):
             return Result([])
         if "FROM mf.source_metadata" in sql:
             return Rows([] if self.notes is None else [{"notes": self.notes}])
+        if "FROM mf.fund_family" in sql:
+            keys = {row_["group_key"] for row_ in self.funds} | self.orphan_families
+            return Result([{"group_key": key, "tlws_mf_id": key} for key in keys])
         return super().execute(query, params)
 
     def latest_full_snapshot(self, **options):
@@ -131,6 +137,31 @@ def test_a_family_hold_still_blocks_the_whole_catalogue(monkeypatch):
                            (old[154728].key, "RENAME_SPLIT_MERGE_OR_IDENTITY_CONFLICT"))}
     assert store.loads == store.presence == store.fetches == []
     assert len(store.hold_rows) == 1
+
+
+@pytest.mark.parametrize("case, family_hold", [
+    ("second_issuer", ("STABLE FUND", "MULTIPLE_ISSUERS")),
+    ("orphan_family", ("ORPHAN FAMILY", "COMMITTED_FAMILY_MEMBERSHIP_INCONSISTENT")),
+])
+def test_the_other_family_level_reasons_also_block_the_whole_catalogue(monkeypatch, case,
+                                                                       family_hold):
+    """Neither of these names a code either, so neither can be partitioned.
+
+    Both are raised by the real resolver; the rename conflict has its own case above.
+    """
+    store, feed = catalogue(154728)
+    if case == "second_issuer":
+        # Another issuer launches a scheme whose name keys to the stable fund's family.
+        feed.append(row(6, "Other Mutual Fund", "REGULAR", "GROWTH", ("INFTEST00006", None),
+                        "Stable Fund"))
+    else:
+        # A committed family with no variant, as the November rename left 25 of.
+        store.orphan_families.add("ORPHAN FAMILY")
+    assert publish(store, feed, monkeypatch) == {
+        "state": "CATALOGUE_HELD", "holds": FROZEN + (family_hold,)}
+    # Nothing publishes, not even the stable fund: no load, no presence mark, no ledger row.
+    assert store.loads == store.presence == store.fetches == []
+    assert [r[2].obj for r in store.hold_rows] == [FROZEN + (family_hold,)]
 
 
 def test_nothing_left_to_publish_still_holds_the_catalogue(monkeypatch):

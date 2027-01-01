@@ -152,6 +152,42 @@ def test_native_a_frozen_row_that_changes_rolls_the_whole_publication_back(nav_s
     assert publish_catalogue(store, source())["state"] == "CATALOGUE_PUBLISHED_WITH_HOLDS"
 
 
+@pytest.mark.parametrize("conflict, family_hold", [
+    ("renamed_held_code", ("FROZEN FUND", "RENAME_SPLIT_MERGE_OR_IDENTITY_CONFLICT")),
+    ("second_issuer", ("STABLE FUND", "MULTIPLE_ISSUERS")),
+])
+def test_native_a_family_hold_still_blocks_the_whole_catalogue(nav_store, conflict, family_hold):
+    store = nav_store
+    start(store, committed())
+    conn = store.connect()
+    before, links = frozen_rows(conn), family_links(conn)
+    feed = source()
+    if conflict == "renamed_held_code":
+        # The held code is renamed as well: its family cannot move while its identity is in question.
+        feed = [replace(s, scheme_name="Renamed Frozen Fund") if s.amfi_scheme_code == "2" else s
+                for s in feed]
+    else:
+        feed.append(scheme(6, "Stable Fund", "INFTEST00006", amc="Other Mutual Fund"))
+    assert publish_catalogue(store, feed) == {
+        "state": "CATALOGUE_HELD", "holds": HELD + (family_hold,)}
+    # Not one write follows the decision: no presence mark, rename, new scheme or documented pair.
+    assert frozen_rows(conn) == before and family_links(conn) == links
+    assert conn.execute("SELECT last_seen_in_source AS seen FROM mf.funds "
+                        "WHERE amfi_scheme_code = 1").fetchone()["seen"] == YESTERDAY
+    assert conn.execute("SELECT scheme_name FROM mf.funds WHERE amfi_scheme_code = 4"
+                        ).fetchone()["scheme_name"] == "Old Name Fund"
+    for code in (5, 6):
+        assert conn.execute("SELECT 1 AS present FROM mf.funds WHERE amfi_scheme_code = %s",
+                            (code,)).fetchone() is None
+    assert conn.execute("SELECT isin_div_reinvest FROM mf.funds WHERE amfi_scheme_code = 154125"
+                        ).fetchone()["isin_div_reinvest"] is None
+    for relation in ("mf.source_snapshot_runs", "mf_identity.family_renames"):
+        assert conn.execute(f"SELECT count(*) AS n FROM {relation}").fetchone()["n"] == 0
+    # The hold itself is still durably recorded for the operator.
+    assert conn.execute("SELECT count(*) AS n FROM mf_identity.catalogue_holds"
+                        ).fetchone()["n"] == 1
+
+
 def test_native_a_frozen_regular_code_stays_in_the_served_universe(nav_store):
     store = nav_store
     start(store, committed())
