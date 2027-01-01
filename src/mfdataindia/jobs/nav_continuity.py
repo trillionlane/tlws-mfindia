@@ -76,6 +76,36 @@ def _recompute_invalidated_calculations(conn):
         recompute(conn, codes)
 
 
+def _published_holds(conn, snapshot):
+    """The holds a committed snapshot was published alongside; none for a complete one.
+
+    Unknown, ``None``, when the fetch that recorded it cannot be found: a caller
+    must then republish rather than trust that nothing was held.
+    """
+    if not snapshot:
+        return []
+    row = conn.execute(
+        "SELECT notes FROM mf.source_metadata WHERE fetch_id = %s",
+        (snapshot["source_fetch_id"],),
+    ).fetchone()
+    if row is None:
+        return None
+    return list((row["notes"] or {}).get("catalogue_holds") or [])
+
+
+def _code(scheme):
+    digits = scheme.amfi_scheme_code
+    return int(digits) if digits.isascii() and digits.isdecimal() else None
+
+
+def _published(snapshot, holds, frozen):
+    """The receipt for a snapshot already committed: unchanged, or with its holds."""
+    if not holds:
+        return {"state": "CATALOGUE_UNCHANGED", "snapshot": snapshot}
+    return {"state": "CATALOGUE_PUBLISHED_WITH_HOLDS", "holds": holds,
+            "frozen_codes": sorted(frozen), "hold_count": len(holds), "snapshot": snapshot}
+
+
 def publish_catalogue(store, schemes, report, fetch, *, as_of: date, feed_date: date,
                       scope: str, integrity_manifest, validate_completeness, validate_summary):
     if scope != "FULL":
@@ -86,20 +116,31 @@ def publish_catalogue(store, schemes, report, fetch, *, as_of: date, feed_date: 
             prior = store.latest_full_snapshot()
             if prior and prior["snapshot_date"] > as_of:
                 raise RuntimeError("catalogue observation predates the committed snapshot")
-            if (prior and prior["snapshot_date"] == as_of
-                    and prior["content_hash"] == fetch.content_sha256):
-                return {"state": "CATALOGUE_UNCHANGED", "snapshot": prior}
             existing, keys = families.read_identities(conn)
             schemes = families.bind_held_zerodha_issuers(schemes, existing)
             source, conflicts = families.read_source(schemes)
             dispositions = families.read_dispositions(conn)
             resolution = families.resolve(existing, keys, source, conflicts,
                                           dispositions=dispositions)
-            if resolution.holds:
+            frozen, blocking = families.freeze_partition(resolution.holds)
+            holds = [list(hold) for hold in resolution.holds]
+            # The same feed on the same day replays only the decision already
+            # published: an identical hold roster. One that changed since, because
+            # a disposition or a rule released a code, publishes what it now may.
+            if (prior and prior["snapshot_date"] == as_of
+                    and prior["content_hash"] == fetch.content_sha256
+                    and _published_holds(conn, prior) == holds):
+                return _published(prior, resolution.holds, frozen)
+            if holds:
                 conn.execute("""
                     INSERT INTO mf_identity.catalogue_holds (source_hash, source_date, reasons)
                     VALUES (%s, %s, %s) ON CONFLICT DO NOTHING
                 """, (fetch.content_sha256, as_of, Jsonb(resolution.holds)))
+            # A hold that names a family cannot be partitioned per code, and a feed
+            # with nothing but frozen codes has nothing to publish around them.
+            # Either still blocks everything.
+            publishable = [scheme for scheme in schemes if _code(scheme) not in frozen]
+            if blocking or (holds and not publishable):
                 return {"state": "CATALOGUE_HELD", "holds": resolution.holds}
             # Only codes whose release relied on a recorded disposition, not
             # transitions the hardcoded exceptions already accept.
@@ -111,10 +152,17 @@ def publish_catalogue(store, schemes, report, fetch, *, as_of: date, feed_date: 
             before = integrity_manifest(store)
             completeness = validate_completeness(schemes, report, before=before,
                                                  previous_full=prior)
+            # A frozen code keeps its committed rows exactly. It is left out of the
+            # load, and only its presence is recorded, as its own load would have.
+            frozen_before = families.frozen_rows_fingerprint(conn, frozen)
             families.apply_renames(conn, resolution.renames, source,
                                   source_hash=fetch.content_sha256, snapshot_date=as_of)
-            catalogue = load_parsed_amfi(store, schemes, source_date=as_of, include_nav=False)
+            catalogue = load_parsed_amfi(store, publishable, source_date=as_of, include_nav=False,
+                                         hold_codes=sorted(frozen))
             families.rebuild(conn)
+            families.mark_present(conn, frozen, as_of)
+            if families.frozen_rows_fingerprint(conn, frozen) != frozen_before:
+                raise RuntimeError("a frozen scheme's committed rows changed during publication")
             # The new catalogue may establish identity for a new in-scope scheme.
             # Prices for existing verified codes were already committed independently.
             verified, _ = families.read_identities(conn)
@@ -137,19 +185,20 @@ def publish_catalogue(store, schemes, report, fetch, *, as_of: date, feed_date: 
                 raise RuntimeError("catalogue preservation or integrity check failed")
             source_id = store.record_fetch(
                 fetch.as_source_metadata("AMFI", "LATEST_NAV", as_of.isoformat()) | {
-                    "records_in": len(schemes), "records_ok": len(schemes),
+                    "records_in": len(schemes), "records_ok": len(publishable),
                     "records_quarantined": report.quarantined,
                     "notes": {"snapshot_scope": scope, "snapshot_date": as_of.isoformat(),
                               "latest_nav_date": feed_date.isoformat(),
                               "family_renames": len(resolution.renames),
-                              "dispositions_applied": released},
+                              "dispositions_applied": released,
+                              "catalogue_holds": holds, "frozen_codes": sorted(frozen)},
                 }
             )
             snapshot = store.record_snapshot_run(
                 source_fetch_id=source_id, source="AMFI", snapshot_scope=scope,
                 snapshot_date=as_of, latest_nav_date=feed_date,
                 content_hash=fetch.content_sha256, records_in=report.data_rows,
-                records_ok=len(schemes), records_quarantined=report.quarantined,
+                records_ok=len(publishable), records_quarantined=report.quarantined,
                 distinct_amcs=report.distinct_amcs,
                 distinct_categories=report.distinct_categories,
             )
@@ -162,12 +211,16 @@ def publish_catalogue(store, schemes, report, fetch, *, as_of: date, feed_date: 
                 source_snapshot_run_id=snapshot["snapshot_run_id"],
                 catalogue_observed_on=as_of, observed_on=as_of,
             )
-            return {
-                "state": "CATALOGUE_PUBLISHED",
+            result = {
+                "state": "CATALOGUE_PUBLISHED" if not frozen else "CATALOGUE_PUBLISHED_WITH_HOLDS",
                 "renames": [asdict(row) for row in resolution.renames],
                 "snapshot": snapshot, "catalogue": catalogue,
                 "completeness": completeness, "tag_input": tag_input,
             }
+            if frozen:
+                result.update(holds=resolution.holds, frozen_codes=sorted(frozen),
+                              hold_count=len(resolution.holds))
+            return result
 
 
 def freshness(store):

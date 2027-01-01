@@ -7,6 +7,11 @@ import json
 import re
 from datetime import date, timedelta
 
+#: Catalogue states that leave one or more holds standing, whether the rest of
+#: the catalogue published around them or nothing published at all.
+HELD = frozenset({"CATALOGUE_HELD", "CATALOGUE_PUBLISHED_WITH_HOLDS"})
+STATES = HELD | {"CATALOGUE_PUBLISHED", "CATALOGUE_UNCHANGED"}
+
 
 def _bounded_date(value, *, optional=False):
     if value is None and optional:
@@ -30,7 +35,7 @@ def project(receipt: dict) -> dict:
         raise ValueError("missing states")
     catalogue_state = catalogue.get("state")
     price_state = prices.get("state")
-    if catalogue_state not in {"CATALOGUE_HELD", "CATALOGUE_PUBLISHED", "CATALOGUE_UNCHANGED"}:
+    if catalogue_state not in STATES:
         raise ValueError("unknown catalogue state")
     if price_state not in {"VERIFIED_PRICES", "NO_VERIFIED_PRICES"}:
         raise ValueError("unknown price state")
@@ -57,7 +62,7 @@ def project(receipt: dict) -> dict:
 
     fingerprint = None
     hold_count = 0
-    if catalogue_state == "CATALOGUE_HELD":
+    if catalogue_state in HELD:
         holds = catalogue.get("holds")
         if holds is None:
             hold_count = None
@@ -98,21 +103,17 @@ def transition(current: dict, previous: dict | None, *, stale_after_days: int) -
     """Compare independent hold/stale signals; never send an alert."""
     if type(stale_after_days) is not int or not 1 <= stale_after_days <= 3650:
         raise ValueError("invalid stale threshold")
-    if type(current) is not dict or current.get("catalogue_state") not in {
-        "CATALOGUE_HELD", "CATALOGUE_PUBLISHED", "CATALOGUE_UNCHANGED"
-    }:
+    if type(current) is not dict or current.get("catalogue_state") not in STATES:
         raise ValueError("invalid current state")
     age = current.get("last_full_catalogue_age_days")
     if age is not None and (type(age) is not int or age < 0):
         raise ValueError("invalid current age")
     prior_valid = (
         type(previous) is dict
-        and previous.get("catalogue_state") in {
-            "CATALOGUE_HELD", "CATALOGUE_PUBLISHED", "CATALOGUE_UNCHANGED"
-        }
+        and previous.get("catalogue_state") in STATES
         and type(previous.get("last_full_catalogue_age_days")) is int
         and previous["last_full_catalogue_age_days"] >= 0
-        and (previous["catalogue_state"] != "CATALOGUE_HELD"
+        and (previous["catalogue_state"] not in HELD
              or (type(previous.get("hold_roster_sha256")) is str
                  and re.fullmatch(r"[0-9a-f]{64}", previous["hold_roster_sha256"])))
     )
@@ -131,11 +132,11 @@ def transition(current: dict, previous: dict | None, *, stale_after_days: int) -
     else:
         stale = "BELOW_THRESHOLD"
 
-    if current["catalogue_state"] != "CATALOGUE_HELD":
-        hold = "RECOVERED" if previous["catalogue_state"] == "CATALOGUE_HELD" else "HEALTHY"
+    if current["catalogue_state"] not in HELD:
+        hold = "RECOVERED" if previous["catalogue_state"] in HELD else "HEALTHY"
     elif not current.get("hold_roster_sha256"):
         hold = "HOLD_ROSTER_UNAVAILABLE"
-    elif previous["catalogue_state"] != "CATALOGUE_HELD":
+    elif previous["catalogue_state"] not in HELD:
         hold = "NEW_HOLD"
     elif current["hold_roster_sha256"] == previous["hold_roster_sha256"]:
         hold = "REPEAT_SUPPRESSED"

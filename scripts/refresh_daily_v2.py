@@ -38,12 +38,18 @@ DISPOSITION_FIELDS = frozenset({
 
 def receipt(prices, catalogue, freshness, fetch, *, as_of):
     published = catalogue["state"] in {"CATALOGUE_PUBLISHED", "CATALOGUE_UNCHANGED"}
+    holds = catalogue.get("holds") or ()
     result = {
         "status": "DAILY_REFRESH_OK" if published else "DAILY_REFRESH_CATALOGUE_HELD",
         "as_of": as_of,
         "fetch": {"content_sha256": fetch.content_sha256},
         "prices": prices,
         "catalogue": catalogue,
+        # Any hold still needs a human, published around or not, so the status
+        # the alerts key on is unchanged; these three tell the two apart.
+        "catalogue_state": catalogue["state"],
+        "hold_count": len(holds),
+        "frozen_codes": list(catalogue.get("frozen_codes") or ()),
         **freshness,
     }
     try:
