@@ -39,7 +39,7 @@ class Partial(Store):
         self.digests, self.prior, self.notes = iter(digests), prior, notes
         #: Committed families no variant belongs to, as a rename can leave behind.
         self.orphan_families = set(orphan_families)
-        self.fingerprints, self.presence, self.loads = [], [], []
+        self.fingerprints, self.presence, self.loads, self.presence_sql = [], [], [], []
 
     def execute(self, query, params=None):
         sql = " ".join(query.split())
@@ -48,6 +48,7 @@ class Partial(Store):
             return Result([{"digest": next(self.digests, "f" * 32)}])
         if "SET last_seen_in_source" in sql:
             self.presence.append(params)
+            self.presence_sql.append(sql)
             return Result([])
         if "FROM mf.source_metadata" in sql:
             return Rows([] if self.notes is None else [{"notes": self.notes}])
@@ -120,6 +121,18 @@ def test_a_code_hold_freezes_only_that_code_and_the_rest_publishes(monkeypatch):
     assert (snapshot["records_in"], snapshot["records_ok"]) == (5, 3)
     assert fetch["notes"]["catalogue_holds"] == [list(hold) for hold in FROZEN]
     assert fetch["notes"]["dispositions_applied"] == [154728]
+
+
+def test_presence_advances_only_the_presence_column(monkeypatch):
+    store, feed = catalogue(154728)
+    assert publish(store, feed, monkeypatch)["state"] == "CATALOGUE_PUBLISHED_WITH_HOLDS"
+    # One statement for every frozen code, and its SET clause names one column:
+    # not updated_at, not is_active, nothing a frozen code must keep byte-identical.
+    (statement,) = store.presence_sql
+    assert statement.startswith("UPDATE mf.funds SET ")
+    set_clause = statement[len("UPDATE mf.funds SET "):].split(" WHERE ", 1)[0]
+    assert set_clause == "last_seen_in_source = GREATEST(last_seen_in_source, %s)"
+    assert statement.endswith("WHERE amfi_scheme_code = ANY(%s)")
 
 
 def test_a_family_hold_still_blocks_the_whole_catalogue(monkeypatch):
