@@ -223,7 +223,8 @@ def main(argv=None):
     mode.add_argument("--list-holds", action="store_true",
                       help="Show current catalogue holds against the live AMFI feed")
     mode.add_argument("--record-dispositions", metavar="FILE",
-                      help="Record reviewed ISIN transitions that each release one current hold")
+                      help="Record reviewed option and ISIN transitions that each release one "
+                           "current hold")
     mode.add_argument("--install", action="store_true", help="Install the optional family identity schema")
     opts = parser.parse_args(argv)
     dsn = resolve_dsn(None, purpose="the governed AMFI continuity refresh")
