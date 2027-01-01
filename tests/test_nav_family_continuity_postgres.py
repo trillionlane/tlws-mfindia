@@ -156,17 +156,27 @@ def test_native_current_four_identity_transition_classes_preserve_catalogue(nav_
     assert nav.freshness(store)["dataset_version"] == version
     assert conn.execute("SELECT count(*) AS n FROM mf.source_snapshot_runs").fetchone()["n"] == 1
 
+    # A change no documented transition names freezes its code alone. The rest
+    # republishes as it was, and the held code's committed rows do not move.
     unauthorized = [replace(row, isin_div_reinvestment="INF903JA1ZZ9")
                     if row.amfi_scheme_code == "144836" else row for row in incoming]
+    four = ("SELECT amfi_scheme_code, to_jsonb(f) AS row FROM mf.funds f "
+            "WHERE amfi_scheme_code = ANY(%s) ORDER BY 1")
+    codes = [144836, 154855, 134026, 151533]
+    committed_rows = conn.execute(four, (codes,)).fetchall()
+    identity_before = frozen_rows(conn, 144836)
     hold = publish_catalogue(store, unauthorized, source_hash="b" * 64)
-    assert hold["state"] == "CATALOGUE_HELD"
-    assert ("144836", "IDENTIFIERS_CHANGED") in hold["holds"]
+    assert hold["state"] == "CATALOGUE_PUBLISHED_WITH_HOLDS"
+    assert hold["holds"] == (("144836", "IDENTIFIERS_CHANGED"),)
+    assert hold["frozen_codes"] == [144836]
+    assert frozen_rows(conn, 144836) == identity_before
+    assert conn.execute(four, (codes,)).fetchall() == committed_rows
     assert {row["amfi_scheme_code"]: row for row in family_links(conn)} == after
-    assert nav.freshness(store)["dataset_version"] == version
+    assert nav.freshness(store)["dataset_version"] > version
     assert conn.execute(
         "SELECT * FROM mf.nav_history ORDER BY amfi_scheme_code, nav_date"
     ).fetchall() == committed_nav
-    assert conn.execute("SELECT count(*) AS n FROM mf.source_snapshot_runs").fetchone()["n"] == 1
+    assert conn.execute("SELECT count(*) AS n FROM mf.source_snapshot_runs").fetchone()["n"] == 2
 
 
 def test_native_all_25_rekeys_preserve_ids_slugs_tags_and_replay(nav_store):
@@ -305,6 +315,27 @@ def day_prices(conn):
     ).fetchall()
 
 
+def frozen_rows(conn, code):
+    """Every committed row a code owns, for a code that has a variant row; presence alongside."""
+    funds = conn.execute(
+        "SELECT to_jsonb(f) - 'last_seen_in_source' AS payload, last_seen_in_source "
+        "FROM mf.funds f WHERE amfi_scheme_code = %s", (code,)).fetchone()
+    return {
+        "funds": funds["payload"], "last_seen": funds["last_seen_in_source"],
+        "variants": conn.execute(
+            "SELECT to_jsonb(v) AS payload FROM mf.fund_variants v WHERE amfi_scheme_code = %s",
+            (code,)).fetchone()["payload"],
+        "binding": conn.execute(
+            "SELECT to_jsonb(b) AS payload FROM mf_identity.variant_families b "
+            "WHERE amfi_scheme_code = %s", (code,)).fetchone()["payload"],
+    }
+
+
+def identical_except_presence(before, after):
+    return {key: after[key] for key in ("funds", "variants", "binding")} == {
+        key: before[key] for key in ("funds", "variants", "binding")}
+
+
 def test_native_recorded_disposition_releases_only_its_exact_hold_and_prices(nav_store):
     """A disposition is data: absent, a near miss or the wrong label still holds."""
     store = nav_store
@@ -318,11 +349,17 @@ def test_native_recorded_disposition_releases_only_its_exact_hold_and_prices(nav
     source = [stable, shriram(False)]
     held = (("154728", "IDENTIFIERS_CHANGED"),)
 
-    # While held, neither the catalogue nor the in-scope Regular code's prices move.
+    # While held, the code is frozen and unpriced: the catalogue publishes around
+    # it, and the in-scope Regular code's prices stay withheld.
     assert nav.publish_prices(store, source, fetch(), as_of=DAY)["load"]["inserted"] == 1
-    for attempt in range(2):
-        result = publish_catalogue(store, source, source_hash=chr(97 + attempt) * 64)
-        assert result["state"] == "CATALOGUE_HELD" and result["holds"] == held
+    first = publish_catalogue(store, source, source_hash="a" * 64)
+    assert first["state"] == "CATALOGUE_PUBLISHED_WITH_HOLDS" and first["holds"] == held
+    assert first["frozen_codes"] == [154728]
+    # The first publication records that the feed still lists the code; that is all.
+    frozen = frozen_rows(conn, 154728)
+    assert frozen["last_seen"] == DAY
+    again = publish_catalogue(store, source, source_hash="b" * 64)
+    assert again["holds"] == held and frozen_rows(conn, 154728) == frozen
     assert day_prices(conn) == [{"amfi_scheme_code": 1}]
 
     # The ISIN transition recorded against the wrong option label releases nothing.
@@ -330,7 +367,9 @@ def test_native_recorded_disposition_releases_only_its_exact_hold_and_prices(nav
     with store.transaction() as owner:
         owner.execute(DISPOSITION_INSERT, (*wrong_label, "fixture", "fixture", "fixture", "c" * 64))
     assert nav.publish_prices(store, source, fetch(), as_of=DAY)["load"]["inserted"] == 0
-    assert publish_catalogue(store, source, source_hash="d" * 64)["holds"] == held
+    still_held = publish_catalogue(store, source, source_hash="d" * 64)
+    assert still_held["state"] == "CATALOGUE_PUBLISHED_WITH_HOLDS" and still_held["holds"] == held
+    assert frozen_rows(conn, 154728) == frozen
     assert {row["amfi_scheme_code"]: row for row in family_links(conn)} == before
     assert day_prices(conn) == [{"amfi_scheme_code": 1}]
 
@@ -366,9 +405,10 @@ def test_native_recorded_disposition_releases_only_its_exact_hold_and_prices(nav
     assert notes["dispositions_applied"] == [154728] and notes["family_renames"] == 0
     assert publish_catalogue(store, source, source_hash="f" * 64)["state"] == "CATALOGUE_UNCHANGED"
 
-    # The release never widens: a further change to the same code holds again.
+    # The release never widens: a further change to the same code freezes it again.
     replaced = [stable, replace(shriram(False), isin_div_payout_or_growth="INF680P01699")]
-    assert publish_catalogue(store, replaced, source_hash="9" * 64)["holds"] == held
+    held_again = publish_catalogue(store, replaced, source_hash="9" * 64)
+    assert held_again["state"] == "CATALOGUE_PUBLISHED_WITH_HOLDS" and held_again["holds"] == held
     assert nav.publish_prices(store, replaced, fetch(), as_of=DAY)["load"]["inserted"] == 0
 
     # NULL is a key value: the same transition cannot be recorded twice, and a

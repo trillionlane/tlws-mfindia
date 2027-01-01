@@ -10,7 +10,8 @@ from mfdataindia.audit import nav_integrity
 from mfdataindia.jobs import nav_continuity as nav
 from test_nav_family_continuity import DAY, scheme, sundaram_idcw
 from test_nav_family_continuity_postgres import (
-    day_prices, fetch, family_links, integrity_manifest, publish_catalogue, start,
+    day_prices, fetch, family_links, frozen_rows, identical_except_presence, integrity_manifest,
+    publish_catalogue, start,
 )
 from test_nav_family_continuity_postgres import nav_store as nav_store  # noqa: F401
 
@@ -40,27 +41,6 @@ def source():
             *sundaram_idcw(with_reinvestment=True), scheme(5, "Brand New Fund", "INFTEST00005")]
 
 
-def frozen_rows(conn, code=2):
-    """Every committed row the frozen code owns; its presence column read alongside."""
-    funds = conn.execute(
-        "SELECT to_jsonb(f) - 'last_seen_in_source' AS payload, last_seen_in_source "
-        "FROM mf.funds f WHERE amfi_scheme_code = %s", (code,)).fetchone()
-    return {
-        "funds": funds["payload"], "last_seen": funds["last_seen_in_source"],
-        "variants": conn.execute(
-            "SELECT to_jsonb(v) AS payload FROM mf.fund_variants v WHERE amfi_scheme_code = %s",
-            (code,)).fetchone()["payload"],
-        "binding": conn.execute(
-            "SELECT to_jsonb(b) AS payload FROM mf_identity.variant_families b "
-            "WHERE amfi_scheme_code = %s", (code,)).fetchone()["payload"],
-    }
-
-
-def identical_except_presence(before, after):
-    return {key: after[key] for key in ("funds", "variants", "binding")} == {
-        key: before[key] for key in ("funds", "variants", "binding")}
-
-
 def open_flags(conn, code):
     return [row["message"] for row in conn.execute(
         "SELECT message FROM mf.quality_flags WHERE amfi_scheme_code = %s "
@@ -74,7 +54,7 @@ def test_native_a_code_hold_freezes_only_that_code_and_the_rest_publishes(nav_st
     with store.transaction() as owner:
         owner.execute(FLAG, (2, "kept: the frozen code's own flag"))
         owner.execute(FLAG, (1, "replaced: any other code's flag"))
-    before = frozen_rows(conn)
+    before = frozen_rows(conn, 2)
     links = {row["amfi_scheme_code"]: row for row in family_links(conn)}
     feed = source()
     # Prices of in-scope codes whose identity continues flow; the held code's are withheld.
@@ -87,7 +67,7 @@ def test_native_a_code_hold_freezes_only_that_code_and_the_rest_publishes(nav_st
         "OLD NAME FUND"]
 
     # The frozen code: every row byte-identical, its own flag kept, its presence recorded.
-    after = frozen_rows(conn)
+    after = frozen_rows(conn, 2)
     assert identical_except_presence(before, after)
     assert (before["last_seen"], after["last_seen"]) == (YESTERDAY, DAY)
     assert open_flags(conn, 2) == ["kept: the frozen code's own flag"]
@@ -124,7 +104,7 @@ def test_native_a_frozen_row_that_changes_rolls_the_whole_publication_back(nav_s
     store = nav_store
     start(store, committed())
     conn = store.connect()
-    before, links = frozen_rows(conn), family_links(conn)
+    before, links = frozen_rows(conn, 2), family_links(conn)
     load = nav.load_parsed_amfi
 
     def tampering(store_, schemes, **options):
@@ -138,7 +118,7 @@ def test_native_a_frozen_row_that_changes_rolls_the_whole_publication_back(nav_s
         publish_catalogue(store, source())
     # Not one write survived: not the rename, the new scheme, the pair, the
     # presence mark, the ledger, the holds row, or the tamper itself.
-    assert frozen_rows(conn) == before and family_links(conn) == links
+    assert frozen_rows(conn, 2) == before and family_links(conn) == links
     assert conn.execute("SELECT scheme_name FROM mf.funds WHERE amfi_scheme_code = 4"
                         ).fetchone()["scheme_name"] == "Old Name Fund"
     assert conn.execute("SELECT 1 AS present FROM mf.funds WHERE amfi_scheme_code = 5"
@@ -160,7 +140,7 @@ def test_native_a_family_hold_still_blocks_the_whole_catalogue(nav_store, confli
     store = nav_store
     start(store, committed())
     conn = store.connect()
-    before, links = frozen_rows(conn), family_links(conn)
+    before, links = frozen_rows(conn, 2), family_links(conn)
     feed = source()
     if conflict == "renamed_held_code":
         # The held code is renamed as well: its family cannot move while its identity is in question.
@@ -171,7 +151,7 @@ def test_native_a_family_hold_still_blocks_the_whole_catalogue(nav_store, confli
     assert publish_catalogue(store, feed) == {
         "state": "CATALOGUE_HELD", "holds": HELD + (family_hold,)}
     # Not one write follows the decision: no presence mark, rename, new scheme or documented pair.
-    assert frozen_rows(conn) == before and family_links(conn) == links
+    assert frozen_rows(conn, 2) == before and family_links(conn) == links
     assert conn.execute("SELECT last_seen_in_source AS seen FROM mf.funds "
                         "WHERE amfi_scheme_code = 1").fetchone()["seen"] == YESTERDAY
     assert conn.execute("SELECT scheme_name FROM mf.funds WHERE amfi_scheme_code = 4"
@@ -228,8 +208,13 @@ def test_native_a_lost_label_freezes_only_that_etf(nav_store):
     start(store, [replace(row, nav_date=YESTERDAY) for row in (stable, etf)])
     conn = store.connect()
     before, links = frozen_rows(conn, 153811), family_links(conn)
-    result = publish_catalogue(store, [stable, replace(etf, plan_type="UNLABELLED",
-                                                        in_scope=False)])
+    feed = [stable, replace(etf, plan_type="UNLABELLED", in_scope=False)]
+    # Prices commit first, as the refresh runs, so the day's NAV is on record when the
+    # catalogue is checked: the stable fund's flows. The ETF is Direct and out of scope,
+    # so it has no price to withhold either way.
+    assert nav.publish_prices(store, feed, fetch(), as_of=DAY)["load"]["inserted"] == 1
+    assert [row["amfi_scheme_code"] for row in day_prices(conn)] == [1]
+    result = publish_catalogue(store, feed)
     assert result["state"] == "CATALOGUE_PUBLISHED_WITH_HOLDS"
     assert result["holds"] == (("153811", "IDENTIFIERS_CHANGED"),
                                ("153811", "MEMBERSHIP_UNRESOLVED"))
