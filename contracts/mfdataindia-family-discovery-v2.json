@@ -1,6 +1,150 @@
 {
   "components": {
     "schemas": {
+      "FamilyDiscoveryCategoryFacets": {
+        "properties": {
+          "groups": {
+            "description": "Subcategories keyed by broad_family bucket and exact scheme_category, including pinned zeros and explicit unmapped groups.",
+            "items": {
+              "$ref": "#/components/schemas/FamilyDiscoveryCategoryGroup"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "pairs": {
+            "description": "All 104 exact pinned pairs, including zeros, plus unpinned unmapped pairs observed under the facet filters.",
+            "items": {
+              "$ref": "#/components/schemas/FamilyDiscoveryCategoryPair"
+            },
+            "title": "Pairs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "groups",
+          "pairs"
+        ],
+        "title": "FamilyDiscoveryCategoryFacets",
+        "type": "object"
+      },
+      "FamilyDiscoveryCategoryGroup": {
+        "properties": {
+          "broad_family": {
+            "anyOf": [
+              {
+                "enum": [
+                  "equity",
+                  "debt",
+                  "hybrid",
+                  "index",
+                  "etf",
+                  "fund_of_funds",
+                  "solution_oriented",
+                  "life_cycle"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "unmapped",
+                "type": "string"
+              }
+            ],
+            "title": "Broad Family"
+          },
+          "family_count": {
+            "minimum": 0.0,
+            "title": "Family Count",
+            "type": "integer"
+          },
+          "scheme_category": {
+            "title": "Scheme Category",
+            "type": "string"
+          }
+        },
+        "required": [
+          "broad_family",
+          "scheme_category",
+          "family_count"
+        ],
+        "title": "FamilyDiscoveryCategoryGroup",
+        "type": "object"
+      },
+      "FamilyDiscoveryCategoryPair": {
+        "properties": {
+          "broad_family": {
+            "anyOf": [
+              {
+                "enum": [
+                  "equity",
+                  "debt",
+                  "hybrid",
+                  "index",
+                  "etf",
+                  "fund_of_funds",
+                  "solution_oriented",
+                  "life_cycle"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Broad Family"
+          },
+          "family_count": {
+            "minimum": 0.0,
+            "title": "Family Count",
+            "type": "integer"
+          },
+          "mapping_status": {
+            "enum": [
+              "mapped",
+              "unmapped"
+            ],
+            "title": "Mapping Status",
+            "type": "string"
+          },
+          "origin": {
+            "enum": [
+              "pinned",
+              "observed_unmapped"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
+          "scheme_category": {
+            "title": "Scheme Category",
+            "type": "string"
+          },
+          "scheme_type": {
+            "title": "Scheme Type",
+            "type": "string"
+          },
+          "source_scheme_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Scheme Type"
+          }
+        },
+        "required": [
+          "scheme_type",
+          "source_scheme_type",
+          "scheme_category",
+          "broad_family",
+          "mapping_status",
+          "origin",
+          "family_count"
+        ],
+        "title": "FamilyDiscoveryCategoryPair",
+        "type": "object"
+      },
       "FamilyDiscoveryError": {
         "properties": {
           "detail": {
@@ -189,6 +333,7 @@
             "additionalProperties": {
               "type": "integer"
             },
+            "description": "Distinct Regular families before both broad_family and category; unmapped is a status bucket.",
             "title": "Broad Family Counts",
             "type": "object"
           },
@@ -213,6 +358,9 @@
           "catalogue_revision": {
             "title": "Catalogue Revision",
             "type": "string"
+          },
+          "category_facets": {
+            "$ref": "#/components/schemas/FamilyDiscoveryCategoryFacets"
           },
           "mapping_sha256": {
             "title": "Mapping Sha256",
@@ -265,6 +413,7 @@
           "results",
           "broad_family_counts",
           "broad_family_labels",
+          "category_facets",
           "mapping_version",
           "mapping_sha256",
           "catalogue_revision",

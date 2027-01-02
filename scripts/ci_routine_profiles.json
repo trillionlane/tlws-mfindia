@@ -13,7 +13,7 @@
         "tests/test_family_discovery_postgres.py",
         "tests/test_ro01_reader_policy_postgres.py"
       ],
-      "protected_sha256": "1068242fc6ad261e90b7075f96b7528affb11260a8e4162cbf81162ed8d6f989",
+      "protected_sha256": "5798cb3f033abd028cf833ca29cafa970f3a1a8cd3bb81d075824b89eeb18cf2",
       "source": "src/mfdataindia/api/family_discovery.py",
       "tests": [
         "tests/test_family_discovery.py",

@@ -3,6 +3,7 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -334,7 +335,12 @@ class Fake:
         if path == "/api/health":
             return {"ok": True}
         if path == "/openapi.json":
-            c = json.loads((ROOT / "contracts/mfdataindia-family-discovery-v2.json").read_text())
+            # The sealed FL03 smoke checks its release's schema even as the
+            # current family-discovery contract evolves on later branches.
+            c = json.loads(subprocess.check_output(
+                ["git", "show", f"{smoke.SOURCE}:contracts/mfdataindia-family-discovery-v2.json"],
+                cwd=ROOT,
+            ))
             for other in (
                 "/api/fund-families",
                 "/api/internal/v1/fund-roster",

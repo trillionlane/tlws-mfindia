@@ -28,6 +28,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.fixture
 def population(nav_store):
+    yield from _population(nav_store)
+
+
+@pytest.fixture
+def category_population(nav_store):
+    yield from _population(nav_store, include_income=True)
+
+
+def _population(nav_store, *, include_income=False):
     store = nav_store
     owner = store.connect()
     _insert_fixture(owner.cursor())
@@ -101,6 +110,17 @@ def population(nav_store):
     for i in range(11, 63):
         add(i, "Equity Scheme - Large Cap Fund")
     add(63, "Children’s Fund - Childrens' Fund")
+    if include_income:
+        add(64, "Income")
+        add(65, "Income", scheme_type="CLOSE_ENDED")
+        add(66, "Income", scheme_type="INTERVAL", amc=900003)
+        owner.execute("""INSERT INTO mf.funds(amfi_scheme_code,scheme_name,scheme_name_norm,amc_id,
+            scheme_type,scheme_category,plan_type,plan_source,option_type)
+            VALUES(915001,'Tied Fund Regular IDCW','TIED FUND REGULAR IDCW',900002,
+            'OPEN_ENDED','Income','REGULAR','COLUMN','IDCW')""")
+        owner.execute(
+            "INSERT INTO mf.fund_variants(amfi_scheme_code,group_key,base_scheme_name) VALUES(915001,'FL03-64','Tied Fund')"
+        )
     owner.execute("""INSERT INTO mf.funds(amfi_scheme_code,scheme_name,scheme_name_norm,amc_id,
         scheme_type,scheme_category,plan_type,plan_source,option_type,is_defunct)
         VALUES(915000,'Tied Fund Defunct Growth','TIED FUND DEFUNCT GROWTH',900002,
@@ -279,6 +299,84 @@ def test_native_identity_drift_and_catalogue_revision_are_not_silently_repaired(
     with pytest.raises(HTTPException) as changed:
         read(reader, expected_revision=first["catalogue_revision"])
     assert changed.value.status_code == 409
+
+
+def test_native_category_facets_use_the_full_filtered_population(category_population):
+    owner, reader, extra = category_population
+    before = preserved(owner)
+    first = read(reader, per_page=1)
+    facets = first["category_facets"]
+    assert set(facets) == {"pairs", "groups"}
+    assert sum(first["broad_family_counts"].values()) == first["total"]
+    pinned = [pair for pair in facets["pairs"] if pair["origin"] == "pinned"]
+    assert len(pinned) == 104
+    assert [
+        (pair["scheme_type"], pair["source_scheme_type"], pair["scheme_category"],
+         pair["broad_family"], pair["mapping_status"])
+        for pair in pinned
+    ] == [
+        (entry["scheme_type"], entry["source_scheme_type"], entry["scheme_category"],
+         entry["broad_family"], entry["mapping_status"])
+        for entry in f.taxonomy()["entries"]
+    ]
+    assert {pair["scheme_type"]: pair["family_count"] for pair in pinned
+            if pair["scheme_category"] == "Income"} == {
+        "OPEN_ENDED": 1, "CLOSE_ENDED": 1, "INTERVAL": 1
+    }
+    dynamic = [pair for pair in facets["pairs"] if pair["origin"] == "observed_unmapped"]
+    assert [(pair["scheme_category"], pair["family_count"]) for pair in dynamic] == [
+        ("", 1), ("New Unseen Category", 1),
+    ]
+    assert all(pair["mapping_status"] == "unmapped" and pair["broad_family"] is None
+               and pair["source_scheme_type"] is None for pair in dynamic)
+
+    def groups(payload):
+        value = payload["category_facets"]
+        grouped = {(g["broad_family"], g["scheme_category"]): g["family_count"]
+                   for g in value["groups"]}
+        assert len(grouped) == len(value["groups"])
+        assert set(broad for broad, _ in grouped) == set(payload["broad_family_counts"])
+        for broad, total in payload["broad_family_counts"].items():
+            assert sum(n for (b, _), n in grouped.items() if b == broad) == total
+        return grouped
+
+    first_groups = groups(first)
+    assert sum(broad != "unmapped" for broad, _ in first_groups) == 100
+    assert first_groups[("debt", "Income")] == 3
+    assert {label: n for (broad, label), n in first_groups.items() if broad == "unmapped"} == {
+        "Growth": 1, "": 1, "New Unseen Category": 1,
+    }
+    expected = first["catalogue_revision"]
+    app = create_enabled_app("offline")
+    app.state.db_pool = SimpleNamespace(connection=lambda: nullcontext(reader))
+    client = TestClient(app)
+    for selectors in ({"category": "Income"}, {"category": "Income", "broad_family": "debt"}):
+        response = client.get(f.PATH, params={**selectors, "expected_revision": expected})
+        assert response.status_code == 200
+        body = response.json()
+        assert body["category_facets"] == facets
+        assert body["total"] == 3 and body["broad_family_counts"] == first["broad_family_counts"]
+        assert groups(body) == first_groups
+        assert {item["tlws_mf_id"] for item in body["results"]} == {
+            extra[i][1] for i in (64, 65, 66)
+        }
+    assert read(reader, page=100, sort="nav", expected_revision=expected)["category_facets"] == facets
+    assert client.get(f.PATH, params={"expected_revision": "0" * 64}).status_code == 409
+
+    shared = {"q": "Tied Fund", "amc": "Plan Scope Test AMC", "option": "GROWTH"}
+    filtered = read(reader, **shared, broad_family="equity", category="Income")
+    assert filtered["total"] == 0 and groups(filtered)[("debt", "Income")] == 2
+    assert groups(read(reader, **shared, live=False))[("equity", "Equity Scheme - Large Cap Fund")] == (
+        groups(filtered)[("equity", "Equity Scheme - Large Cap Fund")] + 1
+    )
+    children = read(reader, **shared, collection="childrens_funds", category="Income")
+    assert children["total"] == 0 and groups(children)[("debt", "Income")] == 0
+    assert children["broad_family_counts"]["solution_oriented"] == 2
+    empty = read(reader, q="900202")  # Direct exact-code match contributes nothing.
+    assert len(empty["category_facets"]["pairs"]) == 104
+    assert all(pair["family_count"] == 0 for pair in empty["category_facets"]["pairs"])
+    assert not any(groups(empty).values())
+    assert preserved(owner) == before
 
 
 @pytest.mark.parametrize(

@@ -83,9 +83,36 @@ one representative. The broad selector then applies before family grouping.
 A Growth or exact-code request cannot borrow a different sibling's eligibility.
 Representative preference is Growth, then explicit REGULAR, then AMFI code.
 `variant_count` counts only matching eligible variants. `total` counts distinct
-matching durable families after every filter. Tile counts count distinct families
-after all non-broad filters, before the broad filter. A contradictory broad/exact
-pair yields total 0 and no rows while preserving truthful pre-broad tile counts.
+matching durable families after every filter. A contradictory broad/exact pair
+yields total 0 and no rows while preserving the primary counts described below.
+
+### C04 category facets
+
+`broad_family_counts` counts distinct `tlws_mf_id` values after
+q/AMC/option/live/collection and before both the broad-family and exact-category
+filters. These filters match the same eligible Regular variant. Facet counts
+and page results come from the same read-only request transaction. Facets are
+independent of page, page size and sort. `total` honors both selectors.
+
+`category_facets.pairs` contains the 104 exact stored-type/category pairs from
+`fund-lounge-amfi-2026-12-10-v1` in taxonomy order, even when their counts are
+zero. This includes the two pinned unmapped Growth pairs. Any additional pair
+observed in the filtered population appears as `observed_unmapped` with its
+literal stored category (including an empty string), null broad family and null
+published type heading. Unknown pairs only contribute to the `unmapped` count.
+
+`category_facets.groups` contains zero-inclusive pinned subcategories keyed by
+`(broad_family, scheme_category)`, plus groups for any observed unpinned pairs.
+Labels are exact source literals. The three exact Debt/Income pairs form one
+`debt` / `Income` group.
+`broad_family=debt&category=Income` returns that union, and category-only requests
+still match the exact category across types. Unmapped labels are grouped under
+the `unmapped` status bucket, which is not a broad-family selector. For every
+bucket the sum of group counts equals its `broad_family_counts` value. The base
+identity guard requires each eligible family to belong to one exact pair, so
+Regular siblings only contribute once. The existing mapping hash and catalogue
+revision cover the inputs to these facets. A mismatching expected revision
+still returns 409.
 
 Every sort ends with C-collation scheme name, exact AMFI code and durable ID.
 Metric sorts use the existing NAV/current-facts reads for the selected

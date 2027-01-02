@@ -63,6 +63,31 @@ class FamilyDiscoveryItem(BaseModel):
     )
 
 
+class FamilyDiscoveryCategoryPair(BaseModel):
+    scheme_type: str
+    source_scheme_type: str | None
+    scheme_category: str
+    broad_family: BroadFamily | None
+    mapping_status: Literal["mapped", "unmapped"]
+    origin: Literal["pinned", "observed_unmapped"]
+    family_count: int = Field(ge=0)
+
+
+class FamilyDiscoveryCategoryGroup(BaseModel):
+    broad_family: BroadFamily | Literal["unmapped"]
+    scheme_category: str
+    family_count: int = Field(ge=0)
+
+
+class FamilyDiscoveryCategoryFacets(BaseModel):
+    groups: list[FamilyDiscoveryCategoryGroup] = Field(
+        description="Subcategories keyed by broad_family bucket and exact scheme_category, including pinned zeros and explicit unmapped groups."
+    )
+    pairs: list[FamilyDiscoveryCategoryPair] = Field(
+        description="All 104 exact pinned pairs, including zeros, plus unpinned unmapped pairs observed under the facet filters."
+    )
+
+
 class FamilyDiscoveryPage(BaseModel):
     plan: Literal["regular"]
     total: int
@@ -70,8 +95,11 @@ class FamilyDiscoveryPage(BaseModel):
     per_page: int
     sort: str
     results: list[FamilyDiscoveryItem]
-    broad_family_counts: dict[str, int]
+    broad_family_counts: dict[str, int] = Field(
+        description="Distinct Regular families before both broad_family and category; unmapped is a status bucket."
+    )
     broad_family_labels: dict[str, str]
+    category_facets: FamilyDiscoveryCategoryFacets
     mapping_version: str
     mapping_sha256: str
     catalogue_revision: str
@@ -101,6 +129,52 @@ def taxonomy(path=None):
     if len(entries) != 104 or len(set(keys)) != len(keys):
         raise ValueError("FAMILY_DISCOVERY_MAPPING_DIFFERS")
     return value
+
+
+def _category_counts(mapping, observed_pairs):
+    """Project disjoint exact-pair counts after the base pair-identity guard."""
+    primary = {**dict.fromkeys(mapping["labels"], 0), "unmapped": 0}
+    groups = {}
+    pairs = []
+    counts = {(row["scheme_type"], row["scheme_category"]): row["n"] for row in observed_pairs}
+
+    def add_pair(scheme_type, scheme_category, source_type, broad, status, origin, n):
+        bucket = broad or "unmapped"
+        primary[bucket] += n
+        key = (bucket, scheme_category)
+        groups[key] = groups.get(key, 0) + n
+        pairs.append(
+            {
+                "scheme_type": scheme_type,
+                "source_scheme_type": source_type,
+                "scheme_category": scheme_category,
+                "broad_family": broad,
+                "mapping_status": status,
+                "origin": origin,
+                "family_count": n,
+            }
+        )
+
+    for entry in mapping["entries"]:
+        key = (entry["scheme_type"], entry["scheme_category"])
+        add_pair(
+            *key,
+            entry["source_scheme_type"],
+            entry["broad_family"],
+            entry["mapping_status"],
+            "pinned",
+            counts.pop(key, 0),
+        )
+    for key, n in sorted(counts.items()):
+        add_pair(*key, None, None, "unmapped", "observed_unmapped", n)
+
+    return primary, {
+        "groups": [
+            {"broad_family": broad, "scheme_category": label, "family_count": n}
+            for (broad, label), n in sorted(groups.items())
+        ],
+        "pairs": pairs,
+    }
 
 
 def read_page(conn, query: FamilyDiscoveryQuery):
@@ -136,9 +210,8 @@ def read_page(conn, query: FamilyDiscoveryQuery):
         else ""
     )
     order += 'scheme_name COLLATE "C", amfi_scheme_code, tlws_mf_id'
-    # One base population and one snapshot. All selectors precede representative
-    # choice; tiles precede broad-family selection, not the other selectors.
-    # Unknown pairs stay visible as unmapped, never matched by a keyword.
+    # Facets and representatives share the filtered variant population and
+    # snapshot. Only representatives apply the broad and exact-category filters.
     result = conn.execute(
         f"""
         WITH taxonomy AS (
@@ -162,20 +235,21 @@ def read_page(conn, query: FamilyDiscoveryQuery):
         ), conflicting_category_families AS MATERIALIZED (
             SELECT tlws_mf_id FROM base GROUP BY tlws_mf_id
             HAVING count(DISTINCT (scheme_type,scheme_category))>1
-        ), scoped AS MATERIALIZED (
+        ), facet_population AS MATERIALIZED (
             SELECT * FROM base
             WHERE NOT EXISTS (SELECT 1 FROM conflicting_category_families)
               AND (%(q)s::text IS NULL OR scheme_name ILIKE %(like_q)s
                    OR amfi_scheme_code::text=%(q)s OR isin_primary=%(q)s)
               AND (%(amc)s::text IS NULL OR amfi_amc_name=%(amc)s)
-              AND (%(category)s::text IS NULL OR scheme_category=%(category)s)
               AND (%(option)s::text IS NULL OR option_type=%(option)s)
               AND (%(collection)s::text IS NULL OR collections ? %(collection)s)
         ), picked AS (
             SELECT *,row_number() OVER (PARTITION BY tlws_mf_id ORDER BY
                      (option_type='GROWTH') DESC,(plan_type='REGULAR') DESC,amfi_scheme_code) AS rn,
                    count(*) OVER (PARTITION BY tlws_mf_id) AS variant_count
-            FROM scoped WHERE (%(broad_family)s::text IS NULL OR broad_family=%(broad_family)s)
+            FROM facet_population
+            WHERE (%(category)s::text IS NULL OR scheme_category=%(category)s)
+              AND (%(broad_family)s::text IS NULL OR broad_family=%(broad_family)s)
         ), representatives AS MATERIALIZED (SELECT * FROM picked WHERE rn=1), scored AS (
             SELECT r.tlws_mf_id,r.slug,r.amfi_scheme_code,r.scheme_name,r.amfi_amc_name,
                    r.scheme_type,r.source_scheme_type,r.scheme_category,r.plan_type,r.plan_source,
@@ -188,9 +262,9 @@ def read_page(conn, query: FamilyDiscoveryQuery):
             LEFT JOIN LATERAL (SELECT nav,nav_date FROM mf.nav_history n
                 WHERE n.amfi_scheme_code=page.amfi_scheme_code
                 ORDER BY nav_date DESC LIMIT 1) n ON true
-        ), tile_counts AS (
-            SELECT coalesce(broad_family,'unmapped') AS family,count(DISTINCT tlws_mf_id) AS n
-            FROM scoped GROUP BY broad_family
+        ), pair_counts AS (
+            SELECT scheme_type,scheme_category,count(DISTINCT tlws_mf_id) AS n
+            FROM facet_population GROUP BY scheme_type,scheme_category
         )
         SELECT (SELECT count(*) FROM base) AS base_count,
                (SELECT count(*) FROM base WHERE tlws_mf_id IS NULL OR slug IS NULL) AS missing_links,
@@ -199,7 +273,7 @@ def read_page(conn, query: FamilyDiscoveryQuery):
                (SELECT count(*) FROM conflicting_category_families) AS conflicting_category_families,
                (SELECT count(*) FROM representatives) AS total,
                coalesce((SELECT jsonb_agg(to_jsonb(enriched_page) ORDER BY {order}) FROM enriched_page),'[]'::jsonb) AS results,
-               coalesce((SELECT jsonb_object_agg(family,n) FROM tile_counts),'{{}}'::jsonb) AS tiles,
+               coalesce((SELECT jsonb_agg(to_jsonb(pair_counts)) FROM pair_counts),'[]'::jsonb) AS pairs,
                (SELECT dataset_version FROM mf.dataset_summary WHERE singleton) AS dataset_version,
                (SELECT encode(sha256(convert_to(jsonb_build_array('family-discovery-v2',%(mapping_hash)s::text,
                    coalesce(jsonb_agg(to_jsonb(base) ORDER BY amfi_scheme_code),'[]'::jsonb))::text,'UTF8')),'hex')
@@ -217,6 +291,7 @@ def read_page(conn, query: FamilyDiscoveryQuery):
         raise HTTPException(503, detail="FAMILY_DISCOVERY_IDENTITY_UNAVAILABLE")
     if query.expected_revision is not None and query.expected_revision != result["revision"]:
         raise HTTPException(409, detail="FAMILY_DISCOVERY_REVISION_CHANGED")
+    broad_counts, category_facets = _category_counts(mapping, result["pairs"])
     return {
         "plan": "regular",
         "total": result["total"],
@@ -224,12 +299,9 @@ def read_page(conn, query: FamilyDiscoveryQuery):
         "per_page": query.per_page,
         "sort": query.sort,
         "results": result["results"],
-        "broad_family_counts": {
-            **{k: 0 for k in mapping["labels"]},
-            "unmapped": 0,
-            **result["tiles"],
-        },
+        "broad_family_counts": broad_counts,
         "broad_family_labels": mapping["labels"],
+        "category_facets": category_facets,
         "mapping_version": mapping["mapping_version"],
         "mapping_sha256": MAPPING_SHA256,
         "catalogue_revision": result["revision"],
