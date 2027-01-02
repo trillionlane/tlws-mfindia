@@ -124,6 +124,38 @@ class TestNavHealthCandidate(unittest.TestCase):
         self.assertEqual(result["status"], "DAILY_REFRESH_CATALOGUE_HELD")
         self.assertEqual(result["health"], {"state": "UNAVAILABLE"})
 
+    def test_unserved_holds_are_still_held_and_counted_as_not_consumer_impacting(self):
+        published = receipt([153811], state="CATALOGUE_PUBLISHED_WITH_HOLDS")
+        published["catalogue"]["frozen_codes"] = [153811]
+        # Without the publication's classification every hold counts as impacting.
+        unclassified = project(published)
+        self.assertEqual(unclassified["catalogue_state"], "CATALOGUE_PUBLISHED_WITH_HOLDS")
+        self.assertEqual(unclassified["hold_count"], 1)
+        self.assertEqual(unclassified["consumer_impacting_hold_count"], 1)
+
+        published["catalogue"]["consumer_impacting_holds"] = []
+        unserved = project(published)
+        # Still a hold for telemetry, so a recovery is reported only when every
+        # hold clears; the count alone says none is served.
+        self.assertEqual(unserved["catalogue_state"], "CATALOGUE_PUBLISHED_WITH_HOLDS")
+        self.assertEqual((unserved["hold_count"], unserved["consumer_impacting_hold_count"]), (1, 0))
+        self.assertEqual(unserved["hold_roster_sha256"], unclassified["hold_roster_sha256"])
+        healthy = {"catalogue_state": "CATALOGUE_PUBLISHED", "last_full_catalogue_age_days": 31}
+        self.assertEqual(transition(unserved, healthy, stale_after_days=7)["hold"], "NEW_HOLD")
+        self.assertEqual(transition(healthy, unserved, stale_after_days=7)["hold"], "RECOVERED")
+        self.assertEqual(transition(unserved, unclassified, stale_after_days=7)["hold"], "REPEAT_SUPPRESSED")
+
+        published["catalogue"]["consumer_impacting_holds"] = [153811]
+        self.assertEqual(project(published)["consumer_impacting_hold_count"], 1)
+        # A classification that is not a list of codes is no classification.
+        for bad in (None, "153811", ["153811"], [1.5]):
+            published["catalogue"]["consumer_impacting_holds"] = bad
+            self.assertEqual(project(published)["consumer_impacting_hold_count"], 1)
+        published["catalogue"]["consumer_impacting_holds"] = []
+        published["catalogue"]["state"] = "CATALOGUE_PUBLISHED"
+        published["catalogue"]["holds"] = []
+        self.assertEqual(project(published)["consumer_impacting_hold_count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

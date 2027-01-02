@@ -89,12 +89,13 @@ def _code(scheme):
     return int(digits) if digits.isascii() and digits.isdecimal() else None
 
 
-def _published(snapshot, holds, frozen):
+def _published(snapshot, holds, frozen, impacting):
     """The receipt for a snapshot already committed: unchanged, or with its holds."""
     if not holds:
         return {"state": "CATALOGUE_UNCHANGED", "snapshot": snapshot}
     return {"state": "CATALOGUE_PUBLISHED_WITH_HOLDS", "holds": holds,
-            "frozen_codes": sorted(frozen), "hold_count": len(holds), "snapshot": snapshot}
+            "frozen_codes": sorted(frozen), "hold_count": len(holds),
+            "consumer_impacting_holds": impacting, "snapshot": snapshot}
 
 
 def publish_catalogue(store, schemes, report, fetch, *, as_of: date, feed_date: date,
@@ -114,6 +115,7 @@ def publish_catalogue(store, schemes, report, fetch, *, as_of: date, feed_date: 
             resolution = families.resolve(existing, keys, source, conflicts,
                                           dispositions=dispositions)
             frozen, blocking = families.freeze_partition(resolution.holds)
+            impacting = families.consumer_impacting(frozen, existing)
             holds = [list(hold) for hold in resolution.holds]
             # The same feed on the same day replays only the decision already
             # published: an identical hold roster. One that changed since, because
@@ -121,7 +123,7 @@ def publish_catalogue(store, schemes, report, fetch, *, as_of: date, feed_date: 
             if (prior and prior["snapshot_date"] == as_of
                     and prior["content_hash"] == fetch.content_sha256
                     and _published_holds(conn, prior) == holds):
-                return _published(prior, resolution.holds, frozen)
+                return _published(prior, resolution.holds, frozen, impacting)
             if holds:
                 conn.execute("""
                     INSERT INTO mf_identity.catalogue_holds (source_hash, source_date, reasons)
@@ -210,7 +212,8 @@ def publish_catalogue(store, schemes, report, fetch, *, as_of: date, feed_date: 
             }
             if frozen:
                 result.update(holds=resolution.holds, frozen_codes=sorted(frozen),
-                              hold_count=len(resolution.holds))
+                              hold_count=len(resolution.holds),
+                              consumer_impacting_holds=impacting)
             return result
 
 

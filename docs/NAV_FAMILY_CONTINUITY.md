@@ -159,8 +159,8 @@ catalogue and any newly verified scheme prices in a separate transaction.
 Recompute calculations invalidated by a catalogue-only identity revision before
 committing that catalogue.
 Both use the existing NAV operation lock. A hold is durably recorded, and the
-daily job still exits 1 while any hold stands, even when verified prices
-committed.
+daily job still exits 1 while any hold on a served scheme stands, even when
+verified prices committed.
 
 A hold that names a scheme code (`IDENTIFIERS_CHANGED`, `MEMBERSHIP_UNRESOLVED`,
 `SOURCE_CODE_CONFLICT`) freezes that code alone and every other scheme
@@ -172,10 +172,27 @@ back if anything else about it changed. Its verified prices stay withheld until
 a disposition releases it. A hold that names a family cannot be split this way
 and holds the whole catalogue, as does a feed with nothing but frozen codes.
 The receipt's `catalogue.state` is `CATALOGUE_PUBLISHED_WITH_HOLDS` for the
-first case and `CATALOGUE_HELD` for the second; the daily `status` is
-`DAILY_REFRESH_CATALOGUE_HELD` for both, and the receipt's `catalogue_state`,
-`hold_count` and `frozen_codes` tell them apart. A partial publication advances
-the catalogue snapshot date like any other.
+first case and `CATALOGUE_HELD` for the second. The daily `status` is
+`DAILY_REFRESH_CATALOGUE_HELD` for the second, and for the first whenever a
+frozen code is served; the receipt's `catalogue_state`, `hold_count`,
+`frozen_codes`, `consumer_impacting_holds` and `out_of_scope_holds` tell them
+apart. A partial publication advances the catalogue snapshot date like any other.
+
+A hold on a scheme that is not served does not fail the refresh. A frozen code
+is consumer-impacting only when it is in scope and not defunct under its
+committed identity, and the publication names those in the receipt's
+`consumer_impacting_holds`; the rest are its `out_of_scope_holds`. When holds
+remain and none is consumer-impacting, the daily `status` is `DAILY_REFRESH_OK`
+and the job exits 0: the catalogue moved on, and nothing a consumer can see is
+stale. The holds are still written to `mf_identity.catalogue_holds`, still
+counted in `hold_count`, still named in `frozen_codes`, and still shown by
+`--list-holds`. Any consumer-impacting hold keeps `DAILY_REFRESH_CATALOGUE_HELD`
+and exit 1, as do a family-level hold and a catalogue that published nothing.
+Both statuses are the two tokens the alerting matches by exact equality, so
+this change is invisible to it by design. The health projection keeps such a
+run a hold, as today: a recovery is reported only when every hold clears, and
+its `consumer_impacting_hold_count` is what says none is served. A publication
+that did not classify its holds is never a success.
 
 Two things follow from leaving frozen codes out of the load. The snapshot's
 `records_ok` is the publishable count, so the completeness guard measures the

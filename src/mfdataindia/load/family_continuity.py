@@ -461,6 +461,17 @@ def freeze_partition(
     return frozenset(), holds
 
 
+def consumer_impacting(frozen, existing) -> list[int]:
+    """Frozen codes whose hold changes something a consumer can see.
+
+    Only a code served under its committed identity, in scope and not defunct,
+    is impacted: the catalogue moved on while it stayed frozen. A hold on an
+    unserved scheme is still recorded and listed, but changes nothing served.
+    """
+    return sorted(code for code in frozen
+                  if code in existing and existing[code].in_scope and not existing[code].defunct)
+
+
 def frozen_rows_fingerprint(conn, codes) -> str:
     """Digest every committed row a frozen code owns, minus the presence column.
 

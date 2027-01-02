@@ -211,8 +211,10 @@ def test_a_rerun_replays_only_a_roster_that_has_not_changed(monkeypatch):
     store.prior = {"snapshot_date": DAY, "content_hash": HASH, "source_fetch_id": 1}
     store.notes = store.fetches[0]["notes"]
     again = publish(store, feed, monkeypatch)
+    # The replay carries the classification too: 147265 is served, 154726 is Direct.
     assert again == {"state": "CATALOGUE_PUBLISHED_WITH_HOLDS", "holds": FROZEN,
-                     "frozen_codes": FROZEN_CODES, "hold_count": 2, "snapshot": store.prior}
+                     "frozen_codes": FROZEN_CODES, "hold_count": 2,
+                     "consumer_impacting_holds": [147265], "snapshot": store.prior}
     assert len(store.fetches) == len(store.snapshot_runs) == len(store.hold_rows) == 1
     assert len(store.loads) == len(store.presence) == 1
 
@@ -333,3 +335,134 @@ def test_health_transitions_treat_a_publication_with_holds_as_still_held():
     assert hold(published, partial) == "RECOVERED"
     assert hold(partial, published) == "NEW_HOLD"
     assert hold({**partial, "hold_roster_sha256": None}, published) == "HOLD_ROSTER_UNAVAILABLE"
+
+
+# -- a hold on an unserved scheme is not a failed refresh ---------------------------------
+
+def refresh_daily_v2(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import refresh_daily_v2
+    return refresh_daily_v2
+
+
+def daily(module, store, feed, monkeypatch):
+    """Publish, then the daily receipt the refresh prints for that publication."""
+    result = publish(store, feed, monkeypatch)
+    return module.receipt({"state": "NO_VERIFIED_PRICES", "rows": 0}, result,
+                          {"nav_last": DAY, "catalogue_snapshot_date": DAY}, FETCH, as_of=DAY)
+
+
+def committed(store, code, **changes):
+    next(fund_ for fund_ in store.funds if fund_["amfi_scheme_code"] == code).update(changes)
+
+
+def test_consumer_impacting_names_frozen_codes_served_under_their_committed_identity():
+    def variant(code, in_scope, defunct):
+        return family.Variant(code, "KEY", "Fixture Mutual Fund", "REGULAR", "GROWTH",
+                              ("INFTEST00001", None), in_scope=in_scope, defunct=defunct)
+
+    existing = {1: variant(1, True, False), 2: variant(2, False, False), 3: variant(3, True, True)}
+    assert family.consumer_impacting({3, 2, 1}, existing) == [1]
+    # A code with no committed identity is not served, so its hold touches nothing served.
+    assert family.consumer_impacting({4}, existing) == []
+    assert family.consumer_impacting(set(), existing) == []
+
+
+def test_a_hold_on_an_unserved_scheme_alone_does_not_fail_the_refresh(monkeypatch):
+    from mfdataindia.jobs import nav_health
+
+    module = refresh_daily_v2(monkeypatch)
+    store, feed = catalogue(147265, 154728)  # 154726 is Direct: the only hold left
+    result = daily(module, store, feed, monkeypatch)
+    assert result["catalogue_state"] == "CATALOGUE_PUBLISHED_WITH_HOLDS"
+    assert result["catalogue"]["consumer_impacting_holds"] == []
+    # The status is exactly the token the success metric counts; the job's exit
+    # rule is status == OK, so this run exits 0.
+    assert result["status"] == module.OK
+    # It is still a hold: recorded, counted, and its frozen code named.
+    assert (result["hold_count"], result["frozen_codes"]) == (1, [154726])
+    assert (result["consumer_impacting_holds"], result["out_of_scope_holds"]) == ([], [154726])
+    assert len(store.hold_rows) == 1
+    # The health projection keeps it a hold and carries the split as a count.
+    health = nav_health.project(result)
+    assert health["catalogue_state"] == "CATALOGUE_PUBLISHED_WITH_HOLDS"
+    assert (health["hold_count"], health["consumer_impacting_hold_count"]) == (1, 0)
+
+
+def test_a_hold_on_a_served_scheme_still_fails_the_refresh(monkeypatch):
+    module = refresh_daily_v2(monkeypatch)
+    store, feed = catalogue(154726, 154728)  # 147265 is Regular, in scope: the only hold left
+    result = daily(module, store, feed, monkeypatch)
+    assert result["status"] == module.HELD  # the failures policy's token; exit 1
+    assert (result["consumer_impacting_holds"], result["out_of_scope_holds"]) == ([147265], [])
+
+
+def test_one_served_hold_among_unserved_ones_fails_the_refresh_and_is_named(monkeypatch):
+    module = refresh_daily_v2(monkeypatch)
+    store, feed = catalogue(154728)  # 147265 served, 154726 Direct
+    result = daily(module, store, feed, monkeypatch)
+    assert result["status"] == module.HELD
+    assert result["frozen_codes"] == [147265, 154726]
+    assert (result["consumer_impacting_holds"], result["out_of_scope_holds"]) == (
+        [147265], [154726])
+
+
+def test_a_served_code_that_is_defunct_as_committed_is_not_consumer_impacting(monkeypatch):
+    module = refresh_daily_v2(monkeypatch)
+    store, feed = catalogue(154726, 154728)  # 147265 held, in scope but defunct as committed
+    committed(store, 147265, is_defunct=True)
+    result = daily(module, store, feed, monkeypatch)
+    assert result["catalogue"]["consumer_impacting_holds"] == []
+    assert result["status"] == module.OK
+    assert result["out_of_scope_holds"] == [147265]
+
+
+def test_the_health_projection_agrees_with_the_daily_status_in_every_case(monkeypatch):
+    from mfdataindia.jobs import nav_health
+
+    module = refresh_daily_v2(monkeypatch)
+    healthy = {"catalogue_state": "CATALOGUE_PUBLISHED", "last_full_catalogue_age_days": 0}
+    # (released by disposition, committed changes, is the refresh a success?)
+    cases = [((147265, 154728), {}, True), ((154726, 154728), {}, False), ((154728,), {}, False),
+             ((154726, 154728), {147265: {"is_defunct": True}}, True)]
+    for released, changes, success in cases:
+        store, feed = catalogue(*released)
+        for code, change in changes.items():
+            committed(store, code, **change)
+        result = daily(module, store, feed, monkeypatch)
+        health = nav_health.project(result)
+        assert (result["status"] == module.OK) is success
+        # Health keeps every hold as a hold: the state and roster are as today,
+        # and a recovery is reported only when every hold clears. The count of
+        # consumer-impacting holds is what agrees with the daily status.
+        assert health["catalogue_state"] == "CATALOGUE_PUBLISHED_WITH_HOLDS"
+        assert health["hold_count"] == result["hold_count"] == len(result["frozen_codes"])
+        assert health["consumer_impacting_hold_count"] == len(result["consumer_impacting_holds"])
+        assert (health["consumer_impacting_hold_count"] == 0) is success
+        assert nav_health.transition(health, healthy, stale_after_days=3)["hold"] == "NEW_HOLD"
+        assert nav_health.transition(healthy, health, stale_after_days=3)["hold"] == "RECOVERED"
+        assert nav_health.transition(health, health, stale_after_days=3)["hold"] == "REPEAT_SUPPRESSED"
+
+
+def test_with_no_holds_the_refresh_is_unchanged(monkeypatch):
+    module = refresh_daily_v2(monkeypatch)
+    store, feed = catalogue(147265, 154726, 154728)
+    result = daily(module, store, feed, monkeypatch)
+    assert result["status"] == module.OK
+    assert (result["hold_count"], result["frozen_codes"], result["consumer_impacting_holds"],
+            result["out_of_scope_holds"]) == (0, [], None, [])
+    assert result["health"]["catalogue_state"] == "CATALOGUE_PUBLISHED"
+    assert result["health"]["consumer_impacting_hold_count"] == 0
+
+
+def test_a_publication_that_did_not_classify_its_holds_is_never_a_success(monkeypatch):
+    # The fail-closed default: an absent classification is not "none".
+    module = refresh_daily_v2(monkeypatch)
+    result = module.receipt(
+        {"state": "NO_VERIFIED_PRICES", "rows": 0},
+        {"state": "CATALOGUE_PUBLISHED_WITH_HOLDS", "holds": FROZEN, "frozen_codes": FROZEN_CODES},
+        {"nav_last": DAY}, FETCH, as_of=DAY)
+    assert result["status"] == module.HELD
+    assert result["consumer_impacting_holds"] is None and result["out_of_scope_holds"] == []
+    assert result["health"]["catalogue_state"] == "CATALOGUE_PUBLISHED_WITH_HOLDS"
+    assert result["health"]["consumer_impacting_hold_count"] == result["hold_count"] == 2

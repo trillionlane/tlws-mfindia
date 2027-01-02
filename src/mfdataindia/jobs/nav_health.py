@@ -13,6 +13,10 @@ HELD = frozenset({"CATALOGUE_HELD", "CATALOGUE_PUBLISHED_WITH_HOLDS"})
 STATES = HELD | {"CATALOGUE_PUBLISHED", "CATALOGUE_UNCHANGED"}
 
 
+def _codes(value):
+    return type(value) is list and all(type(code) is int for code in value)
+
+
 def _bounded_date(value, *, optional=False):
     if value is None and optional:
         return None
@@ -62,6 +66,11 @@ def project(receipt: dict) -> dict:
 
     fingerprint = None
     hold_count = 0
+    # A hold on an unserved code is still a hold for telemetry: the state stays
+    # held and the roster is fingerprinted, so a recovery is reported only when
+    # every hold clears. The count of consumer-impacting holds tells the two
+    # apart. Without the publication's classification every hold counts as one.
+    impacting = 0
     if catalogue_state in HELD:
         holds = catalogue.get("holds")
         if holds is None:
@@ -85,6 +94,9 @@ def project(receipt: dict) -> dict:
             hold_count = len(pairs)
     elif "holds" in catalogue and catalogue["holds"]:
         raise ValueError("holds on successful catalogue")
+    classified = catalogue.get("consumer_impacting_holds")
+    if catalogue_state in HELD:
+        impacting = len(classified) if _codes(classified) else hold_count
 
     return {
         "catalogue_state": catalogue_state,
@@ -96,6 +108,7 @@ def project(receipt: dict) -> dict:
         "last_full_catalogue_age_days": (observed - last_good).days if last_good else None,
         "hold_count": hold_count,
         "hold_roster_sha256": fingerprint,
+        "consumer_impacting_hold_count": impacting,
     }
 
 
