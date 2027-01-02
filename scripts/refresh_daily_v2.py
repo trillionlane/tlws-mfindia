@@ -219,16 +219,18 @@ def record_dispositions(dsn, source, *, inline=False):
                                    "disposition can release")
                 if exists:
                     raise Rejected(f"code {code}: this transition already has a disposition")
-            conn.executemany("""
-                INSERT INTO mf_identity.catalogue_dispositions
-                    (amfi_scheme_code, old_option, old_isin_payout, old_isin_reinvest,
-                     new_option, new_isin_payout, new_isin_reinvest,
-                     reason, evidence, approved_by, source_hash)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            """, [(code, old_option, *old, new_option, *new,
-                   reason, evidence, approved_by, fetch.content_sha256)
-                  for code, old_option, new_option, old, new, reason, evidence, approved_by
-                  in rows])
+            # executemany is a cursor method; a psycopg connection has none.
+            with conn.cursor() as cur:
+                cur.executemany("""
+                    INSERT INTO mf_identity.catalogue_dispositions
+                        (amfi_scheme_code, old_option, old_isin_payout, old_isin_reinvest,
+                         new_option, new_isin_payout, new_isin_reinvest,
+                         reason, evidence, approved_by, source_hash)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """, [(code, old_option, *old, new_option, *new,
+                       reason, evidence, approved_by, fetch.content_sha256)
+                      for code, old_option, new_option, old, new, reason, evidence, approved_by
+                      in rows])
     return {"recorded": [{"amfi_scheme_code": code, "old_option": old_option,
                           "new_option": new_option, "old_isins": list(old), "new_isins": list(new)}
                          for code, old_option, new_option, old, new, *_ in rows],
