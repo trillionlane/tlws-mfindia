@@ -36,20 +36,42 @@ DISPOSITION_FIELDS = frozenset({
 })
 
 
+#: The daily status tokens. Both alert policies match these by exact equality:
+#: the 'missing successful refresh' metric counts ``jsonPayload.status="DAILY_REFRESH_OK"``
+#: and the failures policy counts ``jsonPayload.status="DAILY_REFRESH_CATALOGUE_HELD"``.
+#: A refresh that froze only unserved schemes is a success and says exactly ``OK``.
+OK = "DAILY_REFRESH_OK"
+HELD = "DAILY_REFRESH_CATALOGUE_HELD"
+WITH_HOLDS = "CATALOGUE_PUBLISHED_WITH_HOLDS"
+
+
 def receipt(prices, catalogue, freshness, fetch, *, as_of):
-    published = catalogue["state"] in {"CATALOGUE_PUBLISHED", "CATALOGUE_UNCHANGED"}
+    state = catalogue["state"]
     holds = catalogue.get("holds") or ()
+    frozen = list(catalogue.get("frozen_codes") or ())
+    # Only the publication can say which frozen codes are served under their
+    # committed identity, and it says so only when it published around holds.
+    # An absent classification is never taken as "none".
+    classified = catalogue.get("consumer_impacting_holds")
+    impacting = list(classified) if type(classified) is list else None
+    if state in {"CATALOGUE_PUBLISHED", "CATALOGUE_UNCHANGED"} or impacting == []:
+        status = OK
+    else:
+        status = HELD
     result = {
-        "status": "DAILY_REFRESH_OK" if published else "DAILY_REFRESH_CATALOGUE_HELD",
+        "status": status,
         "as_of": as_of,
         "fetch": {"content_sha256": fetch.content_sha256},
         "prices": prices,
         "catalogue": catalogue,
-        # Any hold still needs a human, published around or not, so the status
-        # the alerts key on is unchanged; these three tell the two apart.
-        "catalogue_state": catalogue["state"],
+        # A hold still needs a human, published around or not, and is still
+        # recorded and listed; these fields tell the outcomes apart without
+        # touching the status the alerts match.
+        "catalogue_state": state,
         "hold_count": len(holds),
-        "frozen_codes": list(catalogue.get("frozen_codes") or ()),
+        "frozen_codes": frozen,
+        "consumer_impacting_holds": impacting,
+        "out_of_scope_holds": sorted(set(frozen) - set(impacting)) if impacting is not None else [],
         **freshness,
     }
     try:
@@ -313,7 +335,7 @@ def main(argv=None):
         )
         result = receipt(prices, catalogue, nav.freshness(store), fetch, as_of=as_of)
         print(json.dumps(result, default=str, sort_keys=True), flush=True)
-    return 0 if result["status"] == "DAILY_REFRESH_OK" else 1
+    return 0 if result["status"] == OK else 1
 
 
 if __name__ == "__main__":
