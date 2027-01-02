@@ -13,6 +13,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from psycopg.rows import dict_row
 
 from mfdataindia.load import family_continuity as family
 from test_nav_family_continuity import scheme
@@ -46,7 +47,8 @@ def command(monkeypatch, nav_store):
     """
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     module = importlib.import_module("refresh_daily_v2")
-    with psycopg.connect(nav_store.dsn) as owner:
+    # A bare connection yields tuple rows; name the columns, as require_owner's own query does.
+    with psycopg.connect(nav_store.dsn, row_factory=dict_row) as owner:
         identity = owner.execute(
             "SELECT current_database() AS database, current_user AS principal").fetchone()
     monkeypatch.setattr(module, "OWNER", dict(identity))
@@ -103,7 +105,7 @@ def test_native_record_dispositions_command_writes_nothing_when_one_row_cannot_b
                       isin_div_reinvestment="INFTEST00003")
     start(store, [replace(row, nav_date=YESTERDAY) for row in (stable, shriram(True), flipped)])
     feed = [stable, shriram(False),
-            replace(scheme(3, "Plan Flip Fund", "INFTEST00013"), plan="DIRECT", option="IDCW",
+            replace(scheme(3, "Plan Flip Fund", "INFTEST00013", plan="DIRECT"), option="IDCW",
                     isin_div_reinvestment="INFTEST00003")]
     serve(command, monkeypatch, feed)
     conn = store.connect()
