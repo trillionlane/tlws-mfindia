@@ -24,7 +24,7 @@ HISTORICAL_SOURCE_HASHES = {
 }
 SOURCE_HASHES = {**current_attribution(HISTORICAL_SOURCE_HASHES),
     'src/mfdataindia/review/reader_access_profile.py': '579d1e44da04f9419d684f1aef17b4c5cea49d057c45708c1516b1f8943587b1',
-    'src/mfdataindia/review/reader_policy_source_version.py': '572d3a1d077f0ce31e60b819288c1bf58b3650e54dfa5b716cd221a77c84cc7c',
+    'src/mfdataindia/review/reader_policy_source_version.py': '4472edb28234b85925a53831d1ea714935301eae725177d51466356da4fa3d54',
     'src/mfdataindia/review/broad_reader_function_closure.py': 'a7542842bb3bdb899ed96de8094ceb83f5096b0439864b30db0c6b66b87d6977',
 }
 CONTEXT_SQL = """SELECT current_user::text AS effective, session_user::text AS authenticated,
