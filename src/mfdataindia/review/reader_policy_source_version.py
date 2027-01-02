@@ -32,7 +32,7 @@ def historical_ro02_attribution(historical):
 
 QUERY_PATH = "src/mfdataindia/api/queries.py"
 QUERY_PREVIOUS_SHA256 = "c2043667ab261be1ae02eb9e5f32658c142e325739487582a555530f0e3f691e"
-QUERY_CURRENT_SHA256 = "ca5a5d1bbcae0b4bda5d6f637d9685a152e83bde93ae847681d94b0a8a3a6eb5"
+QUERY_CURRENT_SHA256 = "6372a0f0aa6b671d01bd2d980ca133b22034e713b16dfe5858b3d20673afdec0"
 
 
 def current_attribution(historical):
