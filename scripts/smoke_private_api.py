@@ -19,7 +19,9 @@ import requests
 METADATA_IDENTITY_URL = (
     "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity"
 )
-REQUEST_TIMEOUT_SECONDS = 15
+# Correctness, not latency: on DEV the slowest smoked routes average 42 s (batch), 31 s
+# (search), 24 s (detail) and 20 s (tags) before and after deploys; latency is plan 1.7.
+REQUEST_TIMEOUT_SECONDS = 90
 METADATA_TIMEOUT_SECONDS = 3
 EXPECTED_TAG_DIMENSIONS = (
     "amc",
