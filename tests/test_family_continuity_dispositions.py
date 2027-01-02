@@ -294,8 +294,27 @@ def dispositions(*codes):
              "evidence": "AMFI NAVAll.txt 29 Dec 2026", "approved_by": "owner"} for code in codes]
 
 
+class Cursor:
+    """What a psycopg cursor offers. ``executemany`` lives here, not on the connection."""
+
+    def __init__(self, conn):
+        self.conn = conn
+
+    def executemany(self, query, params):
+        assert "INSERT INTO mf_identity.catalogue_dispositions" in query
+        self.conn.inserts.extend(params)
+        columns = ("amfi_scheme_code", "old_option", "old_isin_payout", "old_isin_reinvest",
+                   "new_option", "new_isin_payout", "new_isin_reinvest")
+        self.conn.pending.extend(dict(zip(columns, row[:7])) for row in params)
+
+
 class Database:
-    """Answers only what the refresh and its operator commands ask of a connection."""
+    """Answers only what the refresh and its operator commands ask of a connection.
+
+    Shaped like a psycopg connection: it has ``execute``, ``transaction`` and
+    ``cursor``, and no ``executemany``, so a caller that reaches for one on the
+    connection fails here as it would against the real driver.
+    """
 
     def __init__(self, funds=(), *, recorded_rows=(), installed=True, principal="mfdata_admin"):
         self.funds, self.recorded_rows, self.installed, self.principal = (
@@ -311,6 +330,10 @@ class Database:
 
     def connect(self):
         return self
+
+    @contextmanager
+    def cursor(self):
+        yield Cursor(self)
 
     @contextmanager
     def transaction(self, savepoint_name=None, force_rollback=False):
@@ -348,13 +371,6 @@ class Database:
             return Result([])  # no calculation is stale in a fixture catalogue
         raise AssertionError(sql)
 
-    def executemany(self, query, params):
-        assert "INSERT INTO mf_identity.catalogue_dispositions" in query
-        self.inserts.extend(params)
-        columns = ("amfi_scheme_code", "old_option", "old_isin_payout", "old_isin_reinvest",
-                   "new_option", "new_isin_payout", "new_isin_reinvest")
-        self.pending.extend(dict(zip(columns, row[:7])) for row in params)
-
 
 class Store(Database):
     """The same connection as PostgresStore presents it to the publication jobs."""
@@ -384,6 +400,15 @@ class Store(Database):
 
     def refresh_dataset_summary(self, name, **options):
         self.summaries = getattr(self, "summaries", []) + [name]
+
+
+def test_the_fake_connection_has_no_executemany_as_psycopg_has_none():
+    # The operator insert path reached for executemany on the connection, which
+    # psycopg does not have; a fake that offered one hid it until DEV. Keep the fake honest.
+    with pytest.raises(AttributeError):
+        Database().executemany("INSERT INTO mf_identity.catalogue_dispositions VALUES (%s)", [])
+    with Database().cursor() as cur:
+        assert hasattr(cur, "executemany")
 
 
 @pytest.fixture
