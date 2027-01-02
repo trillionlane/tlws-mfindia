@@ -1311,6 +1311,33 @@ def fund_peers(conn, code: int) -> dict[str, Any]:
     return out
 
 
+#: The subject's own record: its category and its AUM exactly as
+#: ``mf.current_fund_facts`` serves them, in one single-row read. Where the
+#: live-facts graph is activated that view evaluates the graph (about 600 ms on
+#: DEV), paid once for the fund the client asked for.
+_SUBJECT = """
+        SELECT f.amfi_scheme_code, ff.sebi_category_name, ff.aum
+        FROM mf.funds f LEFT JOIN mf.current_fund_facts ff
+             ON ff.amfi_scheme_code = f.amfi_scheme_code
+        WHERE f.amfi_scheme_code = %(code)s
+"""
+#: The peers' AUM: the baseline's, read set-based from the table. The view's AUM
+#: is the overlaid value where the official-facts overlay has one, but that
+#: overlay is the live-facts graph evaluated on read, and it costs minutes per
+#: evaluation on DEV whatever shape asks for it: joined to the peers, alone in
+#: a MATERIALIZED CTE, or merely counted. So the peer set reads
+#: ``fund_facts.aum``, and the deviation is bounded and stated in the PR: only a
+#: peer in a family whose AUM the overlay covers today (18 families at plan 1.7)
+#: shows its baseline number instead of its overlaid one, until the values
+#: projection is frozen (plan 1.7, C). The subject's own point keeps the view's
+#: exact value from the read above. The core view is ``fund_facts`` left-joined
+#: to the NAV projections, so a view row exists exactly when a ``fund_facts``
+#: row does: the peer set is unchanged, and nothing under the peer join can nest.
+_PEERS_AUM = """
+        LEFT JOIN mf.fund_facts b ON b.amfi_scheme_code = peers.amfi_scheme_code
+"""
+
+
 def risk_reward(conn, code: int) -> dict[str, Any]:
     """Category risk-reward map: (annualized volatility, CAGR) per peer fund.
 
@@ -1324,15 +1351,7 @@ def risk_reward(conn, code: int) -> dict[str, Any]:
     documented v1-eligibility change: distribution-adjusted risk figures do not
     exist, so mixing them into the risk/reward map would be a false signal.
     """
-    me = conn.execute(
-        """
-        SELECT f.amfi_scheme_code, f.scheme_name, ff.sebi_category_name, ff.aum
-        FROM mf.funds f LEFT JOIN mf.current_fund_facts ff
-             ON ff.amfi_scheme_code = f.amfi_scheme_code
-        WHERE f.amfi_scheme_code = %(code)s
-        """,
-        {"code": code},
-    ).fetchone()
+    me = conn.execute(_SUBJECT, {"code": code}).fetchone()
     if not me or not me["sebi_category_name"]:
         return {"code": code, "category": None, "points": []}
 
@@ -1349,13 +1368,8 @@ def risk_reward(conn, code: int) -> dict[str, Any]:
               AND {_plan_predicate()}
               AND {_comparison_eligible_predicate("f")}
         )
-        SELECT peers.*, ff.aum
-        FROM peers
-        JOIN LATERAL (
-            SELECT aum FROM mf.current_fund_facts
-            WHERE amfi_scheme_code = peers.amfi_scheme_code
-            OFFSET 0
-        ) ff ON true
+        SELECT peers.*, b.aum
+        FROM peers{_PEERS_AUM}
         ORDER BY peers.annual_vol
         """,
         {"cat": me["sebi_category_name"]},
@@ -1368,7 +1382,9 @@ def risk_reward(conn, code: int) -> dict[str, Any]:
             "vol": _f(r["annual_vol"]),
             "return": _f(r["cagr"]),
             "max_drawdown": _f(r["max_drawdown"]),
-            "aum": _f(r["aum"]),
+            # The subject's own bubble is the view's exact number; its peers
+            # carry the baseline until the values projection is frozen.
+            "aum": _f(me["aum"] if r["amfi_scheme_code"] == code else r["aum"]),
             "self": r["amfi_scheme_code"] == code,
         }
         for r in rows
