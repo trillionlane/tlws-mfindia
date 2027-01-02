@@ -29,7 +29,7 @@ IDENTITY = "dev-core-perm-261022a"
 WORKER = "scripts/diagnose_core_permissions_dev.py"
 WORKER_SHA = "e8c1ec3f79b6a98716828cfe21e2f043f59426dfd17f6aa2a6771c1e809d0e8e"
 # RO-01 current source-attribution version; historical receipts remain consumed.
-SPEC_SHA = '0ea96f8a7809ae9bbf59dea1af659b2bd07a33b82e1e0431ed8da8f8c0c08b02'
+SPEC_SHA = '61d8c4418a7dedfa52dba8f00e0ed7c0f353f3cc283b6754cc38d8fba2d1b254'
 STAGE = "core-permission-diagnostic-not-acceptance"
 ARTIFACTS = Path("/Users/deviojha/projects/codex/artifacts")
 START = ARTIFACTS / (NAME + "-controller-start.json")

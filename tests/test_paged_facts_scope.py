@@ -125,10 +125,16 @@ def test_family_name_page_combines_exact_baseline_and_overlay_values(monkeypatch
 
 def test_family_projection_guard_rejects_definition_drift(monkeypatch):
     definitions = {"resolved": "SELECT 1", "baseline": "SELECT 2", "overlay": "SELECT 3", "selected": "SELECT 4"}
+    # pg_get_viewdef's spelling changes when the API's mf,public search_path
+    # makes a reference to mf.fund_facts unqualified. Admit only that second
+    # pinned spelling for baseline; other view drift must still stop.
+    mf_path_baseline = "SELECT * FROM fund_facts"
     monkeypatch.setattr(queries, "_FAMILY_PAGE_PROJECTION_HASHES", {
         name: hashlib.sha256(value.encode()).hexdigest()
         for name, value in definitions.items()
     })
+    monkeypatch.setattr(queries, "_FAMILY_PAGE_BASELINE_MF_PATH_HASH",
+                        hashlib.sha256(mf_path_baseline.encode()).hexdigest())
 
     class DefinitionConnection:
         def execute(self, sql, params):
@@ -140,6 +146,11 @@ def test_family_projection_guard_rejects_definition_drift(monkeypatch):
 
     conn = DefinitionConnection()
     assert queries._family_page_projection_matches(conn)
+    definitions["baseline"] = mf_path_baseline
+    assert queries._family_page_projection_matches(conn)
+    definitions["baseline"] = "SELECT * FROM different_facts"
+    assert not queries._family_page_projection_matches(conn)
+    definitions["baseline"] = mf_path_baseline
     definitions["overlay"] = "SELECT changed"
     assert not queries._family_page_projection_matches(conn)
 

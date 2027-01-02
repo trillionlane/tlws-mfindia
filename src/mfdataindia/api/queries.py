@@ -48,6 +48,14 @@ _FAMILY_PAGE_PROJECTION_HASHES = {
     "selected": "ddae22fdf8aabe4fa8df440789f22248c3bc7868aa4cbea139cc4d414fb23060",
 }
 
+# The API pool sets search_path to mf,public. Under that path pg_get_viewdef
+# prints the same baseline view's mf.* references without the mf qualifier.
+# This is the exact alternate hash observed for that rendering; every other
+# projection remains bound to its single hash above.
+_FAMILY_PAGE_BASELINE_MF_PATH_HASH = (
+    "9f01964c76518c9189dfcda57545ce1e56303732c0c20dc4be7b0c01206a9248"
+)
+
 
 def _family_page_projection_matches(conn) -> bool:
     definitions = conn.execute(
@@ -57,11 +65,18 @@ def _family_page_projection_matches(conn) -> bool:
         "pg_get_viewdef(to_regclass('mf_live_facts.selected_fields'),true) AS selected",
         {},
     ).fetchone()
-    return bool(definitions) and all(
-        isinstance(definitions.get(name), str)
-        and hashlib.sha256(definitions[name].encode()).hexdigest() == expected
-        for name, expected in _FAMILY_PAGE_PROJECTION_HASHES.items()
-    )
+    if not definitions:
+        return False
+    for name, expected in _FAMILY_PAGE_PROJECTION_HASHES.items():
+        definition = definitions.get(name)
+        if not isinstance(definition, str):
+            return False
+        observed = hashlib.sha256(definition.encode()).hexdigest()
+        if observed != expected and not (
+            name == "baseline" and observed == _FAMILY_PAGE_BASELINE_MF_PATH_HASH
+        ):
+            return False
+    return True
 
 #: Plan scope for every surface that discovers or navigates to a fund.
 #: ``mf.funds.plan_type`` is NOT NULL with a CHECK over
